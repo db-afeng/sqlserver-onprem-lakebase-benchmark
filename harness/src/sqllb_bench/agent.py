@@ -13,6 +13,7 @@ import threading
 import time
 import traceback
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from typing import Any
 
 from . import harness_version
@@ -25,6 +26,17 @@ from .session import AgentSpec, Command, Control, SessionStore
 from .sqlident import pg_ident, pg_table
 
 log = logging.getLogger("sqllb_bench.agent")
+
+
+@dataclass
+class _WriteRequest:
+    """One warm-up probe write, executed by the writer thread (same writer, connection and write lock as every
+    other probe) while probing is off."""
+
+    op: ProbeOp
+    done: threading.Event = field(default_factory=threading.Event)
+    error: str | None = None
+    cancelled: bool = False
 
 
 class ProbeAgent:
@@ -53,7 +65,17 @@ class ProbeAgent:
         self._write_lock = threading.Lock()
         self._executed: set[str] = set()
         self._cmd_q: queue.Queue[Command | None] = queue.Queue()
-        self.counters = {"issued": 0, "write_errors": 0, "timeouts": 0, "completed": 0, "write_attempts_failed": 0}
+        self._warmup_q: queue.Queue[_WriteRequest] = queue.Queue()
+        # Measured probes only; warm-up writes have their own counters and never touch these.
+        self.counters = {
+            "issued": 0,
+            "write_errors": 0,
+            "timeouts": 0,
+            "completed": 0,
+            "write_attempts_failed": 0,
+            "warmup_issued": 0,
+            "warmup_write_attempts_failed": 0,
+        }
         self.last_visible_utc = ""
         self.state = "STARTING"
         self.error: str | None = None
@@ -100,6 +122,8 @@ class ProbeAgent:
         with self._done_lock:
             self.done.extend(new)
             for op in new:
+                if op.warmup:  # recorded in latencies.csv (warmup=1); counted by the warm-up command, not here
+                    continue
                 if op.status == "ok":
                     self.counters["completed"] += 1
                     if op.visible_ns is not None:
@@ -162,6 +186,7 @@ class ProbeAgent:
         next_t = time.monotonic()
         while not self._stop_writer.is_set():
             failed = False
+            req: _WriteRequest | None = None
             with self._write_lock:
                 probing = self._probing.is_set() and not self._stop_writer.is_set()
                 if probing:
@@ -177,8 +202,24 @@ class ProbeAgent:
                         self.events.add(self.clock, "source", "error", f"probe write: {type(exc).__name__}: {exc}")
                         writer.reset()
                         failed = True
+                elif not self._stop_writer.is_set():
+                    req = self._next_warmup_request()
+                    if req is not None:
+                        try:
+                            writer.write(req.op)
+                            self.tracker.register(req.op)
+                            self.counters["warmup_issued"] += 1
+                        except Exception as exc:
+                            req.error = f"{type(exc).__name__}: {exc}"
+                            self.tracker.write_failed(req.op, req.error)
+                            self.counters["warmup_write_attempts_failed"] += 1
+                            self.events.add(self.clock, "source", "error", f"warm-up probe write: {req.error}")
+                            writer.reset()
+                        finally:
+                            req.done.set()
             if not probing:
-                self._stop_writer.wait(0.05)
+                if req is None:
+                    self._stop_writer.wait(0.05)
                 next_t = time.monotonic()
                 continue
             if failed:
@@ -193,7 +234,102 @@ class ProbeAgent:
                 next_t = time.monotonic()
         writer.close()
 
+    def _next_warmup_request(self) -> _WriteRequest | None:
+        while True:
+            try:
+                req = self._warmup_q.get_nowait()
+            except queue.Empty:
+                return None
+            if not req.cancelled:
+                return req
+
+    def _write_warmup(self, op: ProbeOp, timeout_s: float) -> str | None:
+        """Have the writer thread write ``op`` now; returns None or the write error."""
+        req = _WriteRequest(op)
+        self._warmup_q.put(req)
+        if req.done.wait(timeout_s):
+            return req.error
+        with self._write_lock:  # the writer checks ``cancelled`` under this lock, so it cannot write it later
+            if req.done.is_set():
+                return req.error
+            req.cancelled = True
+        return f"the probe writer did not take the write within {timeout_s:.0f}s (probing on, or the agent stopping)"
+
     # -- commands ----------------------------------------------------------------------------------
+    def cmd_warmup(self, args: dict[str, Any]) -> dict[str, Any]:
+        """Warm-up before the first measured profile: ``rows`` probe inserts through the normal probe path, each
+        ``interval_s`` after the previous write and only once the previous row is visible in the target. Everything
+        must finish within ``timeout_s`` of the start. Rows are labelled ``label`` and flagged warmup=1."""
+        rows = int(args.get("rows", 3))
+        interval = float(args.get("interval_s", 5.0))
+        timeout = float(args.get("timeout_s", 600.0))
+        label = str(args.get("label") or "warmup")
+        poll = max(0.005, self.spec.probe.poll_interval_ms / 2000)
+        started = fmt_utc(self.clock.now_utc())
+        t0 = time.monotonic()
+        deadline = t0 + timeout
+        out: list[dict[str, Any]] = []
+        failed_writes: list[str] = []
+        error: str | None = None
+        last_write: float | None = None
+
+        def stopping() -> bool:
+            return self._stop_writer.is_set()
+
+        while len(out) < rows and error is None:
+            if last_write is not None:
+                while time.monotonic() < min(last_write + interval, deadline) and not stopping():
+                    time.sleep(min(0.05, interval))
+            if stopping():
+                error = "the probe agent is stopping"
+                break
+            if time.monotonic() >= deadline:
+                error = f"warm-up did not finish within {timeout:.0f}s ({len(out)} of {rows} rows visible)"
+                break
+            op = self.tracker.new_insert(label, warmup=True)
+            err = self._write_warmup(op, max(1.0, deadline - time.monotonic()))
+            if err is not None:
+                failed_writes.append(err)
+                time.sleep(min(1.0, max(0.0, deadline - time.monotonic())))
+                continue  # retried with a new row until the deadline
+            last_write = time.monotonic()
+            while op.status == "pending" and time.monotonic() < deadline and not stopping():
+                time.sleep(poll)
+            if op.status != "ok":
+                self._collect_done(self.tracker.expire_ids([op.probe_id]))
+                error = (
+                    f"warm-up probe {op.probe_id} (row {len(out) + 1} of {rows}) was not visible in the target "
+                    f"within {timeout:.0f}s of the warm-up start"
+                )
+            out.append(self._warmup_row(op))
+        lat = [r["latency_ms"] for r in out if r["status"] == "ok"]
+        return {
+            "complete": error is None and len(lat) == rows,
+            "error": error,
+            "rows_requested": rows,
+            "rows": len(lat),
+            "first_visible_ms": out[0]["latency_ms"] if out and out[0]["status"] == "ok" else None,
+            "max_visible_ms": max(lat) if lat else None,
+            "interval_s": interval,
+            "timeout_s": timeout,
+            "started_utc": started,
+            "ended_utc": fmt_utc(self.clock.now_utc()),
+            "elapsed_s": round(time.monotonic() - t0, 3),
+            "write_attempts_failed": len(failed_writes),
+            "write_errors": failed_writes[:10],
+            "probes": out,
+        }
+
+    def _warmup_row(self, op: ProbeOp) -> dict[str, Any]:
+        lat = op.latency_ms
+        return {
+            "probe_id": op.probe_id,
+            "status": op.status,
+            "commit_est_utc": fmt_utc(self.clock.to_utc(op.commit_est_ns)) if op.ack_ns else "",
+            "visible_utc": fmt_utc(self.clock.to_utc(op.visible_ns)) if op.visible_ns is not None else "",
+            "latency_ms": round(lat, 3) if lat is not None and op.status == "ok" else None,
+        }
+
     def _connect_with_retry(self, deadline: float) -> tuple[Any, int, list[str], int, int]:
         attempts = 0
         errors: list[str] = []
@@ -395,6 +531,7 @@ class ProbeAgent:
             "e2e_coldstart": self.cmd_e2e_coldstart,
             "watch_count": self.cmd_watch_count,
             "expire_pending": self.cmd_expire_pending,
+            "warmup": self.cmd_warmup,
             "noop": lambda _a: {},
         }
         while True:

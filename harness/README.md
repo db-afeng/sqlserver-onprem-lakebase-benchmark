@@ -164,6 +164,24 @@ sqllb-bench run --group G1                       # D3 + D4 + X1 measured togethe
      probe agent**. Members of a group share one workload; each agent writes its own probe ids.
    * **Preflight**: READY needs a successful `SELECT 1` through the Mesh route and a Lakebase query, then ≥3 RTT
      samples. Arches with `check_nlb_health: true` (D2) also need a healthy NLB target.
+   * **Warm-up** (`warmup:`, on by default). Several pipelines pay a one-off cost on the first change after a
+     start: X3/DMS spends about 70 s on table mapping, and D4 has a cold first micro-batch of about 35 s. The
+     warm-up absorbs that before anything is measured. It runs once per variant, after `control.sh start` and
+     the variant's `commands`, inside RUN_IN_PROGRESS. Each member's probe agent writes `warmup.rows` (default 3)
+     probe inserts through the normal probe path (same writer, connection and write lock), with probing off.
+     Each row is written `warmup.interval_s` (default 5 s) after the previous one, and only once the previous
+     one is visible in the target.
+     * **Timeout:** the whole warm-up must finish within `warmup.timeout_s` (default 600 s) of its start. If a
+       row is not visible by then, the row is recorded as a timeout and the variant fails with `FAILED.md`
+       stage `warmup`.
+     * **Recorded:** `summary.json` `warmup: {rows, first_visible_ms, max_visible_ms, …}` per variant.
+       `first_visible_ms` is the latency of the first change after start, which is a finding in its own right.
+     * **Excluded:** warm-up probes are labelled `warmup` and flagged `warmup=1` in `latencies.csv`. They are
+       left out of every latency stat and of `changes`, and `changes_breakdown.warmup_probe_writes_excluded`
+       reports how many there were. The measured probe cycle never updates or deletes a warm-up row.
+     * **Reconcile:** it compares full table state, so warm-up rows are just rows.
+     * **Disabling:** `warmup: {enabled: false}` turns it off. The validator then warns that profile 1 includes
+       any first-change cost.
    * The profiles, each followed by **reconcile** per member (below). **Profile 7 runs only in the last declared
      variant, as its last profile** (once per group, since the arch under test switches to `dbo_orders_v2`).
      Earlier variants record it under `profiles_skipped`.
@@ -250,7 +268,8 @@ over the common columns.
     suspended, else min CU × CU price)
   * `per_month_steady_usd` = the steady-state hourly rate × 730
   * `per_million_changes_usd` = window total ÷ changes × 10⁶. Changes = every workload row plus every committed probe
-    write of every agent (`summary.changes`, `changes_breakdown`), counted whether or not the probe became visible
+    write of every agent (`summary.changes`, `changes_breakdown`), counted whether or not the probe became visible.
+    Warm-up writes are not counted (`changes_breakdown.warmup_probe_writes_excluded`).
 * **Workspace id:** `cost.workspace_id` (default `7474653045314606`) is what `system.billing.usage.workspace_id`
   holds for this workspace. Verified 2026-12-23 by a read-only query: this workspace's Starter Warehouse usage
   rows carry it, while `WorkspaceClient.get_workspace_id()` returns `7474646471015793`, which has no billing rows
@@ -289,6 +308,7 @@ that order, so one ref works on the Mac (.env) and in ECS (Secrets Manager).
 | `control.outage_start/outage_end` | control.sh args that cut/restore the apply path (default `stop`/`start`) |
 | `control.schema_change_hook/schema_revert_hook` | arch-specific steps after the harness's own hook / restore |
 | `probe.*` | rate (1/s), op cycle (`IUD`), poll interval (10 ms), timeouts, RTT interval |
+| `warmup` | `{enabled: true, rows: 3, interval_s: 5, timeout_s: 600}`: probe rows written and waited for before the first measured profile of each variant; `enabled: false` turns it off |
 | `workload.*` | tick (50 ms → one txn per DB per tick), RNG seed, unicode notes |
 | `profiles.*` | durations / rates / sizes per profile (defaults = contract minimums) |
 | `reconcile.*` | settle timeout, poll, timestamp precision |
@@ -303,9 +323,9 @@ that order, so one ref works on the Mac (.env) and in ECS (Secrets Manager).
 
 | File | Content |
 |---|---|
-| `summary.json` | `arch, run_id, started_utc, ended_utc, capture, pollinginterval_s` (value in effect), `lakebase_project, harness_version` (git SHA), `rtt_ms{p50,p95,p99}`, `host` (Mac + Docker), `profiles[]`, `cost{window_hours, databricks_usd, aws_usd, method, per_hour_idle_usd, per_million_changes_usd, per_month_steady_usd}`. Also `status`, `variant`, `variant_spec`, `group`, `capture_agent`, `captured_by`, `capture_state` (start) and `capture_state_end`, `profiles_skipped`, `caveats`, `preflight` (incl. `preflight.cloudflare`), `cloudflare_end`, `lakebase_config`, `changes` |
+| `summary.json` | `arch, run_id, started_utc, ended_utc, capture, pollinginterval_s` (value in effect), `lakebase_project, harness_version` (git SHA), `rtt_ms{p50,p95,p99}`, `host` (Mac + Docker), `profiles[]`, `cost{window_hours, databricks_usd, aws_usd, method, per_hour_idle_usd, per_million_changes_usd, per_month_steady_usd}`. Also `status`, `variant`, `variant_spec`, `group`, `capture_agent`, `captured_by`, `capture_state` (start) and `capture_state_end`, `profiles_skipped`, `caveats`, `preflight` (incl. `preflight.cloudflare`), `cloudflare_end`, `lakebase_config`, `changes`, `changes_breakdown`, `warmup{rows, first_visible_ms, max_visible_ms, enabled, complete, rows_requested, interval_s, timeout_s, started_utc, ended_utc, elapsed_s, write_attempts_failed, probes[]}` (`{enabled: false}` when off) |
 | `profiles[]` entries | `name, n, latency_ms{p50,p95,p99,max}, throughput_rows_s, correctness{source_rows, target_rows, missing, extra, different, settled, settle_s, tables[]}, notes`, `latency_by_op`, `timeouts`, `cu{cu_min, cu_max, states, suspended_s}`, plus the profile-specific fields above |
-| `latencies.csv` | `probe_id, profile, op, commit_est_utc, visible_utc, latency_ms` (contract columns first), then `op_seq, send_utc, ack_utc, db_commit_utc, write_rtt_ms, detect_poll_ms, status, cold` |
+| `latencies.csv` | `probe_id, profile, op, commit_est_utc, visible_utc, latency_ms` (contract columns first), then `op_seq, send_utc, ack_utc, db_commit_utc, write_rtt_ms, detect_poll_ms, status, cold, warmup` (`warmup=1`: a warm-up probe, profile `warmup`, never in a stat) |
 | `rtt.csv` | `ts_utc, rtt_ms, ok, phase, error` |
 | `cu_timeline.csv` | `ts_utc, current_state` (ACTIVE / IDLE = suspended / INIT / DEGRADED), `pending_state, min_cu, max_cu, suspend_timeout_s, last_active_time, cu_fields, error` |
 | `workload.log` | per-second achieved rate, `phase-end` lines with `rate_accuracy_pct`, burst/delete/schema events |

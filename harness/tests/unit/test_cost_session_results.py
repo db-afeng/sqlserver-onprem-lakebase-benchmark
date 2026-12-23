@@ -16,7 +16,7 @@ from sqllb_bench.lakebase import (
     scram_sha256_verifier,
     window_stats,
 )
-from sqllb_bench.results import catchup_after, latency_stats, notes_markdown
+from sqllb_bench.results import catchup_after, latency_stats, notes_markdown, probes_after
 from sqllb_bench.session import LocalStore, SessionHandle
 
 
@@ -372,3 +372,28 @@ def test_latency_stats_and_catchup() -> None:
         ["extra"],
     )
     assert "MISMATCH" in md and "- extra" in md
+
+
+def test_warmup_rows_never_counted_in_stats() -> None:
+    def row(pid: int, prof: str, lat: float, warm: str, t: str) -> dict[str, str]:
+        return {
+            "probe_id": str(pid),
+            "profile": prof,
+            "op": "insert",
+            "status": "ok",
+            "latency_ms": str(lat),
+            "commit_est_utc": t,
+            "visible_utc": t,
+            "warmup": warm,
+        }
+
+    rows = [
+        row(1, "idle", 70_000.0, "1", "2026-12-23T00:00:00Z"),  # a mislabelled warm-up row: still excluded
+        row(2, "idle", 900.0, "0", "2026-12-23T00:00:10Z"),
+        row(3, "idle", 1_100.0, "0", "2026-12-23T00:00:20Z"),
+        {**row(4, "idle", 800.0, "0", "2026-12-23T00:00:30Z"), "warmup": ""},  # pre-warm-up CSVs: no value
+    ]
+    ls = latency_stats(rows, ["idle"])
+    assert ls["n"] == 3 and ls["latency_ms"]["max"] == 1_100.0
+    assert probes_after(rows, ["idle"], "2026-12-23T00:00:00Z")["n_after"] == 3
+    assert catchup_after(rows, ["idle"], "2026-12-23T00:00:05Z")["probes_before_restore"] == 0

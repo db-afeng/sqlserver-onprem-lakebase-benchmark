@@ -91,3 +91,22 @@ def test_latencies_csv_contract_columns_first() -> None:
     assert float(r["latency_ms"]) == 1000.0  # visible 1151 ms - midpoint 151 ms
     assert float(r["write_rtt_ms"]) == 300.0
     assert r["status"] == "ok" and r["cold"] == "0"
+
+
+def test_warmup_ops_flagged_left_to_the_warmup_and_never_reused() -> None:
+    tr = ProbeTracker(id_base=1, op_cycle="IUD")
+    w = _commit(tr, tr.new_insert("warmup", warmup=True), 0, 10)
+    assert w.warmup and w.op is Op.INSERT and w.profile == "warmup"
+    # the generic probe timeout does not expire a warm-up op (the warm-up has its own bound) ...
+    assert tr.expire(10**15, 1) == [] and tr.pending_count() == 1
+    tr.observe({1: 0}, [1], 1_000, 1.0)
+    assert w.status == "ok"
+    # ... and the measured I/U/D cycle never updates or deletes a warm-up row
+    ops = [_commit(tr, tr.next_op("steady"), 100 * i, 100 * i + 5) for i in range(1, 4)]
+    assert [o.op for o in ops] == [Op.INSERT, Op.INSERT, Op.INSERT] and all(o.probe_id != 1 for o in ops)
+    # expire_ids times out exactly the given in-flight ops
+    w2 = _commit(tr, tr.new_insert("warmup", warmup=True), 1_000, 1_010)
+    assert tr.expire_ids([w2.probe_id, 999]) == [w2] and w2.status == "timeout"
+    assert w2.probe_id not in tr.pending_ids()
+    rows = list(csv.DictReader(io.StringIO(latencies_csv([w, ops[0]], HarnessClock.create()))))
+    assert LATENCY_COLUMNS[-1] == "warmup" and [r["warmup"] for r in rows] == ["1", "0"]

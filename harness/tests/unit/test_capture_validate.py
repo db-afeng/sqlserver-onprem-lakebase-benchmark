@@ -161,12 +161,40 @@ def test_new_config_fields() -> None:
         {"variants": {"a": {"env": {"lower": "x"}}}},
         {"pre_run": [{"control": ["a"], "exec": ["b"]}]},
         {"caveat": ["typo"]},
+        {"warmup": {"rows": 0}},
+        {"warmup": {"interval_s": -1}},
+        {"warmup": {"timeout_s": 0}},
+        {"warmup": {"row": 3}},  # typo: unknown key
     ],
 )
 def test_new_fields_reject_bad_values(bad: dict[str, object]) -> None:
     base: dict[str, object] = {"arch": "x2", "capture": "cdc", "target": {"kind": "postgres", "host": "h"}}
     with pytest.raises(ValidationError):
         ArchConfig.model_validate({**base, **bad})
+
+
+def test_warmup_config_defaults_and_overrides(tmp_path: Path) -> None:
+    base: dict[str, object] = {"arch": "x3", "capture": "cdc", "target": {"kind": "postgres", "host": "h"}}
+    w = ArchConfig.model_validate(base).warmup
+    assert (w.enabled, w.rows, w.interval_s, w.timeout_s) == (True, 3, 5.0, 600.0)  # on by default
+    custom = ArchConfig.model_validate({**base, "warmup": {"rows": 5, "interval_s": 2, "timeout_s": 900}}).warmup
+    assert (custom.rows, custom.interval_s, custom.timeout_s) == (5, 2.0, 900.0)
+    assert ArchConfig.model_validate({**base, "warmup": {"enabled": False}}).warmup.enabled is False
+    # the validator warns (does not fail) about a disabled or impossible warm-up
+    d = tmp_path / "archs" / "X3"
+    d.mkdir(parents=True)
+    (d / "control.sh").write_text("#!/bin/sh\n")
+    f = d / "harness.yaml"
+    for warmup, needle in (
+        ({"enabled": False}, "warmup.enabled is false"),
+        ({"rows": 3, "interval_s": 300, "timeout_s": 600}, "leaves no time"),
+    ):
+        f.write_text(yaml.safe_dump({**base, "warmup": warmup}))
+        res = validate_file(f)
+        assert res["ok"] and any(needle in x for x in res["warnings"]), res["warnings"]
+    f.write_text(yaml.safe_dump(base))
+    assert not [x for x in validate_file(f)["warnings"] if "warmup" in x]
+    assert "warmup" in yaml.safe_load(TEMPLATE.read_text())  # documented in the template
 
 
 def test_validator_ok_and_errors(tmp_path: Path) -> None:
@@ -186,3 +214,15 @@ def test_validator_ok_and_errors(tmp_path: Path) -> None:
     broken.write_text("arch: [unclosed")
     assert validate_file(broken)["errors"][0].startswith("YAML parse error")
     assert not validate_file(tmp_path / "missing.yaml")["ok"]
+
+
+def test_schema_reference_covers_every_config_section() -> None:
+    from pydantic import BaseModel
+
+    from sqllb_bench.validate import schema_reference
+
+    ref = schema_reference()
+    for name, f in ArchConfig.model_fields.items():
+        if isinstance(f.annotation, type) and issubclass(f.annotation, BaseModel):
+            assert f"### `{f.alias or name}" in ref, f"{name} ({f.annotation.__name__}) missing from the reference"
+    assert "### `warmup`" in ref and "| `timeout_s` | float | `600.0` |" in ref

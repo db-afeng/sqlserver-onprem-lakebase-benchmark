@@ -19,10 +19,20 @@ def read_csv(text: str | None) -> list[dict[str, str]]:
     return list(csv.DictReader(io.StringIO(text)))
 
 
-def latency_stats(rows: Iterable[dict[str, str]], labels: Iterable[str]) -> dict[str, Any]:
-    """Stats over probes whose profile label is in ``labels`` (ok rows only; timeouts/errors counted)."""
+def is_warmup(row: dict[str, str]) -> bool:
+    """A warm-up probe (latencies.csv ``warmup`` = 1): never part of a stat."""
+    return str(row.get("warmup") or "0").strip().lower() in ("1", "true")
+
+
+def measured(rows: Iterable[dict[str, str]], labels: Iterable[str]) -> list[dict[str, str]]:
+    """Measured probes (not warm-up) whose profile label is in ``labels``."""
     want = set(labels)
-    sel = [r for r in rows if r.get("profile") in want]
+    return [r for r in rows if r.get("profile") in want and not is_warmup(r)]
+
+
+def latency_stats(rows: Iterable[dict[str, str]], labels: Iterable[str]) -> dict[str, Any]:
+    """Stats over measured probes whose profile label is in ``labels`` (ok rows only; timeouts/errors counted)."""
+    sel = measured(rows, labels)
     ok = [float(r["latency_ms"]) for r in sel if r.get("status") == "ok" and r.get("latency_ms")]
     s = summarize(ok)
     by_op: dict[str, Any] = {}
@@ -50,12 +60,9 @@ def latency_stats(rows: Iterable[dict[str, str]], labels: Iterable[str]) -> dict
 
 def catchup_after(rows: Iterable[dict[str, str]], labels: Iterable[str], restore_utc: str) -> dict[str, Any]:
     """Catch-up time = when the last probe committed before the restore became visible, minus restore time."""
-    want = set(labels)
     t_restore = parse_utc(restore_utc)
     before = [
-        r
-        for r in rows
-        if r.get("profile") in want and r.get("commit_est_utc") and parse_utc(r["commit_est_utc"]) < t_restore
+        r for r in measured(rows, labels) if r.get("commit_est_utc") and parse_utc(r["commit_est_utc"]) < t_restore
     ]
     vis = [parse_utc(r["visible_utc"]) for r in before if r.get("status") == "ok" and r.get("visible_utc")]
     lost = sum(1 for r in before if r.get("status") == "timeout")
@@ -71,11 +78,8 @@ def catchup_after(rows: Iterable[dict[str, str]], labels: Iterable[str], restore
 
 
 def probes_after(rows: Iterable[dict[str, str]], labels: Iterable[str], since_utc: str) -> dict[str, Any]:
-    want = set(labels)
     t0 = parse_utc(since_utc)
-    sel = [
-        r for r in rows if r.get("profile") in want and r.get("commit_est_utc") and parse_utc(r["commit_est_utc"]) >= t0
-    ]
+    sel = [r for r in measured(rows, labels) if r.get("commit_est_utc") and parse_utc(r["commit_est_utc"]) >= t0]
     ok = [float(r["latency_ms"]) for r in sel if r.get("status") == "ok" and r.get("latency_ms")]
     s = summarize(ok)
     return {
@@ -114,6 +118,15 @@ def notes_markdown(summary: dict[str, Any], extra: list[str]) -> str:
         "- Lakebase exposes compute state and configured CU limits, but not an instantaneous CU value, so "
         "`cu_min`/`cu_max` are the configured autoscaling limits; CU-hours come from system.billing.usage."
     )
+    w = summary.get("warmup") or {}
+    if w.get("enabled") is False:
+        lines.append("- Warm-up: disabled (`warmup.enabled: false`), so profile 1 includes any first-change cost.")
+    elif w:
+        lines.append(
+            f"- Warm-up (first change after start, before profile 1): {w.get('rows')} of {w.get('rows_requested')} "
+            f"row(s) visible; first after {w.get('first_visible_ms')} ms, max {w.get('max_visible_ms')} ms. "
+            "Warm-up probes are flagged `warmup=1` in latencies.csv and excluded from every stat and from `changes`."
+        )
     for p in summary.get("profiles", []):
         corr = p.get("correctness") or {}
         bad = (corr.get("missing") or 0) + (corr.get("extra") or 0) + (corr.get("different") or 0)

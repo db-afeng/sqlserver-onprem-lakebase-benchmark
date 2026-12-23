@@ -119,6 +119,23 @@ class ProbeConfig(_Model):
         return v
 
 
+class WarmupConfig(_Model):
+    """Warm-up, once per variant after ``control.sh start`` and the variant's ``commands``, before the first measured
+    profile. Several pipelines pay a one-off cost on the first change after a start (X3/DMS table mapping, a cold
+    first micro-batch), which would otherwise land in profile 1's p95/max.
+
+    The probe agent writes ``rows`` probe inserts through the normal probe path, each one ``interval_s`` after the
+    previous write and only once the previous row is visible in the target. The whole warm-up must finish within
+    ``timeout_s`` of its first write, or the variant fails (FAILED.md stage ``warmup``). Warm-up rows are flagged
+    ``warmup=1`` in latencies.csv and left out of every latency stat and of ``changes``. summary.json ``warmup``
+    records their visibility (first-visible latency = the first change after start)."""
+
+    enabled: bool = True
+    rows: int = Field(default=3, ge=1, le=100)
+    interval_s: float = Field(default=5.0, ge=0, le=600)
+    timeout_s: float = Field(default=600.0, gt=0, le=7200)
+
+
 class Mix(_Model):
     insert: int = 60
     update: int = 30
@@ -390,6 +407,7 @@ class ArchConfig(_Model):
     target: TargetConfig
     control: ControlConfig = ControlConfig()
     probe: ProbeConfig = ProbeConfig()
+    warmup: WarmupConfig = WarmupConfig()
     workload: WorkloadConfig = WorkloadConfig()
     profiles: ProfilesConfig = ProfilesConfig()
     reconcile: ReconcileConfig = ReconcileConfig()

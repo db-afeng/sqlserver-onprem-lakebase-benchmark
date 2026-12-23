@@ -275,6 +275,7 @@ def _member_cfg(arch: str, target_db: str) -> dict[str, object]:
             "password": {"env": "SQLLB_TEST_PROBE_PASSWORD"},
         },
         "probe": {"rate_per_s": 2, "timeout_s": 120, "drain_timeout_s": 30, "rtt_interval_ms": 500},
+        "warmup": {"rows": 2, "interval_s": 1, "timeout_s": 120},
         "profiles": {
             "idle": {"duration_s": 3},
             "steady": {"phases": [{"rate": 50, "duration_s": 3}, {"rate": 200, "duration_s": 3}]},
@@ -408,6 +409,15 @@ def test_group_run_end_to_end_local(stack: Stack, tmp_path: Path) -> None:
         assert prof["coldstart"]["coldstart"]["status"] == "n/a"
         lat = read_csv((d / "latencies.csv").read_text())
         assert {r["profile"] for r in lat} >= {"idle", "steady_50", "steady_200", "burst", "outage", "schema_change"}
+        # warm-up: 2 real probe rows through the shim, before profile 1, excluded from stats and changes
+        warm = [r for r in lat if r["warmup"] == "1"]
+        assert [(r["profile"], r["status"]) for r in warm] == [("warmup", "ok")] * 2, a
+        assert max(r["commit_est_utc"] for r in warm) < min(r["commit_est_utc"] for r in lat if r["warmup"] == "0")
+        w = s["warmup"]
+        assert w["complete"] and w["rows"] == 2 and 0 < w["first_visible_ms"] <= w["max_visible_ms"], w
+        assert s["changes_breakdown"]["warmup_probe_writes_excluded"] == {"itesta": 2, "itestb": 2}
+        measured_ok = [r for r in lat if r["warmup"] == "0" and r["status"] == "ok"]
+        assert sum(p["n"] for p in s["profiles"]) == len(measured_ok)
         assert "rate_accuracy_pct" in (d / "workload.log").read_text()
     assert outcomes == {"ITESTA": "not_propagated_pipeline_ok", "ITESTB": "propagated_automatically"}
     tables = {

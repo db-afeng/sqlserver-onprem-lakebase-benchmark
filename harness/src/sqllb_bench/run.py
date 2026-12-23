@@ -576,6 +576,7 @@ class Member:
         self.extra_notes: list[str] = []
         self.rtt: dict[str, Any] = {}
         self.final_status: dict[str, Any] = {}
+        self.warmup: dict[str, Any] = {}  # summary.json "warmup" (this variant)
         self.ended_utc = ""
 
     # connections
@@ -938,8 +939,58 @@ class SubRun:
         return self.each(drain)
 
     # -- main ----------------------------------------------------------------------------------------
+    def warmup(self) -> None:
+        """Warm-up (per variant, after ``control.sh start`` and the variant's ``commands``, before the first measured
+        profile): each member's agent writes ``warmup.rows`` probe inserts through the normal probe path and waits
+        for each to be visible, so a pipeline's one-off first-change cost is not counted in profile 1. The rows are
+        flagged warmup=1 in latencies.csv and left out of every stat and of ``changes``. A row that is not visible
+        within ``warmup.timeout_s`` fails the variant at stage ``warmup``."""
+        self.stage = "warmup"
+
+        def run(m: Member) -> None:
+            w = m.cfg.warmup
+            if not w.enabled:
+                m.warmup = {"enabled": False}
+                m.log("warm-up disabled (warmup.enabled: false): the first change after start lands in profile 1")
+                return
+            m.set_phase("warmup", probing=False, lakebase_connected=True)
+            cid = m.command("warmup", rows=w.rows, interval_s=w.interval_s, timeout_s=w.timeout_s, label="warmup")
+            # The agent enforces timeout_s itself; this only guards against a lost command result.
+            r = m.wait(cid, w.timeout_s + w.rows * w.interval_s + 180)
+            m.warmup = {
+                "rows": r.get("rows"),
+                "first_visible_ms": r.get("first_visible_ms"),
+                "max_visible_ms": r.get("max_visible_ms"),
+                "enabled": True,
+                "complete": bool(r.get("ok") and r.get("complete")),
+                **{
+                    k: r.get(k)
+                    for k in (
+                        "rows_requested",
+                        "interval_s",
+                        "timeout_s",
+                        "started_utc",
+                        "ended_utc",
+                        "elapsed_s",
+                        "write_attempts_failed",
+                        "probes",
+                    )
+                },
+            }
+            if r.get("error"):
+                m.warmup["error"] = r.get("error")
+            m.log(
+                f"warm-up: {m.warmup['rows']}/{w.rows} rows visible, first {m.warmup['first_visible_ms']} ms, "
+                f"max {m.warmup['max_visible_ms']} ms in {r.get('elapsed_s')} s"
+            )
+            if not m.warmup["complete"]:
+                raise RunAborted(f"{m.arch}: warm-up failed: {r.get('error')}")
+
+        self.each(run)
+
     def execute(self) -> None:
         self.setup()
+        self.warmup()
         if self.skip_reason:
             self.log(f"profiles: {self.profiles} ({self.skip_reason})")
         for name in self.profiles:
@@ -1124,6 +1175,7 @@ class SubRun:
             "host": host_info(),
             "preflight": {**m.preflight, "cloudflare": self.o.cloudflare},
             "capture_state": self.capture_state,
+            "warmup": m.warmup,
             "shared_source_lock": self.o.lock,
             "profiles": m.entries,
             "profiles_skipped": {"schema_change": self.skip_reason} if self.skip_reason else {},
@@ -1162,21 +1214,22 @@ class SubRun:
             )
 
     def change_counts(self) -> dict[str, Any]:
-        """Every row change written to the source during this sub-run: all workload rows plus every committed probe
-        write of every member's agent (all of them flow through each member's pipeline), regardless of whether the
-        probe later became visible."""
+        """Every row change written to the source during this sub-run's measured profiles: all workload rows plus
+        every committed probe write of every member's agent (all of them flow through each member's pipeline),
+        regardless of whether the probe later became visible. Warm-up writes are not changes; they are reported
+        separately in the breakdown."""
         workload = self.workload.total_changes if self.workload else 0
-        probes = {
-            m.arch: int((m.final_status or (m.session.status() if m.session else None) or {}).get("issued") or 0)
-            for m in self.members
-        }
-        failed = {m.arch: int((m.final_status or {}).get("write_attempts_failed") or 0) for m in self.members}
+        status = {m.arch: m.final_status or (m.session.status() if m.session else None) or {} for m in self.members}
+        probes = {a: int(st.get("issued") or 0) for a, st in status.items()}
+        failed = {a: int(st.get("write_attempts_failed") or 0) for a, st in status.items()}
+        warm = {a: int(st.get("warmup_issued") or 0) for a, st in status.items()}
         return {
             "changes": workload + sum(probes.values()),
             "changes_breakdown": {
                 "workload_rows": workload,
                 "probe_writes": probes,
                 "probe_write_attempts_failed": failed,
+                "warmup_probe_writes_excluded": warm,
             },
         }
 

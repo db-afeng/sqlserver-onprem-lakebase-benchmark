@@ -86,6 +86,17 @@ probe:
   drain_timeout_s: 900
   rtt_interval_ms: 1000
 
+# Warm-up, once per variant after control.sh start (and the variant's commands), before the first measured profile:
+# the probe agent writes `rows` probe inserts, each `interval_s` after the previous one and only once that one is
+# visible in the target. Absorbs a one-off first-change cost (DMS table mapping, a cold first micro-batch). The
+# rows are flagged warmup=1 in latencies.csv and excluded from all stats and `changes`; summary.json `warmup`
+# records first_visible_ms (the first change after start). Not visible within timeout_s -> FAILED.md stage warmup.
+warmup:
+  enabled: true
+  rows: 3
+  interval_s: 5
+  timeout_s: 600
+
 workload:
   batch_interval_ms: 50       # one transaction per DB per 50 ms tick
   seed: 20261223

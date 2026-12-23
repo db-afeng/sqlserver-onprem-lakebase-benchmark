@@ -1,5 +1,5 @@
 """B1: no probe writes while the reconciler waits for the target to settle, and every write is counted. Also the
-contract §9 capture-state gate that runs right before every profile.
+contract §9 capture-state gate that runs right before every profile, and the per-variant warm-up.
 
 Runs the real probe agent (local runner) and the real SubRun capture gate -> profile -> quiesce -> reconcile loop,
 with fake SQL Server / Postgres drivers that record each probe write with a timestamp.
@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import csv
 import io
+import itertools
 import json
 import threading
 import time
@@ -28,10 +29,12 @@ from sqllb_bench.run import RunOptions, RunOrchestrator
 
 
 class FakeDB:
-    """Source writes + a target that sees them ``delay_s`` later (None = never: a stuck pipeline)."""
+    """Source writes + a target that sees them ``delay_s`` later (None = never: a stuck pipeline). ``cold_s``: a
+    pipeline with a one-off warm-up, so nothing is visible until ``cold_s`` after the first write."""
 
-    def __init__(self, delay_s: float | None) -> None:
+    def __init__(self, delay_s: float | None, cold_s: float = 0.0) -> None:
         self.delay_s = delay_s
+        self.cold_s = cold_s
         self.lock = threading.Lock()
         self.events: list[tuple[float, int, int | None]] = []  # (t, probe_id, op_seq or None=deleted)
         self.writes: list[tuple[float, str, int]] = []
@@ -45,9 +48,12 @@ class FakeDB:
     def snapshot(self, ids: list[int]) -> list[tuple[int, int]]:
         if self.delay_s is None:
             return []
-        horizon = time.monotonic() - self.delay_s
+        now = time.monotonic()
+        horizon = now - self.delay_s
         state: dict[int, int | None] = {}
         with self.lock:
+            if self.events and now < self.events[0][0] + self.cold_s:
+                return []
             for t, pid, seq in self.events:
                 if t <= horizon:
                     state[pid] = seq
@@ -192,9 +198,13 @@ def harness(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_cloudflare: An
     fake_cloudflare(tmp_path)  # passing Cloudflare Free-plan preflight
 
     def make(
-        delay_s: float | None, drain_timeout_s: float, gates: list[dict[str, Any]] | None = None
+        delay_s: float | None,
+        drain_timeout_s: float,
+        gates: list[dict[str, Any]] | None = None,
+        warmup: dict[str, Any] | None = None,
+        cold_s: float = 0.0,
     ) -> tuple[RunOrchestrator, FakeDB, Path]:
-        db = FakeDB(delay_s)
+        db = FakeDB(delay_s, cold_s)
         states = gates or [_capture_state()]
 
         def read_state(conn: Any, *a: Any, **kw: Any) -> dict[str, Any]:  # one per gate, then the end-of-run read
@@ -234,6 +244,8 @@ def harness(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_cloudflare: An
                     "timeout_s": 600,
                     "drain_timeout_s": drain_timeout_s,
                 },
+                # The B1 / gate tests count every write, so they run without a warm-up unless they ask for one.
+                "warmup": warmup if warmup is not None else {"enabled": False},
                 "cost": {"enabled": False},
                 "runner": {"kind": "local"},
             }
@@ -307,3 +319,80 @@ def test_capture_gate_rechecked_before_every_profile(harness: Any) -> None:
     assert s["status"] == "failed"
     assert [(p["name"], p["captured_by"]) for p in s["profiles"]] == [("idle", "cdc_capture_job")]
     assert s["capture_state_end"]["captured_by"] == "log_reader_agent"
+
+
+# --------------------------------------------------------------------------------------------- warm-up ---
+
+FAST_WARMUP = {"rows": 3, "interval_s": 0.2, "timeout_s": 10}
+
+
+def _summary(d: Path) -> dict[str, Any]:
+    return dict(json.loads((d / "summary.json").read_text()))
+
+
+def test_warmup_rows_excluded_from_stats_and_changes(harness: Any) -> None:
+    # a pipeline whose first change takes ~0.8 s to show up, then ~50 ms
+    orch, db, d = harness(delay_s=0.05, drain_timeout_s=10, warmup=FAST_WARMUP, cold_s=0.8)
+    assert orch.execute() == 0, (d / "FAILED.md").read_text() if (d / "FAILED.md").exists() else ""
+    rows = _rows(d)
+    warm = [r for r in rows if r["warmup"] == "1"]
+    measured = [r for r in rows if r["warmup"] == "0"]
+    # exactly the configured rows, through the normal probe path (in db.writes), labelled and flagged
+    assert len(warm) == 3 and {(r["profile"], r["op"], r["status"]) for r in warm} == {("warmup", "insert", "ok")}
+    assert len(rows) == len(db.writes) and len(measured) == len(db.writes) - 3 > 10
+    assert {r["profile"] for r in measured} <= {"idle", "steady"}
+    # written before profile 1 started, while probing was off, and each only after the previous was visible
+    first_profile_write = min(r["commit_est_utc"] for r in measured)
+    assert max(r["commit_est_utc"] for r in warm) < first_profile_write
+    by_id = sorted(warm, key=lambda r: int(r["probe_id"]))
+    for a, b in itertools.pairwise(by_id):
+        assert a["visible_utc"] <= b["commit_est_utc"]
+    # the measured cycle never updates / deletes a warm-up row
+    assert not {r["probe_id"] for r in measured} & {r["probe_id"] for r in warm}
+
+    s = _summary(d)
+    w = s["warmup"]
+    assert list(w)[:3] == ["rows", "first_visible_ms", "max_visible_ms"]
+    assert w["rows"] == 3 and w["complete"] is True and w["enabled"] is True and w["rows_requested"] == 3
+    lat = [float(r["latency_ms"]) for r in by_id]
+    assert w["first_visible_ms"] == pytest.approx(lat[0], abs=0.01) and w["first_visible_ms"] >= 700  # the cold one
+    assert w["max_visible_ms"] == pytest.approx(max(lat), abs=0.01)
+    assert [p["probe_id"] for p in w["probes"]] == [int(r["probe_id"]) for r in by_id]
+    # stats and counts see only the measured probes: profile 1's max does not include the cold first change
+    assert sum(p["n"] for p in s["profiles"]) == len(measured)
+    assert all(p["latency_ms"]["max"] < 700 for p in s["profiles"]), [p["latency_ms"] for p in s["profiles"]]
+    assert s["changes"] == len(measured)
+    assert s["changes_breakdown"]["probe_writes"] == {"x2": len(measured)}
+    assert s["changes_breakdown"]["warmup_probe_writes_excluded"] == {"x2": 3}
+    assert "Warm-up (first change after start, before profile 1): 3 of 3" in (d / "notes.md").read_text()
+
+
+def test_without_warmup_the_cold_first_change_lands_in_profile_1(harness: Any) -> None:
+    orch, _, d = harness(delay_s=0.05, drain_timeout_s=10, warmup={"enabled": False}, cold_s=0.8)
+    assert orch.execute() == 0
+    s = _summary(d)
+    assert s["warmup"] == {"enabled": False}
+    assert not [r for r in _rows(d) if r["warmup"] == "1"]
+    assert s["profiles"][0]["name"] == "idle" and s["profiles"][0]["latency_ms"]["max"] >= 700
+    assert s["changes_breakdown"]["warmup_probe_writes_excluded"] == {"x2": 0}
+    assert "Warm-up: disabled" in (d / "notes.md").read_text()
+
+
+def test_warmup_row_never_visible_fails_the_variant(harness: Any) -> None:
+    orch, db, d = harness(delay_s=None, drain_timeout_s=1, warmup={"rows": 3, "interval_s": 0.1, "timeout_s": 1})
+    t0 = time.monotonic()
+    assert orch.execute() == 1
+    assert time.monotonic() - t0 < 60
+    assert FakeReconciler.windows == []  # no measured profile ran
+    failed = (d / "FAILED.md").read_text()
+    assert "- Stage: warmup" in failed and "warm-up failed" in failed and "was not visible in the target" in failed
+    s = _summary(d)
+    assert s["status"] == "failed" and s["profiles"] == []
+    w = s["warmup"]
+    assert w["complete"] is False and w["rows"] == 0 and w["first_visible_ms"] is None and w["max_visible_ms"] is None
+    assert "row 1 of 3" in w["error"] and [p["status"] for p in w["probes"]] == ["timeout"]
+    # the row it gave up on is recorded (not dropped), flagged warm-up; nothing else was written
+    rows = _rows(d)
+    assert len(db.writes) == 1 and [(r["warmup"], r["status"], r["profile"]) for r in rows] == [
+        ("1", "timeout", "warmup")
+    ]

@@ -51,6 +51,13 @@ def warnings_for(cfg: ArchConfig, path: Path) -> list[str]:
         w.append("target.user/target.password are not set: the probe and reconcile cannot read the target")
     if cfg.effective_capture_agent == "cdc_capture_job" and not cfg.variants:
         w.append("variants omitted: default CDC variants pi5 (pollinginterval 5 s) then pi1 (1 s)")
+    if not cfg.warmup.enabled:
+        w.append("warmup.enabled is false: any one-off cost of the first change after start lands in profile 1")
+    elif cfg.warmup.rows * cfg.warmup.interval_s >= cfg.warmup.timeout_s:
+        w.append(
+            f"warmup: rows x interval_s ({cfg.warmup.rows} x {cfg.warmup.interval_s:g} s) leaves no time within "
+            f"timeout_s {cfg.warmup.timeout_s:g} s for the rows to become visible"
+        )
     return w
 
 
@@ -159,6 +166,7 @@ def schema_reference() -> str:
         ("pre_run[] / post_run[] / variants.*.commands[] (object form)", c.HookCommand),
         ("metrics.cloudwatch[]", c.CloudWatchMetric),
         ("probe", c.ProbeConfig),
+        ("warmup", c.WarmupConfig),
         ("workload", c.WorkloadConfig),
         ("profiles.idle", c.IdleProfile),
         ("profiles.steady", c.SteadyProfile),

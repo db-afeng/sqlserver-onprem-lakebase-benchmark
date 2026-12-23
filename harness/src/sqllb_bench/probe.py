@@ -53,6 +53,7 @@ LATENCY_COLUMNS = [
     "detect_poll_ms",
     "status",  # ok | timeout | write_error
     "cold",
+    "warmup",  # 1 = warm-up probe (before the first measured profile): excluded from every stat and from changes
 ]
 
 
@@ -69,6 +70,7 @@ class ProbeOp:
     detect_poll_ms: float | None = None
     status: str = "pending"
     cold: bool = False
+    warmup: bool = False
     error: str | None = None
 
     @property
@@ -98,6 +100,7 @@ class ProbeOp:
             "detect_poll_ms": f"{self.detect_poll_ms:.3f}" if self.detect_poll_ms is not None else "",
             "status": self.status,
             "cold": int(self.cold),
+            "warmup": int(self.warmup),
         }
 
 
@@ -107,6 +110,7 @@ class _RowState:
     exists: bool
     observed: bool  # last op on this row has been observed in the target
     tainted: bool = False  # a write failed ambiguously; never touch this row again
+    warmup: bool = False  # written by the warm-up: never updated / deleted by the measured probe cycle
 
 
 class ProbeTracker:
@@ -130,7 +134,7 @@ class ProbeTracker:
                 eligible = [
                     pid
                     for pid, st in self._rows.items()
-                    if st.exists and st.observed and not st.tainted and pid not in self._pending
+                    if st.exists and st.observed and not st.tainted and not st.warmup and pid not in self._pending
                 ]
                 if eligible:
                     pid = min(eligible)  # oldest row first: keeps the live set small and deterministic
@@ -142,11 +146,11 @@ class ProbeTracker:
             self._next_id += 1
             return ProbeOp(pid, Op.INSERT, 0, profile)
 
-    def new_insert(self, profile: str) -> ProbeOp:
+    def new_insert(self, profile: str, warmup: bool = False) -> ProbeOp:
         with self._lock:
             pid = self._next_id
             self._next_id += 1
-        return ProbeOp(pid, Op.INSERT, 0, profile)
+        return ProbeOp(pid, Op.INSERT, 0, profile, warmup=warmup)
 
     def register(self, op: ProbeOp) -> None:
         """Record a committed write (send/ack set) as in flight."""
@@ -154,7 +158,7 @@ class ProbeTracker:
             op.status = "pending"
             self._pending[op.probe_id] = op
             if op.op is Op.INSERT:
-                self._rows[op.probe_id] = _RowState(op_seq=0, exists=True, observed=False)
+                self._rows[op.probe_id] = _RowState(op_seq=0, exists=True, observed=False, warmup=op.warmup)
             elif op.op is Op.UPDATE:
                 st = self._rows[op.probe_id]
                 st.op_seq = op.op_seq
@@ -171,7 +175,9 @@ class ProbeTracker:
             self._done.append(op)
             st = self._rows.get(op.probe_id)
             if st is None:
-                self._rows[op.probe_id] = _RowState(op_seq=op.op_seq, exists=False, observed=False, tainted=True)
+                self._rows[op.probe_id] = _RowState(
+                    op_seq=op.op_seq, exists=False, observed=False, tainted=True, warmup=op.warmup
+                )
             else:
                 st.tainted = True
 
@@ -217,13 +223,26 @@ class ProbeTracker:
 
     def expire(self, now_ns: int, timeout_ns: int) -> list[ProbeOp]:
         """Time out in-flight ops older than ``timeout_ns``. They are returned (not queued for ``take_done``),
-        so the caller records each exactly once."""
+        so the caller records each exactly once. Warm-up ops are skipped: the warm-up bounds them itself
+        (``expire_ids``)."""
         out: list[ProbeOp] = []
         with self._lock:
             for pid, op in list(self._pending.items()):
-                if op.ack_ns and now_ns - op.ack_ns > timeout_ns:
+                if op.ack_ns and not op.warmup and now_ns - op.ack_ns > timeout_ns:
                     op.status = "timeout"
                     del self._pending[pid]
+                    self._rows[pid].tainted = True
+                    out.append(op)
+        return out
+
+    def expire_ids(self, ids: list[int]) -> list[ProbeOp]:
+        """Time out these in-flight ops (those still pending); returned only (see ``expire``)."""
+        out: list[ProbeOp] = []
+        with self._lock:
+            for pid in ids:
+                op = self._pending.pop(pid, None)
+                if op is not None:
+                    op.status = "timeout"
                     self._rows[pid].tainted = True
                     out.append(op)
         return out
