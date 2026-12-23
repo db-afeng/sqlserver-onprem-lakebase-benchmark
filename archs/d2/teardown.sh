@@ -18,6 +18,8 @@ set -euo pipefail
 
 "$D2_DIR/control.sh" stop || true
 
+# Teardown only: get-synced-table connects to the Lakebase compute and wakes a
+# suspended endpoint, which doesn't matter here (the project is deleted below).
 for t in orders probe; do
   if dbx postgres get-synced-table "synced_tables/$LB_CATALOG.$LB_SCHEMA.$t" -o json >/dev/null 2>&1; then
     log "deleting synced table $LB_CATALOG.$LB_SCHEMA.$t"

@@ -113,8 +113,11 @@ lfc_pipeline_id() {
 }
 
 # Sync pipeline id WITHOUT touching Lakebase, for control.sh and anything that
-# may run while Lakebase is suspended: `databricks postgres get-synced-table`
-# wakes a suspended endpoint (seen 2026-12-23), so it is never used here.
+# may run while Lakebase is suspended. `databricks postgres get-synced-table`
+# connects to the Lakebase compute and wakes a suspended endpoint (seen in D2
+# and D5, IDLE -> ACTIVE in 3-10 s), so lib.sh has no helper that calls it.
+# Its only callers are setup.sh synced, teardown.sh, `control.sh status --tables`
+# and restart-proof.sh, each commented at the call site.
 # Order: ids.json cache -> <state>/outputs/arch-d2-runtime.json -> the pipeline
 # list (the service names it "Synced table: <catalog>.<schema>.<first table> <suffix>").
 # Prints nothing if unknown.
@@ -129,13 +132,9 @@ sync_pipeline_id() {
   printf '%s' "$id"
 }
 
-# Sync pipeline id from the synced-table API. WAKES a suspended Lakebase
-# endpoint: only for setup.sh synced / teardown, never for control.sh.
-sync_pipeline_id_from_synced_table() {
-  dbx postgres get-synced-table "synced_tables/$LB_CATALOG.$LB_SCHEMA.probe" -o json 2>/dev/null |
-    jq -r '.status.pipeline_id // empty' || true
-}
-
+# Read-write endpoint name (control-plane list; doesn't wake Lakebase). Lakebase
+# state comes from `postgres get-endpoint` (.status.current_state ACTIVE|IDLE),
+# which also doesn't wake it.
 lb_endpoint_name() {
   dbx postgres list-endpoints "$LB_BRANCH" -o json 2>/dev/null |
     jq -r '[.[]? | select(.status.endpoint_type == "ENDPOINT_TYPE_READ_WRITE" or .spec.endpoint_type == "ENDPOINT_TYPE_READ_WRITE")][0].name // empty' || true

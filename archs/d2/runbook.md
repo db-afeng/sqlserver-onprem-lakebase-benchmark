@@ -56,11 +56,14 @@ refuses a different file unless `LFC_UTILITY_ALLOW_NEW=1`.
 ```sh
 # <state>/archs/D2/control.sh works the same (it finds the repo via <state>/archs/D2/repo or D2_REPO)
 archs/d2/control.sh start         # both pipelines, start-update full_refresh=false; returns once the probe and
-                                  # orders flows of both pipelines are RUNNING (= applying), ~1.5-2 min
+                                  # orders flows of both pipelines are RUNNING (= applying), ~1.5-2 min.
+                                  # Already running: returns at once if latest_updates[0] is RUNNING, >= 300 s
+                                  # old and not UNHEALTHY (no event-log scan); else reads only that update's events
 archs/d2/control.sh stop          # sync pipeline then LFC; waits for IDLE
-archs/d2/control.sh status        # one JSON line; exit 0 running / 3 stopped / 1 error; never touches Lakebase
-                                  # (sync pipeline id from ids.json, outputs or the pipeline list; never get-synced-table)
-archs/d2/control.sh status --tables   # + synced-table states: WAKES a suspended Lakebase endpoint
+archs/d2/control.sh status        # one JSON line; exit 0 running / 3 stopped / 1 error; never wakes Lakebase
+                                  # (sync pipeline id from ids.json, outputs or the pipeline list by name;
+                                  # Lakebase state from postgres get-endpoint; never get-synced-table)
+archs/d2/control.sh status --tables   # + synced-table states: WAKES a suspended Lakebase endpoint (manual use only)
 archs/d2/control.sh stop-apply    # outage profile: stop only the Lakebase writer (sync pipeline); alias outage-start
 archs/d2/control.sh start-apply   # alias outage-end
 archs/d2/control.sh stop-capture  # alternative: stop LFC; CT changes back up on SQL Server (2-day retention)
@@ -68,7 +71,9 @@ archs/d2/control.sh start-capture
 archs/d2/control.sh runmode [default|speed]   # tuned variant (speed = runMode SPEED, Beta)
 archs/d2/control.sh preflight     # NCC rule ESTABLISHED, NLB target healthy, CT intact on bench_ct (harness pre_run)
 archs/d2/smoke.sh --probes 5 --orders 3 [--variant default|speed]   # I/U/D smoke -> results/D2/smoke/<run_id>/
-archs/d2/tests/test-status-no-wake.sh   # proves plain status never calls get-synced-table (empty cache too)
+archs/d2/tests/test-control-no-wake.sh  # offline, fake CLI: no harness-facing command calls get-synced-table;
+                                        # start on a long-running pipeline decides from latest_updates
+archs/d2/tests/test-status-no-wake.sh   # live read-only: plain status never calls get-synced-table (empty cache too)
 ```
 
 Start resumes from checkpoints. LFC keeps its change-tracking position in its own state, the sync pipeline
@@ -173,9 +178,8 @@ belong to the shared stack.
   `lakeflowSetupChangeTracking @User` grants (VIEW DEFINITION, VIEW CHANGE TRACKING on the two tables).
   `VIEW SERVER STATE` is not granted, because the page recommends it only for SCD type 2 on CT. EXECUTE on
   `lakeflowDetectPlatform`/`lakeflowUtilityVersion` (which `lakeflowFixPermissions` would add) was not needed.
-- **`databricks postgres get-synced-table` wakes a suspended Lakebase endpoint** (IDLE → ACTIVE within 10 s, 04:52:36Z on 2026-12-23). `control.sh status` therefore skips it unless you pass `--tables`. During cold-start profiles, don't call `status --tables`, `setup.sh synced` or the synced-table UI/API.
+- **`databricks postgres get-synced-table` connects to the Lakebase compute and wakes a suspended endpoint** (IDLE → ACTIVE within 10 s, 04:52:36Z on 2026-12-23 in D2; 3 s in D5). Only `setup.sh synced`, `teardown.sh`, `control.sh status --tables` and `restart-proof.sh` call it, each commented at the call site. `start`, `stop`, `stop-/start-apply`, `outage-*`, `stop-/start-capture`, `runmode`, `preflight` and plain `status` use the pipelines API and `postgres get-endpoint` only (`tests/test-control-no-wake.sh`). During cold-start profiles, don't call `status --tables`, `setup.sh synced` or the synced-table UI/API.
 - **Editing a continuous pipeline's spec starts an update by itself**, even when it is IDLE. `control.sh runmode` stops it again if it was stopped before the change. Run-mode changes in either direction were incremental (update `full_refresh=false`, no new snapshot directory).
-- **`control.sh start` returns when the update is RUNNING, but data flows about 1.5 min later** (serverless start, extractor TLS connect, flow setup). `harness.yaml` sets `start_settle_s: 180`.
 - **`DATABRICKS_WORKSPACE_ID` in the environment** overrides the profile and breaks the Terraform workspace provider;
   the scripts unset it.
 - **`lakeflowDetectPlatform()` on the Linux container returns `ON_PREMISES`.** CT retention stays at 2 DAYS:

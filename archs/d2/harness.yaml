@@ -87,7 +87,8 @@ caveats:
     ["*"]) or a manual drop of the inactive column (sql-server-limits#schema-evolution).
   - >-
     Cold start: `databricks postgres get-synced-table` wakes a suspended Lakebase endpoint (IDLE -> ACTIVE within
-    10 s). Plain `control.sh status` never calls it; `status --tables`, `setup.sh synced` and the synced-table UI do.
+    3-10 s). No control.sh command the harness runs (start, stop, status, outage-*, runmode, preflight) calls it;
+    only `status --tables`, `setup.sh synced`, teardown, restart-proof.sh and the synced-table UI do.
     Unverified: whether Lakebase can suspend while the Continuous sync pipeline runs. With D2 stopped it suspends
     300 s after the sync pipeline stops.
   - >-

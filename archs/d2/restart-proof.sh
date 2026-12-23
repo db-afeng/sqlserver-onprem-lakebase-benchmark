@@ -57,6 +57,8 @@ delta_commits() {
       | select(.v > $after)] | sort_by(.v)'
 }
 delta_version() { dbx_sql "DESCRIBE HISTORY $UC_CATALOG.$UC_SCHEMA.$1 LIMIT 1" | jq -r '.rows[0][0]'; }
+# Proof script only (run by hand, not by the harness): get-synced-table connects
+# to the Lakebase compute and wakes a suspended endpoint.
 sync_version() {
   dbx postgres get-synced-table "synced_tables/$LB_CATALOG.$LB_SCHEMA.$1" -o json | jq -r '.status.last_processed_commit_version // 0'
 }

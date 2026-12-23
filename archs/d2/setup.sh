@@ -175,6 +175,8 @@ step_synced() {
     log "$src properties: $props"
   done
   # One sync pipeline for both tables (docs: reuse pipelines across tables).
+  # Setup only: get-synced-table connects to the Lakebase compute and wakes a
+  # suspended endpoint; control.sh and the harness never call it.
   for t in probe orders; do
     local id="$LB_CATALOG.$LB_SCHEMA.$t" pk body
     if dbx postgres get-synced-table "synced_tables/$id" -o json >/dev/null 2>&1; then
@@ -193,6 +195,7 @@ step_synced() {
       dbx postgres create-synced-table "$id" --json "$body" --no-wait -o json | jq -c '{name}' >&2
       wait_synced_pipeline "$id"
     fi
+    # Setup only (wakes Lakebase): records the sync pipeline id so control.sh never needs this call.
     [ -n "$pid" ] || pid="$(dbx postgres get-synced-table "synced_tables/$id" -o json | jq -r '.status.pipeline_id // empty')"
   done
   ids_set sync_pipeline_id "$pid"
@@ -210,6 +213,7 @@ type_overrides() {
   esac
 }
 
+# Setup only (step_synced): polls get-synced-table, which wakes Lakebase.
 wait_synced_pipeline() {
   local id="$1" i st
   for i in $(seq 1 90); do
