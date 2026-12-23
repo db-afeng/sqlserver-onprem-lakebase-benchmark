@@ -1,0 +1,29 @@
+== stop 2026-12-23T04:22:19Z
+2026-12-23T04:22:19Z control.sh d5: stop
+2026-12-23T04:22:19Z control.sh d5: ECS sqllb-bench-d5-debezium desired 0
+2026-12-23T04:22:38Z control.sh d5: stopping SDP pipeline sqllb-bench-d5-auto-cdc (0ebcb411-addf-41e3-85b2-46cc3954b380)
+2026-12-23T04:22:45Z control.sh d5: stopping synced-table pipeline (771f9d92-b8ef-4703-abb7-261c8dfc23ac)
+stop took 33s
+== status after stop
+{"arch":"d5","state":"stopped","ecs":{"desired":0,"running":0,"pending":0,"cluster":"sqllb-bench-d5","service":"sqllb-bench-d5-debezium"},"sdp_pipeline":{"id":"0ebcb411-addf-41e3-85b2-46cc3954b380","state":"IDLE"},"synced_pipeline":{"id":"771f9d92-b8ef-4703-abb7-261c8dfc23ac","state":"IDLE","orders_table":"SYNCED_TABLE_ONLINE_PIPELINE_FAILED"},"lakebase_endpoint":{"project":"sqllb-d5","state":"ACTIVE"}}
+status exit=3
+== write while stopped 2026-12-23T04:22:59Z
+{"written": 6, "rows": 4, "keys": [9799978051, 9799978052, 9799978053], "visible_in_lakebase_while_stopped": 0}
+== still stopped after 60s?
+{"arch":"d5","state":"stopped","ecs":{"desired":0,"running":0,"pending":0,"cluster":"sqllb-bench-d5","service":"sqllb-bench-d5-debezium"},"sdp_pipeline":{"id":"0ebcb411-addf-41e3-85b2-46cc3954b380","state":"IDLE"},"synced_pipeline":{"id":"771f9d92-b8ef-4703-abb7-261c8dfc23ac","state":"IDLE","orders_table":"SYNCED_TABLE_ONLINE_PIPELINE_FAILED"},"lakebase_endpoint":{"project":"sqllb-d5","state":"ACTIVE"}}
+status exit=3
+== start 2026-12-23T04:24:09Z
+2026-12-23T04:24:09Z control.sh d5: start
+2026-12-23T04:24:11Z control.sh d5: starting SDP pipeline sqllb-bench-d5-auto-cdc (0ebcb411-addf-41e3-85b2-46cc3954b380)
+2026-12-23T04:24:46Z control.sh d5: SDP pipeline sqllb-bench-d5-auto-cdc RUNNING
+2026-12-23T04:24:48Z control.sh d5: starting synced-table pipeline (771f9d92-b8ef-4703-abb7-261c8dfc23ac)
+2026-12-23T04:25:23Z control.sh d5: synced-table pipeline RUNNING
+2026-12-23T04:25:24Z control.sh d5: ECS sqllb-bench-d5-debezium desired 1
+2026-12-23T04:26:58Z control.sh d5: Debezium Server streaming
+start took 169s
+== verify 2026-12-23T04:26:58Z
+{"caught_up": true, "verify_wait_ms": 21992, "expected": {"orders": {"9799978051": 2, "9799978052": null, "9799978053": 1}, "probe": {"9799978053": 0}}, "lakebase": {"orders": {"9799978051": 2, "9799978052": null, "9799978053": 1}, "probe": {"9799978053": 0}}, "written_utc": "2026-12-23T04:23:01.759+00:00", "verified_utc": "2026-12-23T04:27:22.306+00:00"}
+verify exit=0
+== reconcile
+{"probe": {"source_rows": 5, "target_rows": 5, "missing": [], "extra": [], "different": []}, "orders": {"source_rows": 3, "target_rows": 3, "missing": [], "extra": [], "different": []}}
+reconcile exit=0

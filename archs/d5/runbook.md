@@ -88,6 +88,7 @@ databricks postgres delete-project projects/sqllb-d5 --purge --profile sqlserver
 - `archs/d5/smoke.sh synthetic --n 3`: the same, with events written straight to Zerobus (no SQL Server). It uses negative keys and deletes them again.
 - `archs/d5/smoke.sh reconcile`: compares full row sets between SQL Server and Lakebase (positive keys only).
 - `archs/d5/tools/zerobus_synthetic.py {insert|update|delete}`: minimal Zerobus SDK check (auth, grants, record shape).
+- `archs/d5/tools/replay_test.py ORDER_ID:c ...`: at-least-once check. It re-sends stored landing events through Zerobus with the same LSNs and asserts Lakebase is unchanged.
 
 ## Known quirks
 
@@ -97,3 +98,6 @@ databricks postgres delete-project projects/sqllb-d5 --purge --profile sqlserver
 - **Zerobus never evolves the landing table.** Run `control.sh schema-change` before a new source column reaches Debezium. Otherwise the sink's batch fails and Debezium retries without committing offsets, so nothing is lost and the pipeline stalls until the column exists.
 - **Lakebase suspension.** The synced-table pipeline keeps up to 16 connections per table open while it runs, so the endpoint likely never scales to zero with the pipeline up. `control.sh stop` (or `outage-start`) lets it suspend.
 - **Synthetic rows.** The pre-SQL-Server validation used negative keys (−1, −2, −1001…). All were deleted again through the same CDC path. The landing tables still hold those events, and the AUTO CDC targets hold no rows for them.
+- **Stopped synced tables report `SYNCED_TABLE_ONLINE_PIPELINE_FAILED`.** That is what `pipelines stop` on the synced-table pipeline produces. The Postgres tables stay online and readable, and `control.sh start` (`start-update`) returns them to `ONLINE_CONTINUOUS_UPDATE`. `control.sh status` judges by pipeline state, not this flag.
+- **The shared SQL Server capture can change under you.** From 04:06Z on 2026-12-23, X3's DMS publication replaced `cdc.bench_cdc_capture` with the replication Log Reader Agent (fixed 5 s). Debezium keeps working because the same change tables are filled, but latencies measured then are labelled as such in `results/D5/smoke-20261223/notes.md`. If Debezium errors around a capture-job change, run `control.sh capture-stop && control.sh capture-start`. Offsets resume from EFS.
+- **Start time from fully stopped is about 3 min.** The serverless SDP and sync pipelines take ~35 s each to reach RUNNING, then ECS plus Debezium take ~95 s to reach streaming. `outage-end` (Databricks side only) takes ~70 s.

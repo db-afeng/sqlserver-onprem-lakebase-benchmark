@@ -128,5 +128,5 @@ runner:
 #   - At-least-once end to end (Debezium replay, Zerobus retries); AUTO CDC SEQUENCE BY (commit_lsn, change_lsn, event_serial_no) makes duplicates and replays idempotent.
 #   - Offsets + schema history on D5's EFS, never Lakebase. control.sh start resumes from them (no re-snapshot).
 #   - The synced-table pipeline keeps Lakebase connections open while running; stop it (control.sh stop / outage-start) to let the endpoint suspend.
-#   - Postgres tables are owned by the synced-table pipeline and are read-only (bench_probe has SELECT only).
+#   - Postgres tables are managed by the synced-table pipeline (owned by the creating user's role) and are read-only; bench_probe has SELECT only.
 #   - Schema change needs control.sh schema-change before rows with loyalty_tier are captured; Zerobus rejects unknown columns (the sink then fails the batch and retries, no data loss).

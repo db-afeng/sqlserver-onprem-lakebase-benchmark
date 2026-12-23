@@ -110,8 +110,12 @@ def send(sdk: ZerobusSdk, table: str, rows: list[dict]) -> dict:
         stream.close()
     t_done = time.monotonic()
     return {
-        "table": table, "records": len(rows), "last_acked_offset": acks.last, "errors": acks.errors,
-        "open_stream_ms": round((t_open - t0) * 1000), "ingest_to_durable_ms": round((t_done - t_open) * 1000),
+        "table": table,
+        "records": len(rows),
+        "last_acked_offset": acks.last,
+        "errors": acks.errors,
+        "open_stream_ms": round((t_open - t0) * 1000),
+        "ingest_to_durable_ms": round((t_done - t_open) * 1000),
         "sent_utc_ms": int(time.time() * 1000),
     }
 
@@ -124,8 +128,10 @@ def main() -> int:
     op = OPS[args.phase]
     sdk = ZerobusSdk(ENDPOINT, WORKSPACE_URL)
     ok = True
-    for table, rows in ((f"{SCHEMA}.landing_probe", probe_rows(op, args.keys)),
-                        (f"{SCHEMA}.landing_orders", order_rows(op, args.keys))):
+    for table, rows in (
+        (f"{SCHEMA}.landing_probe", probe_rows(op, args.keys)),
+        (f"{SCHEMA}.landing_orders", order_rows(op, args.keys)),
+    ):
         res = send(sdk, table, rows)
         ok = ok and not res["errors"]
         print(json.dumps(res))
