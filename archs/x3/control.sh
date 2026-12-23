@@ -2,7 +2,11 @@
 set -euo pipefail
 
 ARCH_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "$ARCH_DIR/../.." && pwd)"
+if [ -f "$ARCH_DIR/scripts/x3-source.sh" ]; then
+  REPO_ROOT="$ARCH_DIR"
+else
+  REPO_ROOT="$(cd "$ARCH_DIR/../.." && pwd)"
+fi
 STATE_DIR="${SQLLB_STATE_DIR:-/Users/alex.feng/Documents/db-projects/sqllb-bench-state}"
 OUTPUTS_JSON="$STATE_DIR/outputs/arch-x3.json"
 AWS_PROFILE_BENCH="${AWS_PROFILE_BENCH:-aws-sandbox-field-eng_databricks-sandbox-admin}"
@@ -20,11 +24,36 @@ STOP_LOCK_HELD=0
 LAST_CDC_START_EPOCH_MS=0
 LAST_CDC_START_UTC=""
 
+require_helper() {
+  local helper="$1"
+  if [ ! -f "$REPO_ROOT/$helper" ]; then
+    echo "missing X3 helper: $REPO_ROOT/$helper; run scripts/x3-install-tools.sh" >&2
+    exit 127
+  fi
+}
+
+for helper in \
+  scripts/x3-source.sh \
+  scripts/x3-restore-cdc.sh \
+  scripts/x3-setup-distributor.sh \
+  scripts/onprem.sh \
+  scripts/lib/env.sh \
+  scripts/lib/mssql.sh; do
+  require_helper "$helper"
+done
+
+mark_aws_unreachable_if_auth_failed() {
+  if [ -f "$SOURCE_STATE_JSON" ] &&
+    ! aws --profile "$AWS_PROFILE_BENCH" --region "$AWS_REGION_BENCH" sts get-caller-identity >/dev/null 2>&1; then
+    mark_aws_unreachable "AWS STS check failed while X3 source was prepared" || true
+  fi
+}
+
 aws_dms() {
   local rc=0
   aws --profile "$AWS_PROFILE_BENCH" --region "$AWS_REGION_BENCH" dms "$@" || rc=$?
-  if [ "$rc" -ne 0 ] && [ -f "$SOURCE_STATE_JSON" ]; then
-    mark_aws_unreachable "AWS DMS command failed while X3 source was prepared" || true
+  if [ "$rc" -ne 0 ]; then
+    mark_aws_unreachable_if_auth_failed
   fi
   return "$rc"
 }
@@ -32,8 +61,8 @@ aws_dms() {
 aws_logs() {
   local rc=0
   aws --profile "$AWS_PROFILE_BENCH" --region "$AWS_REGION_BENCH" logs "$@" || rc=$?
-  if [ "$rc" -ne 0 ] && [ -f "$SOURCE_STATE_JSON" ]; then
-    mark_aws_unreachable "AWS CloudWatch Logs command failed while X3 source was prepared" || true
+  if [ "$rc" -ne 0 ]; then
+    mark_aws_unreachable_if_auth_failed
   fi
   return "$rc"
 }
@@ -93,12 +122,24 @@ check_stop_deadline() {
   fi
 }
 
+path_mtime_epoch() {
+  stat -f %m "$1" 2>/dev/null || stat -c %Y "$1"
+}
+
 acquire_stop_lock() {
   mkdir -p "$STATE_DIR/archs/X3"
   while ! mkdir "$LOCK_DIR" 2>/dev/null; do
-    local holder stale_lock stale_holder
+    local holder stale_lock stale_holder lock_age
     holder="$(cat "$LOCK_DIR/pid" 2>/dev/null || true)"
     if { [ -z "$holder" ] || ! kill -0 "$holder" 2>/dev/null; }; then
+      if [ -z "$holder" ]; then
+        lock_age=$(($(date +%s) - $(path_mtime_epoch "$LOCK_DIR")))
+        if [ "$lock_age" -lt "${X3_STOP_LOCK_PIDLESS_STALE_SECONDS:-30}" ]; then
+          check_stop_deadline || return 1
+          sleep 2
+          continue
+        fi
+      fi
       if pgrep -f 'scripts/x3-source.sh|scripts/x3-restore-cdc.sh' >/dev/null 2>&1; then
         check_stop_deadline || return 1
         sleep 2
@@ -115,7 +156,11 @@ acquire_stop_lock() {
           rm -rf "$stale_lock"
           break
         fi
-        mv "$stale_lock" "$LOCK_DIR" 2>/dev/null || rm -rf "$stale_lock"
+        if [ ! -e "$LOCK_DIR" ]; then
+          mv "$stale_lock" "$LOCK_DIR"
+        else
+          rm -rf "$stale_lock"
+        fi
       fi
       continue
     fi
@@ -194,6 +239,8 @@ start_task() {
 
   case "$status" in
     running|starting)
+      LAST_CDC_START_UTC="$(date -u +%FT%TZ)"
+      LAST_CDC_START_EPOCH_MS="$(epoch_ms_for_utc "$LAST_CDC_START_UTC")"
       return 0
       ;;
     ready)
@@ -269,22 +316,25 @@ require_fresh_aws_credentials() {
   aws --profile "$AWS_PROFILE_BENCH" --region "$AWS_REGION_BENCH" sts get-caller-identity >/dev/null || return 1
 }
 
-run_in_progress_mentions_x3() {
-  [ -f "$STATE_DIR/RUN_IN_PROGRESS" ] && grep -Eqi '(^|[^[:alnum:]])x3([^[:alnum:]]|$)' "$STATE_DIR/RUN_IN_PROGRESS"
+run_in_progress_arch() {
+  [ -f "$STATE_DIR/RUN_IN_PROGRESS" ] || return 1
+  jq -r '.arch // empty' "$STATE_DIR/RUN_IN_PROGRESS"
 }
 
 shared_source_windows_present() {
-  local window
+  local include_x3="${1:-yes}" window
   for window in "$STATE_DIR"/*_WINDOW; do
     [ -e "$window" ] || continue
+    [ "$include_x3" = "no" ] && [ "$window" = "$X3_WINDOW" ] && continue
     printf '%s\n' "$window"
   done
 }
 
 acquire_x3_window_if_needed() {
-  local deadline windows
+  local deadline windows run_arch
   if [ -f "$STATE_DIR/RUN_IN_PROGRESS" ]; then
-    if run_in_progress_mentions_x3; then
+    run_arch="$(run_in_progress_arch)"
+    if [ "$run_arch" = "x3" ]; then
       return 0
     fi
     echo "refusing to prepare X3: RUN_IN_PROGRESS belongs to another architecture" >&2
@@ -300,15 +350,19 @@ acquire_x3_window_if_needed() {
 
   deadline=$(($(date +%s) + ${X3_WINDOW_WAIT_SECONDS:-2700}))
   while true; do
-    windows="$(shared_source_windows_present)"
-    if [ -z "$windows" ]; then
+    windows="$(shared_source_windows_present yes)"
+    if [ -z "$windows" ] && [ ! -f "$STATE_DIR/RUN_IN_PROGRESS" ]; then
       if (set -o noclobber; printf '{"arch":"x3","pid":%s,"started_utc":"%s"}\n' "$$" "$(date -u +%FT%TZ)" >"$X3_WINDOW") 2>/dev/null; then
-        return 0
+        if [ -z "$(shared_source_windows_present no)" ] && [ ! -f "$STATE_DIR/RUN_IN_PROGRESS" ]; then
+          return 0
+        fi
+        rm -f "$X3_WINDOW"
       fi
     fi
     if [ "$(date +%s)" -ge "$deadline" ]; then
       echo "timed out waiting for shared-source windows to clear before X3 prepare" >&2
       shared_source_windows_present >&2 || true
+      [ ! -f "$STATE_DIR/RUN_IN_PROGRESS" ] || echo "$STATE_DIR/RUN_IN_PROGRESS" >&2
       return 1
     fi
     sleep "${X3_WINDOW_POLL_SECONDS:-60}"
@@ -316,7 +370,12 @@ acquire_x3_window_if_needed() {
 }
 
 release_x3_window_if_present() {
-  rm -f "$X3_WINDOW"
+  local holder
+  [ -e "$X3_WINDOW" ] || return 0
+  holder="$(jq -r '.pid // empty' "$X3_WINDOW" 2>/dev/null || true)"
+  if [ -z "$holder" ] || [ "$holder" = "$$" ] || ! kill -0 "$holder" 2>/dev/null; then
+    rm -f "$X3_WINDOW"
+  fi
 }
 
 wait_cdc_catchup() {
@@ -352,7 +411,7 @@ wait_cdc_catchup() {
 }
 
 wait_dms_log_ready() {
-  local variant="$1" arn task_dim instance_id log_group log_stream deadline messages ready
+  local variant="$1" arn task_dim instance_id log_group log_stream deadline events_json ready
   arn="$(task_arn_for "$variant")"
   task_dim="$(task_metric_dimension "$arn")"
   instance_id="$(jq -r '.replication_instance_id.value' "$OUTPUTS_JSON")"
@@ -361,20 +420,24 @@ wait_dms_log_ready() {
   deadline=$(($(date +%s) + ${X3_DMS_LOG_READY_DEADLINE_SECONDS:-180}))
 
   while true; do
-    messages="$(
+    events_json="$(
       aws_logs filter-log-events \
         --log-group-name "$log_group" \
         --log-stream-names "$log_stream" \
         --start-time "$LAST_CDC_START_EPOCH_MS" \
-        --query 'events[].message' \
-        --output text
+        --query 'events[].{timestamp:timestamp,message:message}' \
+        --output json
     )" || return 1
     ready="$(
-      MESSAGES="$messages" python3 - <<'PY'
+      EVENTS_JSON="$events_json" python3 - <<'PY'
+import json
 import os
 
+events = json.loads(os.environ.get("EVENTS_JSON", "[]"))
+events.sort(key=lambda e: e.get("timestamp", 0))
 seen_resumed = False
-for line in os.environ.get("MESSAGES", "").splitlines():
+for event in events:
+    line = event.get("message", "")
     if "Reading from source is resumed" in line:
         seen_resumed = True
     if seen_resumed and ("Event fetched" in line or "No Event fetched" in line):
@@ -449,8 +512,7 @@ prepare_task() {
   start_deadline_epoch=$(($(date +%s) + ${X3_TASK_START_DEADLINE_SECONDS:-600}))
   if ! start_task_fresh "$VARIANT" "$start_deadline_epoch" ||
     ! wait_task_running "$VARIANT" "$start_deadline_epoch" ||
-    ! wait_dms_log_ready "$VARIANT" ||
-    ! wait_cdc_catchup "$VARIANT"; then
+    ! wait_dms_log_ready "$VARIANT"; then
     if [ -f "$AWS_UNREACHABLE_MARKER" ]; then
       return 1
     fi
