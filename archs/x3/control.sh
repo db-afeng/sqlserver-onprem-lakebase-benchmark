@@ -18,7 +18,7 @@ LAST_STOP_JSON="$STATE_DIR/archs/X3/last-stop.json"
 LOCK_DIR="$STATE_DIR/archs/X3/stop.lock"
 X3_WINDOW="$STATE_DIR/X3_PROOF_WINDOW"
 AWS_UNREACHABLE_MARKER="$STATE_DIR/archs/X3/AWS_UNREACHABLE"
-STOP_DEADLINE_SECONDS="${X3_STOP_DEADLINE_SECONDS:-900}"
+STOP_DEADLINE_SECONDS="${X3_STOP_DEADLINE_SECONDS:-870}"
 STOP_DEADLINE_EPOCH=0
 STOP_LOCK_HELD=0
 LAST_CDC_START_EPOCH_MS=0
@@ -68,17 +68,18 @@ aws_logs() {
 }
 
 mark_aws_unreachable() {
+  local recovery_control="$STATE_DIR/archs/X3/control.sh"
   mkdir -p "$(dirname "$AWS_UNREACHABLE_MARKER")"
   jq -n \
     --arg measured_utc "$(date -u +%FT%TZ)" \
     --arg reason "$1" \
-    --arg recovery "Refresh AWS SSO for $AWS_PROFILE_BENCH, then run: SQLLB_STATE_DIR=$STATE_DIR X3_BUILD_SMOKE=1 archs/x3/control.sh stop" \
+    --arg recovery "Refresh AWS SSO for $AWS_PROFILE_BENCH, then run: SQLLB_STATE_DIR=$STATE_DIR X3_BUILD_SMOKE=1 $recovery_control stop" \
     '{arch:"x3", measured_utc:$measured_utc, reason:$reason, recovery:$recovery}' \
     >"$AWS_UNREACHABLE_MARKER"
   {
     echo "$1"
     echo "X3 source may still be prepared. Recovery: refresh AWS SSO for $AWS_PROFILE_BENCH, then run:"
-    echo "  SQLLB_STATE_DIR=$STATE_DIR X3_BUILD_SMOKE=1 archs/x3/control.sh stop"
+    echo "  SQLLB_STATE_DIR=$STATE_DIR X3_BUILD_SMOKE=1 $recovery_control stop"
   } >&2
 }
 
@@ -633,6 +634,9 @@ status_json() {
     --arg note "DMS instance-based replication instances cannot be stopped; stop only halts replication tasks." \
     --argjson tasks "$tasks" \
     '{arch:$arch, selected_variant:$selected_variant, instance:{id:$instance_id,status:$instance_status,hourly_usd_estimate:$dms_hourly_usd}, tasks:$tasks, stopped_cost_note:$note}'
+  if jq -e 'all(.[]; (.status == "ready" or .status == "stopped" or .status == "failed"))' >/dev/null <<<"$tasks"; then
+    return 3
+  fi
 }
 
 case "${1:-status}" in
@@ -640,6 +644,18 @@ case "${1:-status}" in
   pause) pause_task || { jq -cn --arg e "pause failed" '{arch:"x3",error:$e}'; exit 1; } ;;
   resume) resume_task || { jq -cn --arg e "resume failed" '{arch:"x3",error:$e}'; exit 1; } ;;
   stop) stop_and_restore || { jq -cn --arg e "stop/restore failed" '{arch:"x3",error:$e}'; exit 1; } ;;
-  status) status_json || { jq -cn --arg e "status failed" '{arch:"x3",error:$e}'; exit 1; } ;;
+  status)
+    set +e
+    status_json
+    rc=$?
+    set -e
+    if [ "$rc" -eq 3 ]; then
+      exit 3
+    fi
+    if [ "$rc" -ne 0 ]; then
+      jq -cn --arg e "status failed" '{arch:"x3",error:$e}'
+      exit 1
+    fi
+    ;;
   *) echo "usage: $0 {prepare|start|pause|resume|stop|status}" >&2; exit 2 ;;
 esac
