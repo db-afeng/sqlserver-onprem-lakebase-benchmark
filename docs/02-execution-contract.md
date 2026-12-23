@@ -133,3 +133,19 @@ The orchestrator dispatches one run at a time. A run agent:
 - Stop always-on, expensive resources when you're not using them (clusters, DMS, ECS services, MSK Connect connectors). MSK Provisioned can't be stopped, only deleted, so leave it to the orchestrator's teardown.
 - Every PR includes: IaC/code, a README or runbook, how to start/stop/destroy, and smoke-test evidence. No secrets.
 - Finish with a structured report: what was built, PR URL, branch head SHA, gate results, smoke and latency evidence, cost-relevant resources left running, and open issues.
+
+## 8. Addendum (rev 2, 2026-12-23): conventions from the verification explores
+
+Research notes for every agent are in `<main checkout>/.polly/research/` (gitignored): `capture-compat.md`, `databricks-paths.md`, `cloudflare-api.md`.
+
+| Topic | Convention |
+|---|---|
+| UC catalog | `lakebase_sqlserver_catalog`, an isolated managed catalog where the user has ALL_PRIVILEGES + MANAGE. One schema per architecture, `sqllb_<id>`, plus `sqllb_<id>_staging` where needed. Checkpoints go in a UC volume `sqllb_<id>.checkpoints` |
+| Lakebase CLI | `databricks postgres ...` (autoscaling projects), never `databricks database`. Set the endpoint's 2–16 CU and 300 s suspend explicitly, then read them back and check them, because the production branch defaults to a 24 h suspend. Delete with `--purge`, since soft-deleted IDs stay reserved for 7 days |
+| Lakebase auth for external writers | A native PG role created over an OAuth session (`CREATE ROLE … LOGIN PASSWORD`), with the password stored in Secrets Manager `sqllb-bench/lakebase/<id>` and appended to `.env`. Spark writers use OAuth (the running identity) |
+| Debezium | **3.8.0.Final** everywhere. MSK Connect workers on Kafka Connect **3.9.x**. Debezium Server image `quay.io/debezium/server:3.8.0.Final` (it has both `jdbc` and Databricks `zerobus` sinks) |
+| AWS DMS | Engine **3.6.1**. Measure both the low-latency settings (`BatchApplyEnabled=false`) and the batch-apply settings |
+| Databricks service principal | One shared SP, `sqllb-bench-sp` (OAuth M2M), for Zerobus and any job that needs one. Its secret goes in Secrets Manager `sqllb-bench/databricks/sp` and `.env`. Whichever task needs it first creates it. Creation must be idempotent |
+| NCC | One account-level NCC, `sqllb-bench-ncc`, owned by the D2 task. Domain `sqlserver.onprem.sqllb-bench.internal` |
+| cloudflared | The Docker cloudflared must be the **only** connector for `onprem-sqlserver`. A native launchd connector on the Mac blackholes traffic to 172.28.0.10 |
+| Waiting on prerequisites | If `<state>/outputs/shared-network.json` or `<state>/outputs/rtt-baseline.json` doesn't exist yet, write and validate your IaC/code first. Then poll for the file every 3–5 min, for up to 4 h, before applying or smoke-testing |
