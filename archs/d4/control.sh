@@ -39,7 +39,9 @@ wait_for_access() {
 }
 
 record() {
-  local run="${1:-}" cluster="${2:-}" cold="${3:-}" trigger="${4:-}" status="${5:-apply_stopped}"
+  local run="${1:-}" cluster="${2:-}" cold="${3:-}" trigger="${4:-}" status="${5:-apply_stopped}" existing_cold
+  existing_cold="$( [ -f "$OUT" ] && jq -r '.last_cluster_cold_start_s.value // empty' "$OUT" 2>/dev/null || true )"
+  [ -n "$cold" ] || cold="$existing_cold"
   mkdir -p "$(dirname "$OUT")"
   jq -n --arg run "$run" --arg cluster "$cluster" --arg cold "$cold" --arg trigger "$trigger" \
     --arg status "$status" --arg sv "$SPARK_VERSION" --arg driver "$DRIVER_NODE_TYPE" --arg worker "$WORKER_NODE_TYPE" \
@@ -79,6 +81,12 @@ run_cluster_id() {
   local run="$1" j
   j="$(run_json "$run")" || return 0
   jq -r '.cluster_instance.cluster_id // .tasks[0].cluster_instance.cluster_id // empty' <<<"$j"
+}
+
+run_trigger() {
+  local run="$1" j
+  j="$(run_json "$run")" || return 0
+  jq -r '.tasks[0].spark_python_task.parameters[1] // empty' <<<"$j"
 }
 
 json_from_dbfs() {
@@ -171,7 +179,7 @@ submit_stream() {
 }
 
 wait_heartbeat() {
-  local run="$1" started_ms="$2" deadline state hb cluster
+  local run="$1" started_ms="$2" deadline state hb cluster trigger
   deadline=$(($(date +%s) + START_TIMEOUT_S))
   while :; do
     state="$(run_state "$run" || echo GET_RUN_FAILED)"
@@ -183,7 +191,9 @@ wait_heartbeat() {
     esac
     if heartbeat_fresh "$started_ms"; then
       cluster="$(run_cluster_id "$run")"
-      record "$run" "$cluster" "" "${D4_TRIGGER:-1 second}" running
+      trigger="$(run_trigger "$run")"
+      [ -n "$trigger" ] || trigger="${D4_TRIGGER:-1 second}"
+      record "$run" "$cluster" "" "$trigger" running
       log "stream heartbeat active for run $run"
       return 0
     fi
@@ -204,15 +214,21 @@ start_apply() {
     current_trigger="$( [ -f "$OUT" ] && jq -r '.trigger.value // empty' "$OUT" 2>/dev/null || true )"
     state="$(run_state "$current" || true)"
     case "$state" in
+      RUNNING|PENDING|QUEUED)
+        if [ -n "$current_trigger" ] && [ "$current_trigger" != "$trigger" ]; then
+          log "recorded trigger $current_trigger differs from requested $trigger; restarting stream"
+          stop_apply
+        fi
+        ;;
+    esac
+    if [ "$(active_run_id)" != "$current" ]; then
+      state=""
+    fi
+    case "$state" in
       RUNNING)
         if heartbeat_fresh 0; then
-          if [ -n "$current_trigger" ] && [ "$current_trigger" != "$trigger" ]; then
-            log "recorded trigger $current_trigger differs from requested $trigger; restarting stream"
-            stop_apply
-          else
           log "stream already running as run $current; no-op start"
           return 0
-          fi
         fi
         if [ "$(active_run_id)" = "$current" ]; then
           log "run $current is RUNNING without fresh warm heartbeat; waiting instead of submitting a second run"

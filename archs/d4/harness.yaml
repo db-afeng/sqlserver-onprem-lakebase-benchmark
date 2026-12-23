@@ -59,14 +59,15 @@ control:
 
 caveats:
   - "D4_TRIGGER controls Spark trigger processingTime for start/outage-end; supported values are '1 second', '5 seconds' and '10 seconds'. Group G1 defaults to 1 second; the orchestrator runs the separate trigger sweep via D4_TRIGGER."
-  - "foreachBatch applies the deduped latest event per primary key to Lakebase first, then MERGEs Kafka records to Delta bronze table lakebase_sqlserver_catalog.sqllb_d4.bronze_events by topic/partition/offset so replay does not duplicate bronze rows."
+  - "foreachBatch applies the deduped latest event per primary key to Lakebase first, then appends Kafka records to Delta bronze table lakebase_sqlserver_catalog.sqllb_d4.bronze_events with Delta txnAppId/txnVersion so replay does not duplicate bronze rows."
   - "Lakebase auth choice: native Postgres role bench_apply; password is stored in AWS Secrets Manager sqllb-bench/lakebase/d4, Databricks secret scope sqllb-bench key lakebase-d4, and the main .env only. Secrets are never printed."
   - "Deletes are handled from Debezium op=d records and tombstones are ignored. Upserts use INSERT ... ON CONFLICT DO UPDATE; replayed micro-batches are idempotent."
-  - "Checkpoints live in UC volume lakebase_sqlserver_catalog.sqllb_d4.checkpoints. Stopping only the apply engine cancels the streaming run but keeps the cluster; full stop also terminates the cluster."
+  - "Checkpoints live in UC volume lakebase_sqlserver_catalog.sqllb_d4.checkpoints. outage-start pauses the streaming query via a control file and keeps the run/cluster active; full stop cancels the run and terminates the job cluster."
   - "The Spark cluster reuses the D3-created instance profile from outputs/spark-msk-access.json for MSK IAM; D4 does not create a second profile."
   - "D4 control.sh only checks CAPTURE-MSK status; the G1 harness starts/stops shared capture. D4 never starts or stops CAPTURE-MSK itself."
   - "Profile 7 schema change: loyalty_tier is retained in bronze raw events but is not automatically added to the Lakebase target by D4; target schema evolution is manual/G1-owned."
   - "Kafka failOnDataLoss=false is retained for retained shared topics and restart resilience; data loss would be surfaced by correctness reconciliation."
+  - "Bronze uses txnAppId sqllb-d4-bronze-v1; if the D4 checkpoint is reset, bump this app id before replaying to avoid Delta treating new batch ids as already committed."
 
 probe:
   rate_per_s: 1.0

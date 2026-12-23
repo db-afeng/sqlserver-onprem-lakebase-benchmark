@@ -35,6 +35,8 @@ Every micro-batch parses Debezium JSON envelopes, ignores null tombstones for ap
 
 After the Lakebase transaction succeeds, the batch idempotently appends raw Kafka records to `lakebase_sqlserver_catalog.sqllb_d4.bronze_events`, including tombstones, with Delta `txnAppId=sqllb-d4-bronze-v1` and `txnVersion=<batch_id>`. Replays therefore re-apply idempotent Lakebase writes and Delta skips duplicate bronze commits for already committed batch IDs.
 
+`sqllb-d4-bronze-v1` is intentionally stable for the current checkpoint so replayed batch IDs are idempotent. If the D4 checkpoint is reset or deleted, bump the app id before replaying, otherwise Delta may treat new batch IDs as already committed for the old app id.
+
 The target tables are owned by native Postgres role `bench_apply` per contract §9. The role password is stored in AWS Secrets Manager, Databricks secret scope `sqllb-bench`, and the main `.env`; it is not printed. This is a documented deviation from OAuth because OAuth database tokens expire hourly and D4 runs long-lived streams. The native secret can be rotated by rerunning `lakebase.sh setup`.
 
 ## Control
@@ -54,7 +56,7 @@ archs/d4/control.sh stop           # cancels stream; Databricks terminates the j
 
 The job cluster reuses the instance profile produced by the D3/shared access task in `<state>/outputs/spark-msk-access.json`; D4 does not create another profile. D4 never starts or stops CAPTURE-MSK itself. The G1 harness owns shared capture startup; D4 `start` only waits up to about 120 s for CAPTURE-MSK to already be running and fails with a clear message otherwise.
 
-`control.sh start` is idempotent: if the recorded Databricks run is `RUNNING` and the driver heartbeat is fresh, it logs a no-op and returns 0. The heartbeat is written by the Spark driver every 5 s and does not depend on new Kafka data.
+Before the streaming query starts, the driver warms Lakebase with a `SELECT 1`, warms Delta by reading the bronze snapshot, and warms the MSK IAM path with a one-row bounded Kafka batch read. `control.sh start` gates on a fresh heartbeat with `warm=true`, so the first harness profile does not absorb driver warm-up. `control.sh start` is idempotent for the same trigger: if the recorded Databricks run is `RUNNING` and the warm driver heartbeat is fresh, it logs a no-op and returns 0. If the requested `D4_TRIGGER` differs from the recorded run trigger, `start` restarts the stream so trigger sweeps do not reuse the previous processingTime.
 
 ## Trigger Sweep
 
@@ -67,7 +69,7 @@ sqllb-bench run --config /Users/alex.feng/Documents/db-projects/sqllb-bench-stat
 It has no G1 group, starts/stops CAPTURE-MSK in `pre_run`/`post_run`, and runs two variants at the default SQL Server CDC polling interval 5 s:
 
 - `t5s`: `D4_TRIGGER="5 seconds"`
-- `t10s`: `D4_TRIGGER="10 seconds"`
+- `t10s`: `D4_TRIGGER="10 seconds"` with `commands: [[stop], [start]]` so the stream restarts with the new trigger.
 
 Profile 7 remains G1-only. D4 does not automatically add `loyalty_tier` to the Lakebase target; bronze keeps the raw field and target schema evolution is manual/G1-owned.
 

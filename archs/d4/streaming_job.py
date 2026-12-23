@@ -199,8 +199,7 @@ def kafka_auth_options(bootstrap: str) -> dict[str, str]:
     }
 
 
-def warm_up(spark: SparkSession, meta: dict[str, Any], bootstrap: str, topics: str) -> None:
-    global WARM
+def warm_up_once(spark: SparkSession, meta: dict[str, Any], bootstrap: str, topics: str) -> None:
     with pg_connect(meta) as conn:
         with conn.cursor() as cur:
             cur.execute("SELECT 1")
@@ -210,7 +209,22 @@ def warm_up(spark: SparkSession, meta: dict[str, Any], bootstrap: str, topics: s
     for key, value in kafka_auth_options(bootstrap).items():
         reader = reader.option(key, value)
     reader.load().limit(1).count()
-    WARM = True
+
+
+def warm_up(spark: SparkSession, meta: dict[str, Any], bootstrap: str, topics: str, attempts: int = 3) -> None:
+    global WARM
+    WARM = False
+    delay = 2.0
+    for attempt in range(1, attempts + 1):
+        try:
+            warm_up_once(spark, meta, bootstrap, topics)
+            WARM = True
+            return
+        except Exception:
+            if attempt == attempts:
+                raise
+            time.sleep(delay)
+            delay = min(delay * 2, 30)
 
 
 def append_bronze(bronze: DataFrame, batch_id: int) -> None:
@@ -251,8 +265,6 @@ def run_query(records: DataFrame, spark: SparkSession, meta: dict[str, Any], tri
             append_bronze(bronze, batch_id)
             mark("bronze", started)
             started = time.perf_counter()
-            phase_ms["status"] = 0
-            set_last_batch(batch_id, len(rows), len(latest), ignored, counts, phase_ms)
             mark("status", started)
             set_last_batch(batch_id, len(rows), len(latest), ignored, counts, phase_ms)
         finally:
