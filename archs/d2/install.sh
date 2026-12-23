@@ -17,7 +17,11 @@
 #   archs/d2/install.sh [--state DIR] [--main-checkout DIR]
 #
 # Defaults: --state is SQLLB_STATE_DIR (scripts/lib/env.sh); --main-checkout is
-# the parent of this checkout's git common dir. Refuses while
+# the parent of this checkout's git common dir. Provenance (source ref, commit,
+# dirty flag) comes from git only when this tree is itself a git checkout's top
+# level; from an export (git archive, a copy), even one unpacked inside another
+# repo, MANIFEST records `unknown` and --main-checkout plus --state (or an
+# exported SQLLB_STATE_DIR) are required. Refuses while
 # <state>/RUN_IN_PROGRESS or any <state>/*_WINDOW exists. Stages the bundle in a
 # private temp dir and checks it there: bash -n, a Python syntax check, the
 # staged lib.sh must resolve its helpers inside the bundle and .env in the main
@@ -34,24 +38,34 @@
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"
+state_env="${SQLLB_STATE_DIR:-}" # before env.sh derives one from wherever this tree sits
 # shellcheck source=../../scripts/lib/env.sh
 . "$REPO/scripts/lib/env.sh"
 
 log() { printf '[d2-install] %s\n' "$*" >&2; }
 die() { log "ERROR: $*"; exit 1; }
 
-state="$SQLLB_STATE_DIR" main=""
+state="" main=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --state) state="${2:?--state DIR}"; shift 2 ;;
     --main-checkout) main="${2:?--main-checkout DIR}"; shift 2 ;;
-    *) sed -n '2,33p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
+    *) sed -n '2,37p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
   esac
 done
+# Is this tree a git checkout (its own top level), not an export, possibly
+# unpacked inside some other repo whose HEAD must not be recorded?
+src_git=false
+top="$(git -C "$REPO" rev-parse --show-toplevel 2>/dev/null || true)"
+if [ -n "$top" ] && [ "$(cd "$top" 2>/dev/null && pwd -P)" = "$(cd "$REPO" && pwd -P)" ]; then src_git=true; fi
 if [ -z "$main" ]; then
-  common="$(git -C "$REPO" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" ||
-    die "$REPO is not a git checkout; pass --main-checkout DIR"
-  main="$(dirname "$common")"
+  [ "$src_git" = true ] || die "$REPO is not a git checkout (an export or copy?); pass --main-checkout DIR"
+  main="$(dirname "$(git -C "$REPO" rev-parse --path-format=absolute --git-common-dir)")"
+fi
+if [ -z "$state" ]; then
+  [ "$src_git" = true ] || [ -n "$state_env" ] ||
+    die "$REPO is not a git checkout (an export or copy?); pass --state DIR or export SQLLB_STATE_DIR"
+  state="$SQLLB_STATE_DIR"
 fi
 [ -d "$main" ] || die "main checkout $main not found"
 main="$(cd "$main" && pwd)"
@@ -133,12 +147,16 @@ else
   log "WARNING: $validator not found; harness.yaml not validated"
 fi
 
-commit="$(git -C "$REPO" rev-parse HEAD 2>/dev/null || echo unknown)"
-ref="$(git -C "$REPO" rev-parse --abbrev-ref HEAD 2>/dev/null || echo unknown)"
-dirty=unknown dirty_files=""
+commit=unknown ref=unknown dirty=unknown dirty_files=""
+if [ "$src_git" = true ]; then
+  commit="$(git -C "$REPO" rev-parse --verify -q HEAD || echo unknown)"
+  ref="$(git -C "$REPO" rev-parse --abbrev-ref HEAD 2>/dev/null || echo unknown)"
+fi
 if [ "$commit" != unknown ]; then
   dirty_files="$(git -C "$REPO" status --porcelain -- "${SOURCES[@]}" | awk '{print $NF}' | paste -sd' ' -)"
   if [ -n "$dirty_files" ]; then dirty=true; else dirty=false; fi
+else
+  log "WARNING: $REPO is not a git checkout; MANIFEST records source_ref/source_commit/source_dirty unknown"
 fi
 {
   echo "arch: D2"

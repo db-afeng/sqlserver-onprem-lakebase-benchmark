@@ -8,14 +8,19 @@
 #
 # 1. Install from this checkout into a temp state dir holding an older install's
 #    `repo` pointer (naming a worktree) and an ids.json: exit 0, the bundle
-#    layout, byte-identical copies, MANIFEST (this commit, dirty flag, sha256s
-#    that check), no file mentions sqllb-bench-worktrees, `repo` deleted,
-#    ids.json untouched, no staging dir, temp copy or lock left, status run
-#    before and after the swap, no get-synced-table.
+#    layout, byte-identical copies, MANIFEST (source ref/commit/dirty flag from
+#    git when this tree is a git checkout, `unknown` when it is an export such
+#    as `git archive`; sha256s that check), no file mentions
+#    sqllb-bench-worktrees, `repo` deleted, ids.json untouched, no staging dir,
+#    temp copy or lock left, status run before and after the swap, no
+#    get-synced-table.
 # 2. Install from a copy of the sources, delete the copy, then run the installed
 #    status from /tmp with a `git` that fails and no SQLLB_STATE_DIR / ENV_FILE:
 #    it works, its only git calls are `git -C <main checkout>` (bundled env.sh),
 #    and it reads <main>/../sqllb-bench-state.
+# 2b. A copy inside another git repo records `unknown`, never that repo's
+#    commit, and without --main-checkout / --state the installer refuses
+#    instead of deriving them from that repo.
 # 3. Refusals leave the installed bundle unchanged: a staged file mentioning
 #    sqllb-bench-worktrees, <state>/RUN_IN_PROGRESS, another build's *_WINDOW.
 # 4. tests/test-control-no-wake.sh against the installed bundle.
@@ -55,12 +60,18 @@ chmod +x "$work/bin/databricks" "$work/nogit/git"
 fail=0
 check() { if eval "$2"; then echo "PASS  $1"; else echo "FAIL  $1"; fail=1; fi; }
 install() { # install <install.sh> [STATE]: run the installer with the fake CLI; sets rc
+  install_args "$1" --state "${2:-$state}" --main-checkout "$main"
+}
+install_args() { # install_args <install.sh> ARGS...: same, with exactly ARGS (no SQLLB_STATE_DIR); sets rc
+  local sh="$1"
+  shift
   set +e
-  PATH="$work/bin:$PATH" CALLS="$calls" GIT_CEILING_DIRECTORIES="$work" TMPDIR="$work/tmp" \
-    bash "$1" --state "${2:-$state}" --main-checkout "$main" >"$work/install.out" 2>"$work/install.err"
+  env -u SQLLB_STATE_DIR PATH="$work/bin:$PATH" CALLS="$calls" GIT_CEILING_DIRECTORIES="$work" TMPDIR="$work/tmp" \
+    bash "$sh" "$@" >"$work/install.out" 2>"$work/install.err"
   rc=$?
   set -e
 }
+manifest_field() { sed -n "s/^$2: \([^ ]*\).*/\1/p" "$1/MANIFEST"; } # manifest_field DIR KEY: first word
 copy_sources() { # copy_sources DIR: the files install.sh needs, in the repo layout, outside git
   mkdir -p "$1/archs/d2" "$1/scripts/lib"
   cp "$d2"/{install.sh,control.sh,lib.sh,d2ctl.py,harness.yaml,runbook.md} "$1/archs/d2/"
@@ -88,6 +99,18 @@ leftovers() { # leftovers DIR: temp copies or lock in the bundle, staging dirs i
 fingerprint() { (cd "$dest" && shasum -a 256 control.sh lib.sh MANIFEST scripts/lib/MAIN_CHECKOUT 2>&1) || true; }
 
 # --- 1. install from this checkout over an older install ----------------------
+# Expected provenance, decided like install.sh: git only when this tree is a git
+# checkout's top level; `unknown` from an export (git archive, a copy).
+src_top="$(git -C "$repo" rev-parse --show-toplevel 2>/dev/null || true)"
+if [ -n "$src_top" ] && [ "$(cd "$src_top" && pwd -P)" = "$(cd "$repo" && pwd -P)" ]; then
+  want_commit="$(git -C "$repo" rev-parse HEAD)" want_ref="$(git -C "$repo" rev-parse --abbrev-ref HEAD)"
+  want_dirty=false
+  [ -z "$(git -C "$repo" status --porcelain -- archs/d2/{control.sh,lib.sh,d2ctl.py,harness.yaml,runbook.md} \
+    scripts/lib/{env.sh,mssql.sh})" ] || want_dirty=true
+  src_kind="git checkout"
+else
+  want_commit=unknown want_ref=unknown want_dirty=unknown src_kind="not a git checkout"
+fi
 printf '%s\n' /x/sqllb-bench-worktrees/arch-d2-lfc /x/main >"$dest/repo"
 echo '{"lfc_pipeline_id": "lfc-1", "sync_pipeline_id": "sync-1"}' >"$dest/ids.json"
 # shellcheck disable=SC2034  # read by the check() evals below
@@ -98,9 +121,9 @@ check "layout: 8 bundle files + MANIFEST; control.sh, d2ctl.py executable" \
   'has_bundle "$dest" && [ -x "$dest/control.sh" ] && [ -x "$dest/d2ctl.py" ]'
 check "copies are byte-identical to the sources; MAIN_CHECKOUT = main checkout" \
   'same_as_sources "$dest" && [ "$(cat "$dest/scripts/lib/MAIN_CHECKOUT")" = "$main" ]'
-check "MANIFEST: source_commit = HEAD, source_dirty set, sha256s check" \
-  'grep -qx "source_commit: $(git -C "$repo" rev-parse HEAD)" "$dest/MANIFEST" &&
-   grep -q -E "^source_dirty: (true|false)" "$dest/MANIFEST" && manifest_ok "$dest"'
+check "MANIFEST ($src_kind): source_commit $want_commit, source_ref $want_ref, source_dirty $want_dirty; sha256s check" \
+  'grep -qx "source_commit: $want_commit" "$dest/MANIFEST" && grep -qx "source_ref: $want_ref" "$dest/MANIFEST" &&
+   [ "$(manifest_field "$dest" source_dirty)" = "$want_dirty" ] && manifest_ok "$dest"'
 check "no bundle file (MANIFEST included) mentions sqllb-bench-worktrees" '[ -z "$(worktree_refs "$dest")" ]'
 check "old repo pointer deleted, ids.json untouched, no staging dir, temp copy or lock left" \
   '[ ! -e "$dest/repo" ] && [ "$(shasum -a 256 <"$dest/ids.json")" = "$ids_sum" ] && [ -z "$(leftovers "$dest")" ]'
@@ -114,8 +137,10 @@ mkdir -p "$state2/archs/D2"
 echo '{"lfc_pipeline_id": "lfc-2", "sync_pipeline_id": "sync-2"}' >"$state2/archs/D2/ids.json"
 copy_sources "$work/src"
 install "$work/src/archs/d2/install.sh" "$state2"
-check "install from a non-git copy: exit 0 (rc=$rc), source_commit unknown" \
-  '[ "$rc" = 0 ] && grep -qx "source_commit: unknown" "$state2/archs/D2/MANIFEST" && manifest_ok "$state2/archs/D2"'
+check "install from a non-git copy: exit 0 (rc=$rc), source_ref/commit/dirty unknown" \
+  '[ "$rc" = 0 ] && grep -qx "source_commit: unknown" "$state2/archs/D2/MANIFEST" &&
+   grep -qx "source_ref: unknown" "$state2/archs/D2/MANIFEST" && [ "$(manifest_field "$state2/archs/D2" source_dirty)" = unknown ] &&
+   manifest_ok "$state2/archs/D2"'
 rm -rf "$work/src"
 set +e
 (cd /tmp && env -u ENV_FILE -u SQLLB_STATE_DIR -u SQLLB_REPO_ROOT PATH="$work/nogit:$work/bin:$PATH" CALLS="$calls" \
@@ -128,6 +153,30 @@ check "no SQLLB_STATE_DIR: the bundle reads <main>/../sqllb-bench-state (its ids
   'jq -e ".lfc.pipeline_id == \"lfc-2\" and .sync.pipeline_id == \"sync-2\"" "$work/status2.json" >/dev/null'
 check "the installed bundle's only git calls are git -C <main checkout> (bundled env.sh)" \
   '[ -s "$work/nogit/git.log" ] && [ -z "$(awk -v p="git -C $main " "index(\$0, p) != 1" "$work/nogit/git.log")" ]'
+
+# --- 2b. a copy inside another git repo: unknown, and no defaults from that repo -
+outer="$work/outer" state3="$work/state3"
+mkdir -p "$outer" "$state3/archs/D2"
+git -C "$outer" init -q
+git -C "$outer" -c user.name=fixture -c user.email=fixture@example.invalid commit -q --allow-empty -m outer >/dev/null 2>&1 || true
+outer_sha="$(git -C "$outer" rev-parse --verify -q HEAD || true)"
+echo '{"lfc_pipeline_id": "lfc-3", "sync_pipeline_id": "sync-3"}' >"$state3/archs/D2/ids.json"
+copy_sources "$outer/src"
+install "$outer/src/archs/d2/install.sh" "$state3"
+check "copy inside another git repo (HEAD ${outer_sha:0:8}): exit 0 (rc=$rc), MANIFEST unknown, not that repo's commit" \
+  '[ "$rc" = 0 ] && [ -n "$outer_sha" ] && ! grep -q "$outer_sha" "$state3/archs/D2/MANIFEST" &&
+   grep -qx "source_commit: unknown" "$state3/archs/D2/MANIFEST" && grep -qx "source_ref: unknown" "$state3/archs/D2/MANIFEST" &&
+   [ "$(manifest_field "$state3/archs/D2" source_dirty)" = unknown ] && manifest_ok "$state3/archs/D2"'
+# shellcheck disable=SC2034  # read by the check() evals below
+m3="$(shasum -a 256 <"$state3/archs/D2/MANIFEST")"
+install_args "$outer/src/archs/d2/install.sh" --state "$state3"
+check "copy without --main-checkout: refused (rc=$rc), not taken from the enclosing repo" \
+  '[ "$rc" != 0 ] && grep -q "not a git checkout.*--main-checkout" "$work/install.err" &&
+   [ "$(shasum -a 256 <"$state3/archs/D2/MANIFEST")" = "$m3" ]'
+install_args "$outer/src/archs/d2/install.sh" --main-checkout "$main"
+check "copy without --state or SQLLB_STATE_DIR: refused (rc=$rc), not derived from the enclosing repo" \
+  '[ "$rc" != 0 ] && grep -q "not a git checkout.*--state" "$work/install.err" &&
+   [ "$(shasum -a 256 <"$state3/archs/D2/MANIFEST")" = "$m3" ]'
 
 # --- 3. refusals leave the installed bundle alone ------------------------------
 # shellcheck disable=SC2034  # read by the check() evals below
