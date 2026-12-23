@@ -60,9 +60,13 @@ active_run_id() {
 }
 
 run_json() {
-  local run="$1"
+  local run="$1" attempt
   [ -n "$run" ] || return 1
-  databricks jobs get-run "$run" "${DBX[@]}" -o json 2>/dev/null
+  for attempt in 1 2 3; do
+    databricks jobs get-run "$run" "${DBX[@]}" -o json 2>/dev/null && return 0
+    sleep 2
+  done
+  return 1
 }
 
 run_state() {
@@ -93,12 +97,13 @@ heartbeat_json() { json_from_dbfs "$HEARTBEAT_DBFS"; }
 last_batch_json() { json_from_dbfs "$LAST_BATCH_DBFS"; }
 
 heartbeat_fresh() {
-  local started_ms="$1" max_age_ms="${2:-30000}" st hb active now
+  local started_ms="$1" max_age_ms="${2:-30000}" st hb active warm now
   st="$(heartbeat_json)"
   hb="$(jq -r '.heartbeat_epoch_ms // 0' <<<"$st")"
   active="$(jq -r '.isActive // false' <<<"$st")"
+  warm="$(jq -r '.warm // false' <<<"$st")"
   now="$(now_ms)"
-  [ "$active" = true ] && [ "$hb" -ge "$started_ms" ] && [ $((now - hb)) -le "$max_age_ms" ]
+  [ "$active" = true ] && [ "$warm" = true ] && [ "$hb" -ge "$started_ms" ] && [ $((now - hb)) -le "$max_age_ms" ]
 }
 
 heartbeat_paused() {
@@ -188,22 +193,32 @@ wait_heartbeat() {
 }
 
 start_apply() {
-  local current state started_ms run trigger cluster
+  local current state started_ms started_s run trigger cluster current_trigger cold_s
   [ -f "$CAPTURE_OUT" ] || die "missing $CAPTURE_OUT"
   [ -f "$LB_OUT" ] || die "missing $LB_OUT (run archs/d4/lakebase.sh setup)"
   wait_for_access
+  pause_file_rm
+  trigger="${D4_TRIGGER:-1 second}"
   current="$(active_run_id)"
   if [ -n "$current" ]; then
+    current_trigger="$( [ -f "$OUT" ] && jq -r '.trigger.value // empty' "$OUT" 2>/dev/null || true )"
     state="$(run_state "$current" || true)"
     case "$state" in
       RUNNING)
         if heartbeat_fresh 0; then
+          if [ -n "$current_trigger" ] && [ "$current_trigger" != "$trigger" ]; then
+            log "recorded trigger $current_trigger differs from requested $trigger; restarting stream"
+            stop_apply
+          else
           log "stream already running as run $current; no-op start"
           return 0
+          fi
         fi
-        log "run $current is RUNNING without fresh heartbeat; waiting instead of submitting a second run"
-        wait_heartbeat "$current" "$(now_ms)"
-        return 0
+        if [ "$(active_run_id)" = "$current" ]; then
+          log "run $current is RUNNING without fresh warm heartbeat; waiting instead of submitting a second run"
+          wait_heartbeat "$current" "$(now_ms)"
+          return 0
+        fi
         ;;
       PENDING|QUEUED)
         log "run $current is $state; waiting instead of submitting a second run"
@@ -214,13 +229,14 @@ start_apply() {
   fi
   ensure_capture
   upload_code
-  trigger="${D4_TRIGGER:-1 second}"
   started_ms="$(now_ms)"
+  started_s="$(date +%s)"
   run="$(submit_stream "$trigger")"
   record "$run" "" "" "$trigger" starting
   wait_heartbeat "$run" "$started_ms"
   cluster="$(run_cluster_id "$run")"
-  record "$run" "$cluster" "" "$trigger" running
+  cold_s=$(($(date +%s) - started_s))
+  record "$run" "$cluster" "$cold_s" "$trigger" running
   log "stream running as run $run (trigger=$trigger)"
 }
 
@@ -307,7 +323,12 @@ status() {
   elif [ "$state" = PENDING ] || [ "$state" = QUEUED ]; then
     apply=starting; running="$RUNNING_USD_H"; rc=1
   elif [ "$state" = RUNNING ] && heartbeat_fresh 0; then
-    apply=running; running="$RUNNING_USD_H"; rc=0
+    if jq -e '.apply_retry.in_retry == true' >/dev/null 2>&1 <<<"$st"; then
+      apply=apply_retrying
+    else
+      apply=running
+    fi
+    running="$RUNNING_USD_H"; rc=0
   elif [ "$state" = RUNNING ]; then
     apply=starting; running="$RUNNING_USD_H"; rc=1
   elif [ -n "$run" ]; then

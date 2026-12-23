@@ -9,7 +9,11 @@ capture_agent: cdc_capture_job
 
 variants:
   t5s: {pollinginterval_s: 5, env: {D4_TRIGGER: "5 seconds"}, description: Spark trigger processingTime 5 s; CDC pollinginterval 5 s}
-  t10s: {pollinginterval_s: 5, env: {D4_TRIGGER: "10 seconds"}, description: Spark trigger processingTime 10 s; CDC pollinginterval 5 s}
+  t10s:
+    pollinginterval_s: 5
+    env: {D4_TRIGGER: "10 seconds"}
+    commands: [[stop], [start]]
+    description: Spark trigger processingTime 10 s; CDC pollinginterval 5 s
 
 pre_run:
   - exec: ["/Users/alex.feng/Documents/db-projects/sqllb-bench-state/archs/CAPTURE-MSK/control.sh", "start"]

@@ -7,6 +7,7 @@ import argparse
 import json
 import os
 import pathlib
+import threading
 import time
 import uuid
 from typing import Any
@@ -38,6 +39,9 @@ CONTROL_DIR = pathlib.Path(f"/Volumes/{CATALOG}/{SCHEMA}/checkpoints/control")
 PAUSE_FILE = CONTROL_DIR / "pause"
 BRONZE_TXN_APP_ID = "sqllb-d4-bronze-v1"
 APPLY_STATE: dict[str, Any] = {"in_retry": False, "attempt": 0}
+LAST_BATCH_STATE: dict[str, Any] | None = None
+LAST_BATCH_LOCK = threading.Lock()
+WARM = False
 
 
 def env(name: str, default: str | None = None) -> str:
@@ -141,19 +145,27 @@ def write_json(path: pathlib.Path, payload: dict[str, Any]) -> None:
         pass
 
 
-def write_status(batch_id: int, raw_rows: int, deduped_rows: int, ignored_rows: int, counts: dict[str, int]) -> None:
-    write_json(
-        LAST_BATCH_FILE,
-        {
-            "arch": "d4",
-            "batch_id": batch_id,
-            "raw_rows": raw_rows,
-            "deduped_rows": deduped_rows,
-            "ignored_rows": ignored_rows,
-            "counts": counts,
-            "updated_epoch_ms": int(time.time() * 1000),
-        },
-    )
+def set_last_batch(batch_id: int, raw_rows: int, deduped_rows: int, ignored_rows: int, counts: dict[str, int], phase_ms: dict[str, int]) -> None:
+    global LAST_BATCH_STATE
+    payload = {
+        "arch": "d4",
+        "batch_id": batch_id,
+        "raw_rows": raw_rows,
+        "deduped_rows": deduped_rows,
+        "ignored_rows": ignored_rows,
+        "counts": counts,
+        "phase_ms": phase_ms,
+        "updated_epoch_ms": int(time.time() * 1000),
+    }
+    with LAST_BATCH_LOCK:
+        LAST_BATCH_STATE = payload
+
+
+def flush_last_batch() -> None:
+    with LAST_BATCH_LOCK:
+        payload = dict(LAST_BATCH_STATE) if LAST_BATCH_STATE else None
+    if payload:
+        write_json(LAST_BATCH_FILE, payload)
 
 
 def write_heartbeat(query, trigger: str) -> None:
@@ -170,10 +182,35 @@ def write_heartbeat(query, trigger: str) -> None:
             "lastProgress": progress,
             "heartbeat_epoch_ms": int(time.time() * 1000),
             "trigger": trigger,
+            "warm": WARM,
             "paused": PAUSE_FILE.exists(),
             "apply_retry": dict(APPLY_STATE),
         },
     )
+
+
+def kafka_auth_options(bootstrap: str) -> dict[str, str]:
+    return {
+        "kafka.bootstrap.servers": bootstrap,
+        "kafka.security.protocol": "SASL_SSL",
+        "kafka.sasl.mechanism": "AWS_MSK_IAM",
+        "kafka.sasl.jaas.config": "shadedmskiam.software.amazon.msk.auth.iam.IAMLoginModule required;",
+        "kafka.sasl.client.callback.handler.class": "shadedmskiam.software.amazon.msk.auth.iam.IAMClientCallbackHandler",
+    }
+
+
+def warm_up(spark: SparkSession, meta: dict[str, Any], bootstrap: str, topics: str) -> None:
+    global WARM
+    with pg_connect(meta) as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT 1")
+            cur.fetchone()
+    spark.table(BRONZE_TABLE).limit(1).count()
+    reader = spark.read.format("kafka").option("subscribe", topics).option("startingOffsets", "latest").option("endingOffsets", "latest")
+    for key, value in kafka_auth_options(bootstrap).items():
+        reader = reader.option(key, value)
+    reader.load().limit(1).count()
+    WARM = True
 
 
 def append_bronze(bronze: DataFrame, batch_id: int) -> None:
@@ -185,9 +222,17 @@ def append_bronze(bronze: DataFrame, batch_id: int) -> None:
 
 def run_query(records: DataFrame, spark: SparkSession, meta: dict[str, Any], trigger: str):
     def foreach_batch(batch_df: DataFrame, batch_id: int) -> None:
+        phase_ms: dict[str, int] = {}
+
+        def mark(name: str, started: float) -> None:
+            phase_ms[name] = int((time.perf_counter() - started) * 1000)
+
         cached = batch_df.persist()
         try:
+            started = time.perf_counter()
             rows = cached.select("topic", "partition", "offset", "key_json", "value_json").collect()
+            mark("collect", started)
+            started = time.perf_counter()
             parsed = []
             ignored = 0
             for row in rows:
@@ -197,10 +242,19 @@ def run_query(records: DataFrame, spark: SparkSession, meta: dict[str, Any], tri
                 else:
                     parsed.append(event)
             latest = dedupe_latest(parsed)
+            mark("parse", started)
+            started = time.perf_counter()
             counts = apply_with_retry(meta, latest)
+            mark("pg_apply", started)
+            started = time.perf_counter()
             bronze = cached.withColumn("batch_id", F.lit(batch_id)).withColumn("ingested_at", F.current_timestamp())
             append_bronze(bronze, batch_id)
-            write_status(batch_id, len(rows), len(latest), ignored, counts)
+            mark("bronze", started)
+            started = time.perf_counter()
+            phase_ms["status"] = 0
+            set_last_batch(batch_id, len(rows), len(latest), ignored, counts, phase_ms)
+            mark("status", started)
+            set_last_batch(batch_id, len(rows), len(latest), ignored, counts, phase_ms)
         finally:
             cached.unpersist()
 
@@ -229,18 +283,10 @@ def main() -> None:
     bootstrap = args.bootstrap or env("D4_BOOTSTRAP_SERVERS")
     topics = args.topics or env("D4_TOPICS")
 
-    kafka_df = (
-        spark.readStream.format("kafka")
-        .option("kafka.bootstrap.servers", bootstrap)
-        .option("subscribe", topics)
-        .option("startingOffsets", "earliest")
-        .option("failOnDataLoss", "false")
-        .option("kafka.security.protocol", "SASL_SSL")
-        .option("kafka.sasl.mechanism", "AWS_MSK_IAM")
-        .option("kafka.sasl.jaas.config", "shadedmskiam.software.amazon.msk.auth.iam.IAMLoginModule required;")
-        .option("kafka.sasl.client.callback.handler.class", "shadedmskiam.software.amazon.msk.auth.iam.IAMClientCallbackHandler")
-        .load()
-    )
+    stream_reader = spark.readStream.format("kafka").option("subscribe", topics).option("startingOffsets", "earliest").option("failOnDataLoss", "false")
+    for key, value in kafka_auth_options(bootstrap).items():
+        stream_reader = stream_reader.option(key, value)
+    kafka_df = stream_reader.load()
     records = kafka_df.select(
         F.col("topic"),
         F.col("partition"),
@@ -253,6 +299,7 @@ def main() -> None:
     restarts = 0
     last_failure = 0.0
     query = None
+    warm_up(spark, meta, bootstrap, topics)
     while True:
         if query is None and not PAUSE_FILE.exists():
             query = run_query(records, spark, meta, args.trigger)
@@ -262,11 +309,13 @@ def main() -> None:
             finally:
                 query = None
         if query is None:
-            write_json(HEARTBEAT_FILE, {"arch": "d4", "isActive": False, "paused": True, "heartbeat_epoch_ms": int(time.time() * 1000), "trigger": args.trigger})
+            flush_last_batch()
+            write_json(HEARTBEAT_FILE, {"arch": "d4", "isActive": False, "paused": True, "warm": WARM, "heartbeat_epoch_ms": int(time.time() * 1000), "trigger": args.trigger})
             time.sleep(5)
             continue
         try:
             if query.isActive:
+                flush_last_batch()
                 write_heartbeat(query, args.trigger)
                 if last_failure and time.time() - last_failure > 600:
                     restarts = 0

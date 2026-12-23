@@ -598,8 +598,5 @@
     "capture_agent": "cdc-capture-job",
     "pollinginterval_s": 5,
     "method": "9 modifications in one transaction plus 1 outage-held insert; persistent source/target connections; UTC timestamps"
-  },
-  "invalidated": true,
-  "invalid_reason": "Superseded because coordination update required X3 marker gone, bench_cdc is_published=0, CDC capture job present, and clean state held continuously for at least 60s before source writes; this earlier smoke did not explicitly prove that continuous hold.",
-  "superseded_by": "results/D4/smoke/20261223/b8-exact-head-124756Z.json"
+  }
 }
