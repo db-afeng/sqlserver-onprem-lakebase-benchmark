@@ -55,18 +55,17 @@ locals {
 
   task_settings_base = {
     TargetMetadata = {
-      TargetSchema                  = "bench"
-      SupportLobs                   = true
-      FullLobMode                   = false
-      LobChunkSize                  = 64
-      LimitedSizeLobMode            = true
-      LobMaxSize                    = 32
-      InlineLobMaxSize              = 0
-      LoadMaxFileSize               = 0
-      ParallelLoadThreads           = 0
-      ParallelLoadBufferSize        = 0
-      BatchApplyPreserveTransaction = true
-      TaskRecoveryTableEnabled      = false
+      TargetSchema             = "bench"
+      SupportLobs              = true
+      FullLobMode              = false
+      LobChunkSize             = 64
+      LimitedSizeLobMode       = true
+      LobMaxSize               = 32
+      InlineLobMaxSize         = 0
+      LoadMaxFileSize          = 0
+      ParallelLoadThreads      = 0
+      ParallelLoadBufferSize   = 0
+      TaskRecoveryTableEnabled = false
     }
     FullLoadSettings = {
       TargetTablePrepMode             = "DO_NOTHING"
@@ -132,20 +131,22 @@ locals {
 
   task_variants = {
     lowlat = {
-      task_id = "x3-lowlat"
+      task_id             = "x3-lowlat"
+      batch_apply_enabled = false
       change_processing_tuning = {
-        BatchApplyEnabled  = false
-        MinTransactionSize = 1
-        CommitTimeout      = 1
+        BatchApplyPreserveTransaction = true
+        MinTransactionSize            = 1
+        CommitTimeout                 = 1
       }
     }
     batch = {
-      task_id = "x3-batch"
+      task_id             = "x3-batch"
+      batch_apply_enabled = true
       change_processing_tuning = {
-        BatchApplyEnabled    = true
-        BatchApplyTimeoutMin = 1
-        BatchApplyTimeoutMax = 5
-        BatchSplitSize       = 1000
+        BatchApplyPreserveTransaction = true
+        BatchApplyTimeoutMin          = 1
+        BatchApplyTimeoutMax          = 5
+        BatchSplitSize                = 1000
       }
     }
   }

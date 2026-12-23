@@ -196,6 +196,9 @@ resource "aws_dms_replication_task" "tasks" {
   target_endpoint_arn      = aws_dms_endpoint.target_lakebase.endpoint_arn
   table_mappings           = local.task_table_mappings
   replication_task_settings = jsonencode(merge(local.task_settings_base, {
+    TargetMetadata = merge(local.task_settings_base.TargetMetadata, {
+      BatchApplyEnabled = each.value.batch_apply_enabled
+    })
     ChangeProcessingTuning = each.value.change_processing_tuning
   }))
   start_replication_task = false

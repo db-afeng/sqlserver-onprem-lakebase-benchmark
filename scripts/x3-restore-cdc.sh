@@ -9,6 +9,8 @@ mssql_load_secrets
 OUT="${1:-$SQLLB_STATE_DIR/outputs/onprem-capture-restored.json}"
 RUN_LOG_BACKUP="${X3_RESTORE_LOG_BACKUP:-1}"
 mkdir -p "$(dirname "$OUT")"
+LOG_DIR="$SQLLB_STATE_DIR/logs"
+mkdir -p "$LOG_DIR"
 
 restore_sql="$(mktemp)"
 restore_output="$(mktemp)"
@@ -138,11 +140,16 @@ GO
 SQL
 
 restore_ok=0
+restore_log_prefix="$LOG_DIR/x3-restore-$(date -u +%Y%m%dT%H%M%SZ)-$$"
 for restore_attempt in $(seq 1 6); do
   if sql_sa master <"$restore_sql" >"$restore_output" 2>&1; then
     restore_ok=1
     break
   fi
+  attempt_log="${restore_log_prefix}-attempt-${restore_attempt}.log"
+  cp "$restore_output" "$attempt_log"
+  echo "x3-restore-cdc cleanup attempt $restore_attempt failed; log: $attempt_log" >&2
+  cat "$restore_output" >&2
   sleep 10
 done
 cat "$restore_output"

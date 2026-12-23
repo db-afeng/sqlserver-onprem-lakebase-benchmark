@@ -11,6 +11,10 @@ VARIANT="${X3_VARIANT:-${TUNED_VARIANT:-lowlat}}"
 DMS_HOURLY_USD="${DMS_HOURLY_USD:-0.176}"
 SOURCE_STATE_JSON="$STATE_DIR/archs/X3/source-state.json"
 LAST_STOP_JSON="$STATE_DIR/archs/X3/last-stop.json"
+LOCK_DIR="$STATE_DIR/archs/X3/stop.lock"
+STOP_DEADLINE_SECONDS="${X3_STOP_DEADLINE_SECONDS:-900}"
+STOP_DEADLINE_EPOCH=0
+STOP_LOCK_HELD=0
 
 aws_dms() {
   aws --profile "$AWS_PROFILE_BENCH" --region "$AWS_REGION_BENCH" dms "$@"
@@ -37,10 +41,46 @@ task_status_for() {
   task_status_for_arn "$(task_arn_for "$1")"
 }
 
+check_stop_deadline() {
+  if [ "$STOP_DEADLINE_EPOCH" -gt 0 ] && [ "$(date +%s)" -ge "$STOP_DEADLINE_EPOCH" ]; then
+    echo "X3 stop deadline exceeded" >&2
+    return 1
+  fi
+}
+
+acquire_stop_lock() {
+  mkdir -p "$STATE_DIR/archs/X3"
+  while ! mkdir "$LOCK_DIR" 2>/dev/null; do
+    local holder
+    holder="$(cat "$LOCK_DIR/pid" 2>/dev/null || true)"
+    if [ -n "$holder" ] && ! kill -0 "$holder" 2>/dev/null; then
+      rm -rf "$LOCK_DIR"
+      continue
+    fi
+    check_stop_deadline
+    sleep 2
+  done
+  printf '%s\n' "$$" >"$LOCK_DIR/pid"
+  STOP_LOCK_HELD=1
+}
+
+release_stop_lock() {
+  if [ "$STOP_LOCK_HELD" = "1" ]; then
+    rm -rf "$LOCK_DIR"
+    STOP_LOCK_HELD=0
+  fi
+}
+
+cleanup_lock() {
+  release_stop_lock
+}
+trap cleanup_lock EXIT INT TERM
+
 wait_task_not_running() {
   local variant="$1" status _ arn
   arn="$(task_arn_for "$variant")"
   for _ in $(seq 1 300); do
+    check_stop_deadline
     status="$(task_status_for_arn "$arn")"
     case "$status" in
       ready|stopped|failed) return 0 ;;
@@ -166,7 +206,8 @@ prepare_task() {
 
 restore_capture() {
   local attempt
-  for attempt in 1 2 3; do
+  for attempt in 1 2; do
+    check_stop_deadline
     if [ "$attempt" -eq 1 ]; then
       if (cd "$REPO_ROOT" && scripts/x3-source.sh disable >/dev/null); then
         return 0
@@ -177,7 +218,7 @@ restore_capture() {
     echo "restore attempt $attempt failed; retrying" >&2
     sleep 5
   done
-  (cd "$REPO_ROOT" && X3_NO_STALE_SHORTCUT=1 scripts/x3-source.sh disable)
+  return 1
 }
 
 mark_stop_started() {
@@ -190,6 +231,8 @@ mark_stop_started() {
 }
 
 stop_and_restore() {
+  STOP_DEADLINE_EPOCH=$(($(date +%s) + STOP_DEADLINE_SECONDS))
+  acquire_stop_lock
   for variant in lowlat batch; do
     stop_task "$variant"
   done

@@ -8,6 +8,7 @@ mssql_load_secrets
 
 STATE_FILE="$SQLLB_STATE_DIR/archs/X3/source-state.json"
 RESTORE_EVIDENCE="$SQLLB_STATE_DIR/outputs/onprem-capture-restored.json"
+PASS1_EVIDENCE="$SQLLB_STATE_DIR/outputs/onprem-capture-restored-pass1.json"
 LAST_STOP_FILE="$SQLLB_STATE_DIR/archs/X3/last-stop.json"
 
 source_status_json() {
@@ -130,6 +131,36 @@ SQL
   fi
 }
 
+require_restore_scan_advanced() {
+  local evidence_file="$1"
+  if [ "$(jq -r '.log_scan_sessions_advanced' "$evidence_file")" != "true" ]; then
+    echo "CDC log scan sessions did not advance after capture job restore" >&2
+    return 1
+  fi
+}
+
+wait_x3_dms_sessions_gone() {
+  local deadline count
+  deadline=$(($(date +%s) + ${X3_DMS_SESSION_DRAIN_DEADLINE_SECONDS:-120}))
+  while true; do
+    count="$(
+      SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" docker exec -i -e SQLCMDPASSWORD "$MSSQL_CONTAINER" \
+        "$SQLCMD" -C -S localhost -U sa -d master -b -I -W -h -1 <<'SQL' | tr -d '[:space:]'
+SET NOCOUNT ON;
+SELECT COUNT(*)
+FROM sys.dm_exec_sessions
+WHERE login_name = N'x3_dms';
+SQL
+    )"
+    [ "$count" = "0" ] && return 0
+    if [ "$(date +%s)" -ge "$deadline" ]; then
+      echo "timed out waiting for x3_dms SQL Server sessions to drain; remaining=$count" >&2
+      return 1
+    fi
+    sleep 5
+  done
+}
+
 enable_source() {
   if [ "${X3_ALLOW_SOURCE_ENABLE:-0}" != "1" ]; then
     echo "refusing direct x3-source enable; use archs/x3/control.sh prepare" >&2
@@ -193,6 +224,7 @@ PY
     then
       restore_started_utc="$(date -u +%FT%TZ)"
       X3_RESTORE_LOG_BACKUP=1 scripts/x3-restore-cdc.sh "$RESTORE_EVIDENCE" >/dev/null
+      require_restore_scan_advanced "$RESTORE_EVIDENCE"
       check_run_window_cdc_errors "$saved_utc" "$restore_started_utc"
       rm -f "$STATE_FILE"
       jq -cn '{source:"x3", noop:true, reason:"stale state file verified and cleared after live settings matched saved settings"}'
@@ -211,12 +243,10 @@ PY
   restore_started_utc="$(date -u +%FT%TZ)"
 
   if [ "$has_saved_state" -eq 1 ]; then
-    # DMS can report the task stopped before SQL Server has fully released the
-    # replication/distribution objects it was using.
-    sleep "${X3_DMS_STOP_DRAIN_SECONDS:-20}"
+    wait_x3_dms_sessions_gone
     # First make the source clean; the final call below writes the handoff
     # evidence after saved capture settings are restored.
-    X3_RESTORE_LOG_BACKUP=0 scripts/x3-restore-cdc.sh "$RESTORE_EVIDENCE" >/dev/null
+    X3_RESTORE_LOG_BACKUP=0 scripts/x3-restore-cdc.sh "$PASS1_EVIDENCE" >/dev/null
     # SQL Server can keep the replication log reader connection briefly after
     # the DMS task reports stopped. Let it drain before restarting CDC capture.
     sleep "${X3_LOG_READER_DRAIN_SECONDS:-10}"
@@ -247,10 +277,7 @@ if bad:
     print(f"restored capture settings mismatch: {bad}", file=sys.stderr)
     sys.exit(1)
 PY
-    if [ "$(jq -r '.log_scan_sessions_advanced' "$RESTORE_EVIDENCE")" != "true" ]; then
-      echo "CDC log scan sessions did not advance after capture job restore" >&2
-      return 1
-    fi
+    require_restore_scan_advanced "$RESTORE_EVIDENCE"
   else
     X3_RESTORE_LOG_BACKUP=0 scripts/x3-restore-cdc.sh "$RESTORE_EVIDENCE" >/dev/null
   fi
