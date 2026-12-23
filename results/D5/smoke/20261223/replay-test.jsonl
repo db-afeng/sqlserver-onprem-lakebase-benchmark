@@ -1,0 +1,2 @@
+{"replayed": 2, "zerobus": {"records": 2, "errors": [], "ingest_to_durable_ms": 454}, "events": [{"order_id": 9799978051, "cdc_op": "c", "version": 1, "cdc_source_commit_lsn": "0000002e:000020d0:0007"}, {"order_id": 9799959301, "cdc_op": "c", "version": 1, "cdc_source_commit_lsn": "0000002e:00001da8:0003"}]}
+{"unchanged": true, "before": {"9799978051": [9799978051, "PAID", "13.34", 2], "9799959301": null}, "after": {"9799978051": [9799978051, "PAID", "13.34", 2], "9799959301": null}}

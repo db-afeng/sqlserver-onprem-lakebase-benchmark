@@ -1,0 +1,45 @@
+== start 2026-12-23T04:59:00Z
+2026-12-23T04:59:00Z control.sh d5: start
+2026-12-23T04:59:01Z control.sh d5: SDP pipeline sqllb-bench-d5-auto-cdc already active (RUNNING)
+2026-12-23T04:59:02Z control.sh d5: SDP pipeline sqllb-bench-d5-auto-cdc RUNNING
+2026-12-23T04:59:06Z control.sh d5: starting synced-table pipeline (771f9d92-b8ef-4703-abb7-261c8dfc23ac)
+2026-12-23T04:59:40Z control.sh d5: synced-table pipeline RUNNING
+2026-12-23T04:59:42Z control.sh d5: ECS sqllb-bench-d5-debezium desired 1
+2026-12-23T05:01:06Z control.sh d5: Debezium Server streaming
+start rc=0 took 126s
+== task tags + image
+    "td": "arn:aws:ecs:us-west-2:332745928618:task-definition/sqllb-bench-d5-debezium:2",
+    "image": "332745928618.dkr.ecr.us-west-2.amazonaws.com/sqllb-bench-d5-debezium-server@sha256:15149dc24cf99b3843f0185350f101ce01d2cd289ec36fc1098f9a5dad7a7431",
+    "digest": "sha256:15149dc24cf99b3843f0185350f101ce01d2cd289ec36fc1098f9a5dad7a7431",
+            "key": "owner",
+            "value": "alex.feng@databricks.com"
+            "key": "Owner",
+            "value": "alex.feng@databricks.com"
+            "key": "managed_by",
+            "value": "terraform"
+            "key": "aws:ecs:serviceName",
+            "value": "sqllb-bench-d5-debezium"
+            "key": "project",
+            "value": "sqllb-bench"
+            "key": "aws:ecs:clusterName",
+            "value": "sqllb-bench-d5"
+            "key": "architecture",
+            "value": "d5"
+== reconcile before
+{"probe": {"source_rows": 5, "target_rows": 5, "missing": [], "extra": [], "different": []}, "orders": {"source_rows": 3, "target_rows": 3, "missing": [], "extra": [], "different": []}}
+reconcile exit=0
+== smoke 2026-12-23T05:01:11Z
+{"phase": "insert", "visible": 10, "of": 10}
+{"phase": "update", "visible": 10, "of": 10}
+{"phase": "delete", "visible": 10, "of": 10}
+smoke exit=0
+== reconcile after
+{"probe": {"source_rows": 5, "target_rows": 5, "missing": [], "extra": [], "different": []}, "orders": {"source_rows": 3, "target_rows": 3, "missing": [], "extra": [], "different": []}}
+reconcile exit=0
+== stop 2026-12-23T05:03:22Z
+2026-12-23T05:03:23Z control.sh d5: stop
+2026-12-23T05:03:23Z control.sh d5: ECS sqllb-bench-d5-debezium desired 0
+2026-12-23T05:03:42Z control.sh d5: stopping SDP pipeline sqllb-bench-d5-auto-cdc (0ebcb411-addf-41e3-85b2-46cc3954b380)
+2026-12-23T05:03:49Z control.sh d5: stopping synced-table pipeline (771f9d92-b8ef-4703-abb7-261c8dfc23ac)
+{"arch":"d5","state":"stopped","ecs":{"desired":0,"running":0,"pending":0,"cluster":"sqllb-bench-d5","service":"sqllb-bench-d5-debezium"},"sdp_pipeline":{"id":"0ebcb411-addf-41e3-85b2-46cc3954b380","state":"IDLE"},"synced_pipeline":{"id":"771f9d92-b8ef-4703-abb7-261c8dfc23ac","state":"IDLE","orders_table":"SYNCED_TABLE_ONLINE_PIPELINE_FAILED"},"lakebase_endpoint":{"project":"sqllb-d5","state":"ACTIVE"}}
+status exit=3

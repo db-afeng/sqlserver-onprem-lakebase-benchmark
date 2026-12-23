@@ -1,0 +1,12 @@
+{
+  "name": "${PIPELINE_NAME}",
+  "catalog": "${UC_CATALOG}",
+  "schema": "${UC_SCHEMA}",
+  "serverless": true,
+  "continuous": true,
+  "development": false,
+  "channel": "CURRENT",
+  "tags": {"project": "sqllb-bench", "architecture": "d5"},
+  "configuration": {},
+  "libraries": [{"file": {"path": "${PIPELINE_WS_DIR}/d5_auto_cdc.sql"}}]
+}
