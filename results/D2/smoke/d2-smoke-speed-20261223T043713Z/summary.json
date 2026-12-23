@@ -27,7 +27,7 @@
       "ct_tracked_tables": 2
     },
     "at_conversion": {
-      "measured_utc": "2026-12-23T05:15:09.073Z",
+      "measured_utc": "2026-12-23T05:30:11.964Z",
       "capture_agent": "change_tracking",
       "ct_retention": "2 DAYS",
       "ct_auto_cleanup": true,
@@ -48,7 +48,7 @@
     ]
   },
   "tool": "archs/d2/smoke.py",
-  "tool_version": "1803a84270add55042f572022746be0ba4e59934",
+  "tool_version": "79478ca98e03116fbc25a093ddad8c92389699a2",
   "rtt_reference": {
     "rtt_ms": {
       "p50": 169.84,
