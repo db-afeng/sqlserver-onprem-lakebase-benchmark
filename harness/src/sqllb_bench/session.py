@@ -148,7 +148,7 @@ class AgentSpec(_M):
     ready_timeout_s: float = 300
 
 
-CommandAction = Literal["raw_coldstart", "e2e_coldstart", "watch_count", "noop"]
+CommandAction = Literal["raw_coldstart", "e2e_coldstart", "watch_count", "expire_pending", "noop"]
 
 
 class Command(_M):

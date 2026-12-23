@@ -636,7 +636,10 @@ def cost(arch: str, config_path: str, run_id: str, state_dir: str | None) -> Non
     summary = json.loads((d / "summary.json").read_text())
     cold = next((p for p in summary.get("profiles", []) if p.get("name") == "coldstart"), None)
     suspends = ((cold or {}).get("coldstart") or {}).get("suspendability", {}).get("suspended") if cold else None
-    changes = int(summary.get("changes") or 0) + sum(int(p.get("n") or 0) for p in summary.get("profiles", []))
+    if "changes_breakdown" in summary:  # all workload rows + every probe write (harness >= af75bbc+1)
+        changes = int(summary.get("changes") or 0)
+    else:  # older summaries counted workload rows only
+        changes = int(summary.get("changes") or 0) + sum(int(p.get("n") or 0) for p in summary.get("profiles", []))
     c, detail = collect_cost(
         cfg,
         start_utc=summary["started_utc"],

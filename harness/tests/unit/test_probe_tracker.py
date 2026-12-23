@@ -69,8 +69,11 @@ def test_timeouts_and_write_errors_taint_rows() -> None:
     tr.write_failed(nxt, "boom")
     assert nxt.status == "write_error"
     done = tr.take_done()
-    assert {o.status for o in done} == {"timeout", "write_error"}
+    assert [o.status for o in done] == ["write_error"]  # expired ops are returned by expire(), not queued twice
     assert tr.take_done() == []
+    c = _commit(tr, tr.new_insert("p"), 20, 30)
+    assert tr.expire_all() == [c] and c.status == "timeout"
+    assert tr.take_done() == [] and tr.pending_count() == 0
 
 
 def test_latencies_csv_contract_columns_first() -> None:

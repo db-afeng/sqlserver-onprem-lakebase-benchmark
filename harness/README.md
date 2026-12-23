@@ -6,13 +6,40 @@ CLI `sqllb-bench`.
 
 ```sh
 cd harness
-uv sync --frozen
-uv run sqllb-bench --help
+UV_FROZEN=1 uv run pytest tests/unit      # no venv needed beforehand; uv creates it
+UV_FROZEN=1 uv run sqllb-bench --help
 ```
 
-`uv.lock` pins public PyPI. On a network that blocks `pypi.org`, leave the lock alone and give the build backend a
-mirror: `UV_INDEX=<mirror simple URL> uv sync --frozen` (and `UV_FROZEN=1` for `uv run`). The container image
-installs dependencies straight from the lock's pinned URLs and needs no index.
+### Package index (this Mac blocks pypi.org)
+
+On the benchmark Mac, `pypi.org` refuses connections (from the host and from Docker), `files.pythonhosted.org` is
+reachable, and `~/.config/uv/uv.toml` points uv at an internal mirror (`[[index]] default = true`). The setup below
+needs **no mirror and no `UV_INDEX`** for anything except changing dependencies:
+
+* `uv.lock` pins every package by exact `files.pythonhosted.org` URL and hash, so installing never queries an index.
+* The build backend is `uv_build`, which uv (≥ 0.9; tested with 0.13.5) runs in-process, so the package itself builds
+  without a download. Earlier revisions used hatchling, which uv had to fetch from `pypi.org`: that is why
+  `UV_FROZEN=1 uv run pytest tests/unit` failed on a fresh clone.
+* `pyproject.toml` declares public PyPI as the default index, so the lock stays public and `uv lock --check` passes.
+* `UV_FROZEN=1` is recommended: uv then never re-resolves. Verified 2026-12-23 in a fresh `git clone` with no `.venv`
+  and `UV_INDEX` unset: `UV_FROZEN=1 uv run pytest tests/unit` and plain `uv run pytest tests/unit` both passed,
+  and `uv.lock` was unchanged.
+* The container image installs the same pinned dependencies (`uv sync --frozen --no-dev --no-install-project`) and
+  never needs an index either.
+
+**Changing dependencies on this Mac** (the only step that needs the mirror). Resolve through it, then point the lock
+back at public PyPI. The mirror serves pypi.org's paths 1:1 and the hashes don't change:
+
+```sh
+cd harness
+MIRROR=$(python3 -c 'import tomllib,os; print(tomllib.load(open(os.path.expanduser("~/.config/uv/uv.toml"),"rb"))["index"][0]["url"])')
+BASE="${MIRROR%/simple*}"
+uv lock --index "$MIRROR"                       # add --upgrade-package <name> to force a re-resolve
+sed -i '' "s#${BASE}/simple/#https://pypi.org/simple#g; s#${BASE}/simple#https://pypi.org/simple#g; \
+           s#${BASE}/packages/#https://files.pythonhosted.org/packages/#g" uv.lock
+grep -c "${BASE#https://}" uv.lock              # must print 0 before committing (the repo is public)
+uv lock --check --offline && UV_FROZEN=1 uv run pytest tests/unit
+```
 
 ## 1. How the harness is laid out
 
@@ -135,8 +162,13 @@ sqllb-bench run --group G1                       # D3 + D4 + X1 measured togethe
 | 7 | `schema_change` | **last variant only, last profile.** Under 100 rows/s the harness hook runs `ALTER TABLE dbo.orders ADD loyalty_tier VARCHAR(16) NULL` on the arch's source DB only. For CDC it then creates capture instance `dbo_orders_v2` with dbo_orders' role / filegroup / net-changes. Then the arch's optional `schema_change_hook`, then rows that use the column (only on that DB). The target's columns are polled. Restored in the teardown | `schema_change.outcome`: `propagated_automatically` / `propagated_with_manual_steps` / `column_added_no_values_yet` / `not_propagated_pipeline_ok` / `pipeline_broken`; `capture_instance_v2`, `mirrored_from`, `restore{steps, verify}` |
 | 8 | `coldstart` | 01 §4 items 1–5: (1) agent disconnects and the harness waits for `IDLE` with the apply engine running; (2) ≥3 raw cold starts (fresh connection + `SELECT 1` on suspended compute, from AWS); (3) end-to-end: a probe written while suspended, polled only after the commit; (4) scale up/down from the timeline in the steady and burst windows; (5) N/A if it never suspends. If it never suspends with the apply engine running, the apply path is stopped so (2) can still be measured; this is labelled | `coldstart.suspendability`, `raw_cold_start_ms[]`, `e2e_cold_start[]`, `scale_up_down` |
 
-**Reconcile** after every profile: wait until the cheap fingerprint (row count + `sum(op_seq|version)`) matches
-or `settle_timeout_s` passes, then compare per-row MD5 over a canonical string:
+**Quiesce, then reconcile** after every profile. The workload has already stopped. The probe agents are then
+told `probing: false` and must acknowledge it: the agent switches probing off under its write lock, so once the
+acknowledged control sequence is seen, no new probe write can start. In-flight probes then drain for up to
+`probe.drain_timeout_s`; any still pending are recorded as `timeout` (`profiles[].quiesce` has `drained_s`,
+`pending_at_stop`, `expired`). So **nothing writes to the source while the reconciler waits**, and every probe
+belongs to the profile that issued it. The reconciler waits until the cheap fingerprint (row count +
+`sum(op_seq|version)`) matches or `settle_timeout_s` passes, then compares per-row MD5 over a canonical string:
 
 * values joined with U+001F; NULL → `n`, otherwise `v` + text
 * integers as digits; decimals as `CAST(x AS decimal(38,2))`
@@ -163,7 +195,15 @@ over the common columns.
   * `per_hour_idle_usd` = always-on AWS $/h + non-Lakebase Databricks $/h + Lakebase idle $/h (0 if the compute
     suspended, else min CU × CU price)
   * `per_month_steady_usd` = the steady-state hourly rate × 730
-  * `per_million_changes_usd` = window total ÷ changes (workload rows + probes) × 10⁶
+  * `per_million_changes_usd` = window total ÷ changes × 10⁶. Changes = every workload row plus every committed probe
+    write of every agent (`summary.changes`, `changes_breakdown`), counted whether or not the probe became visible
+* **Workspace id:** `cost.workspace_id` (default `7474653045314606`) is what `system.billing.usage.workspace_id`
+  holds for this workspace. Verified 2026-12-23 by a read-only query: this workspace's Starter Warehouse usage
+  rows carry it, while `WorkspaceClient.get_workspace_id()` returns `7474646471015793`, which has no billing rows
+  at all. When the window returns zero billing rows, a diagnostic query adds `cost.diagnostics` (latest billed
+  hour for the workspace, rows in the window, workspaces carrying the `project` tag) and a `cost.warnings` entry:
+  "not fully billed yet" (billing lags ~2–3 h; re-run `sqllb-bench cost --run <run_id>`), "none matched" (check the
+  tags and the Lakebase project), or "no rows at all" (check `cost.workspace_id`)
 
 ## 4. Arch config (`<state>/archs/<ARCH>/harness.yaml`, template `templates/harness.example.yaml`)
 
@@ -255,8 +295,9 @@ See `infra/stacks/harness/README.md`. Nothing runs between runs; the task exists
 ## 8. Tests and gates
 
 ```sh
+export UV_FROZEN=1                 # never re-resolve (see "Package index"); no mirror needed
 uv run ruff check . && uv run ruff format --check . && uv run mypy      # lint, format, strict types
-uv run pytest tests/unit                                               # pure logic, no I/O
+uv run pytest tests/unit           # logic + a real probe agent against fake DB drivers (no Docker, no network)
 uv run pytest tests/integration    # throwaway SQL Server 2022 (Agent, CDC, CT) + postgres:16, compose project
                                    # sqllb-harness-test on 127.0.0.1:14339/15439; torn down afterwards
 uv run pytest -m live tests/live -s  # creates and purges the throwaway Lakebase project sqllb-harness-test:

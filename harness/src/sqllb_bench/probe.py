@@ -216,6 +216,8 @@ class ProbeTracker:
         return completed
 
     def expire(self, now_ns: int, timeout_ns: int) -> list[ProbeOp]:
+        """Time out in-flight ops older than ``timeout_ns``. They are returned (not queued for ``take_done``),
+        so the caller records each exactly once."""
         out: list[ProbeOp] = []
         with self._lock:
             for pid, op in list(self._pending.items()):
@@ -223,17 +225,16 @@ class ProbeTracker:
                     op.status = "timeout"
                     del self._pending[pid]
                     self._rows[pid].tainted = True
-                    self._done.append(op)
                     out.append(op)
         return out
 
     def expire_all(self) -> list[ProbeOp]:
+        """Time out every in-flight op; returned only (see ``expire``)."""
         with self._lock:
             out = list(self._pending.values())
             for op in out:
                 op.status = "timeout"
                 self._rows[op.probe_id].tainted = True
-                self._done.append(op)
             self._pending.clear()
         return out
 

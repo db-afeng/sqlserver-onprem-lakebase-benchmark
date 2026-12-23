@@ -47,9 +47,13 @@ class ProbeAgent:
         self.phase = "init"
         self._probing = threading.Event()
         self._stop_writer = threading.Event()
+        # Held for the whole check-probing -> write -> register sequence, and by _read_control while it switches
+        # probing off: once a control change with probing=false is acknowledged (status.control_seq), no probe
+        # write can start until probing is switched on again.
+        self._write_lock = threading.Lock()
         self._executed: set[str] = set()
         self._cmd_q: queue.Queue[Command | None] = queue.Queue()
-        self.counters = {"issued": 0, "write_errors": 0, "timeouts": 0, "completed": 0}
+        self.counters = {"issued": 0, "write_errors": 0, "timeouts": 0, "completed": 0, "write_attempts_failed": 0}
         self.last_visible_utc = ""
         self.state = "STARTING"
         self.error: str | None = None
@@ -107,10 +111,10 @@ class ProbeAgent:
 
     def flush(self, final: bool = False) -> None:
         self._collect_done()
+        if final:  # whatever is still in flight at exit is recorded (and counted) as timed out
+            self._collect_done(self.tracker.expire_all())
         with self._done_lock:
             ops = list(self.done)
-        if final:
-            ops += self.tracker.expire_all()
         self.store.put_text("latencies.csv", latencies_csv(ops, self.clock))
         self.store.put_text("rtt.csv", self.rtt.to_csv())
         self.store.put_text("events.csv", self.events.to_csv())
@@ -157,20 +161,27 @@ class ProbeAgent:
         backoff = Backoff(initial_s=0.2, max_s=10)
         next_t = time.monotonic()
         while not self._stop_writer.is_set():
-            if not self._probing.is_set():
+            failed = False
+            with self._write_lock:
+                probing = self._probing.is_set() and not self._stop_writer.is_set()
+                if probing:
+                    op = self.tracker.next_op(self.phase)
+                    try:
+                        writer.write(op)
+                        self.tracker.register(op)
+                        self.counters["issued"] += 1
+                        backoff.reset()
+                    except Exception as exc:
+                        self.tracker.write_failed(op, f"{type(exc).__name__}: {exc}")
+                        self.counters["write_attempts_failed"] += 1
+                        self.events.add(self.clock, "source", "error", f"probe write: {type(exc).__name__}: {exc}")
+                        writer.reset()
+                        failed = True
+            if not probing:
                 self._stop_writer.wait(0.05)
                 next_t = time.monotonic()
                 continue
-            op = self.tracker.next_op(self.phase)
-            try:
-                writer.write(op)
-                self.tracker.register(op)
-                self.counters["issued"] += 1
-                backoff.reset()
-            except Exception as exc:
-                self.tracker.write_failed(op, f"{type(exc).__name__}: {exc}")
-                self.events.add(self.clock, "source", "error", f"probe write: {type(exc).__name__}: {exc}")
-                writer.reset()
+            if failed:
                 self._stop_writer.wait(backoff.next())
                 next_t = time.monotonic()
                 continue
@@ -372,11 +383,18 @@ class ProbeAgent:
             "started_utc": started,
         }
 
+    def cmd_expire_pending(self, args: dict[str, Any]) -> dict[str, Any]:
+        """Record every in-flight probe as timed out (coordinator gave up draining before a reconcile)."""
+        ops = self.tracker.expire_all()
+        self._collect_done(ops)
+        return {"expired": len(ops), "probe_ids": [o.probe_id for o in ops][:200]}
+
     def _command_loop(self) -> None:
         handlers: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
             "raw_coldstart": self.cmd_raw_coldstart,
             "e2e_coldstart": self.cmd_e2e_coldstart,
             "watch_count": self.cmd_watch_count,
+            "expire_pending": self.cmd_expire_pending,
             "noop": lambda _a: {},
         }
         while True:
@@ -408,17 +426,20 @@ class ProbeAgent:
         ctl = Control.model_validate(raw)
         if ctl.seq == self.control.seq:
             return
-        self.control = ctl
-        self.phase = ctl.phase
+        with self._write_lock:  # waits for an in-flight probe write, so the ack below is exact
+            self.control = ctl
+            self.phase = ctl.phase
+            if ctl.probing and not ctl.stop:
+                self._probing.set()
+            else:
+                self._probing.clear()
         self.poller.set_connected(ctl.lakebase_connected)
-        if ctl.probing and not ctl.stop:
-            self._probing.set()
-        else:
-            self._probing.clear()
         for cmd in ctl.commands:
             if cmd.id not in self._executed:
                 self._executed.add(cmd.id)
                 self._cmd_q.put(cmd)
+        if self.state in ("READY", "RUNNING", "DRAINING"):
+            self.heartbeat()  # acknowledge the new control seq right away
 
     # -- main --------------------------------------------------------------------------------------
     def run(self) -> int:

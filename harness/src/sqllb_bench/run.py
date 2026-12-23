@@ -449,6 +449,7 @@ class Member:
         self.entries: list[dict[str, Any]] = []
         self.extra_notes: list[str] = []
         self.rtt: dict[str, Any] = {}
+        self.final_status: dict[str, Any] = {}
         self.ended_utc = ""
 
     # connections
@@ -765,6 +766,41 @@ class SubRun:
         except Exception as exc:
             return {"checked": False, "reason": f"{type(exc).__name__}: {exc}"}
 
+    def quiesce(self, label: str) -> dict[str, dict[str, Any]]:
+        """Stop probe writes, wait for the agents to acknowledge (after that no new write can start), then let
+        in-flight probes land. Any still pending after ``probe.drain_timeout_s`` are recorded as timed out."""
+        self.phase(label, probing=False, lakebase_connected=True)
+        self.sync()
+
+        def drain(m: Member) -> dict[str, Any]:
+            assert m.session is not None
+            t0 = time.monotonic()
+            st = m.session.status() or {}
+            pending0 = int(st.get("pending") or 0)
+            deadline = t0 + m.cfg.probe.drain_timeout_s
+            while int(st.get("pending") or 0) > 0 and time.monotonic() < deadline:
+                if not m.alive():
+                    raise RunAborted(f"{m.arch}: probe agent exited while draining")
+                time.sleep(0.5 if self.o.runner_kind == "local" else 2.0)
+                st = m.session.status() or st
+            expired = 0
+            if int(st.get("pending") or 0) > 0:
+                r = m.wait(m.command("expire_pending"), 120)
+                expired = int(r.get("expired") or 0)
+                m.extra_notes.append(
+                    f"{label}: {expired} probe(s) still in flight after "
+                    f"{m.cfg.probe.drain_timeout_s:.0f}s were recorded as timed out"
+                )
+                st = m.sync() or st
+            return {
+                "drained_s": round(time.monotonic() - t0, 2),
+                "pending_at_stop": pending0,
+                "expired": expired,
+                "probe_writes_so_far": int(st.get("issued") or 0),
+            }
+
+        return self.each(drain)
+
     # -- main ----------------------------------------------------------------------------------------
     def execute(self) -> None:
         self.setup()
@@ -775,9 +811,13 @@ class SubRun:
             self.log(f"=== profile {name} (variant {self.variant}) ===")
             by_arch = PROFILES[name](self)
             reconcile = any(e.pop("reconcile", True) for e in by_arch.values())
+            # Probes stop at the end of every profile: nothing writes to the source while the reconciler waits for
+            # the target to settle, and every probe write belongs to the profile that issued it.
+            self.stage = f"quiesce:{name}"
+            for arch, q in self.quiesce(f"{name}:settle").items():
+                by_arch[arch]["quiesce"] = q
             if reconcile:
                 self.stage = f"reconcile:{name}"
-                self.phase(f"{name}:settle", probing=name != "coldstart")
 
                 def rec(m: Member) -> dict[str, Any]:
                     res = m.reconciler().settle_and_reconcile(
@@ -847,6 +887,7 @@ class SubRun:
                 (m.dir / name).write_text(text, encoding="utf-8")
         status = m.session.status()
         if status:
+            m.final_status = status
             write_json(m.dir / "agent_status.json", status)
         results = {}
         for cmd in m.session.control.commands:
@@ -942,7 +983,7 @@ class SubRun:
             "capture_state": self.capture_state,
             "profiles": m.entries,
             "profiles_skipped": {"schema_change": self.skip_reason} if self.skip_reason else {},
-            "changes": (self.workload.total_changes if self.workload else 0),
+            **self.change_counts(),
             "caveats": m.cfg.caveats,
         }
         if error:
@@ -956,8 +997,7 @@ class SubRun:
         suspends = None
         if cold and isinstance(cold.get("coldstart"), dict):
             suspends = (cold["coldstart"].get("suspendability") or {}).get("suspended")
-        probes = sum(int(e.get("n") or 0) for e in m.entries)
-        changes = (self.workload.total_changes if self.workload else 0) + probes
+        changes = int(self.change_counts()["changes"])
         try:
             return collect_cost(
                 m.cfg, start_utc=self.started_utc, end_utc=m.ended_utc, changes=changes, suspends=suspends
@@ -976,6 +1016,25 @@ class SubRun:
                 },
                 {},
             )
+
+    def change_counts(self) -> dict[str, Any]:
+        """Every row change written to the source during this sub-run: all workload rows plus every committed probe
+        write of every member's agent (all of them flow through each member's pipeline), regardless of whether the
+        probe later became visible."""
+        workload = self.workload.total_changes if self.workload else 0
+        probes = {
+            m.arch: int((m.final_status or (m.session.status() if m.session else None) or {}).get("issued") or 0)
+            for m in self.members
+        }
+        failed = {m.arch: int((m.final_status or {}).get("write_attempts_failed") or 0) for m in self.members}
+        return {
+            "changes": workload + sum(probes.values()),
+            "changes_breakdown": {
+                "workload_rows": workload,
+                "probe_writes": probes,
+                "probe_write_attempts_failed": failed,
+            },
+        }
 
     def write_partial_member(self, m: Member, status: str, error: str | None = None) -> None:
         write_json(m.dir / "summary.json", self._summary(m, status, error))

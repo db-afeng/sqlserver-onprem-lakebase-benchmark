@@ -72,49 +72,93 @@ class DatabricksCost:
     rows: list[dict[str, Any]] = field(default_factory=list)
     method: str = "system.billing"
     error: str | None = None
+    workspace_id: str = ""
+    diagnostics: dict[str, Any] = field(default_factory=dict)
+    warnings: list[str] = field(default_factory=list)
+
+
+DIAGNOSTIC_SQL = """
+SELECT
+  (SELECT MAX(usage_end_time) FROM system.billing.usage
+    WHERE workspace_id = :workspace_id AND usage_date >= to_date(:start_ts) - INTERVAL 7 DAYS) AS latest_billed_end,
+  (SELECT COUNT(*) FROM system.billing.usage
+    WHERE workspace_id = :workspace_id AND usage_date BETWEEN to_date(:start_ts) - INTERVAL 1 DAY
+      AND to_date(:end_ts) + INTERVAL 1 DAY
+      AND usage_end_time > :start_ts AND usage_start_time < :end_ts) AS rows_workspace_window,
+  (SELECT CONCAT_WS(',', COLLECT_SET(workspace_id)) FROM system.billing.usage
+    WHERE custom_tags['project'] = 'sqllb-bench' AND usage_date >= to_date(:start_ts) - INTERVAL 2 DAYS)
+    AS workspaces_with_project_tag
+"""
+
+
+def _run_sql(client: Any, warehouse_id: str, sql: str, params: list[Any]) -> list[dict[str, Any]]:
+    from databricks.sdk.service.sql import StatementState  # noqa: PLC0415
+
+    resp = client.statement_execution.execute_statement(
+        warehouse_id=warehouse_id, statement=sql, parameters=params, wait_timeout="50s"
+    )
+    deadline = time.monotonic() + 600
+    while resp.status and resp.status.state in (StatementState.PENDING, StatementState.RUNNING):
+        if time.monotonic() > deadline:
+            raise TimeoutError("billing query timed out")
+        time.sleep(3)
+        resp = client.statement_execution.get_statement(resp.statement_id)
+    if not resp.status or resp.status.state != StatementState.SUCCEEDED:
+        err = resp.status.error.message if resp.status and resp.status.error else str(resp.status)
+        raise RuntimeError(f"billing query failed: {err}")
+    cols = [c.name for c in (resp.manifest.schema.columns or [])] if resp.manifest and resp.manifest.schema else []
+    data = (resp.result.data_array or []) if resp.result else []
+    return [dict(zip(cols, r, strict=False)) for r in data]
+
+
+def zero_rows_warning(workspace_id: str, start: datetime, end: datetime, diag: dict[str, Any]) -> str:
+    latest = diag.get("latest_billed_end")
+    window = f"{fmt_utc(start)}..{fmt_utc(end)}"
+    if not latest:
+        return (
+            f"zero rows: system.billing.usage has no rows at all for workspace_id {workspace_id} in the last 7 days "
+            f"(window {window}); check cost.workspace_id (tagged usage seen in workspaces: "
+            f"{diag.get('workspaces_with_project_tag') or 'none'})"
+        )
+    if parse_utc(str(latest).replace(" ", "T")) < end:
+        return (
+            f"zero rows: the window {window} is not fully billed yet (latest billed hour for workspace "
+            f"{workspace_id} ends {latest}; billing lags hours); re-run `sqllb-bench cost --run <run_id>` later"
+        )
+    return (
+        f"zero rows: the window {window} is billed for workspace {workspace_id} ({diag.get('rows_workspace_window')} "
+        "rows) but none matched the project/architecture tags or the Lakebase project; check custom tags, "
+        "lakebase_project and cost.databricks_filters"
+    )
 
 
 def query_databricks(
     cfg: ArchConfig, start: datetime, end: datetime, lakebase_uid: str | None = None, client: Any = None
 ) -> DatabricksCost:
-    from databricks.sdk.service.sql import StatementParameterListItem, StatementState  # noqa: PLC0415
+    """Billing rows for this arch in [start, end). The workspace id is explicit config (cost.workspace_id): the
+    SDK's get_workspace_id() returns a different number than system.billing.usage.workspace_id here."""
+    from databricks.sdk.service.sql import StatementParameterListItem  # noqa: PLC0415
 
     if client is None:
         from databricks.sdk import WorkspaceClient  # noqa: PLC0415
 
         client = WorkspaceClient(profile=cfg.databricks_profile)
     project = cfg.target.lakebase_project or "-"
+    ts = {
+        "start_ts": fmt_utc(start).replace("T", " ").rstrip("Z"),
+        "end_ts": fmt_utc(end).replace("T", " ").rstrip("Z"),
+    }
     params = [
-        StatementParameterListItem(
-            name="start_ts", value=fmt_utc(start).replace("T", " ").rstrip("Z"), type="TIMESTAMP"
-        ),
-        StatementParameterListItem(name="end_ts", value=fmt_utc(end).replace("T", " ").rstrip("Z"), type="TIMESTAMP"),
+        StatementParameterListItem(name="start_ts", value=ts["start_ts"], type="TIMESTAMP"),
+        StatementParameterListItem(name="end_ts", value=ts["end_ts"], type="TIMESTAMP"),
         StatementParameterListItem(name="arch", value=cfg.arch),
         StatementParameterListItem(name="lb_project", value=project),
         StatementParameterListItem(name="lb_uid", value=lakebase_uid or project),
-        StatementParameterListItem(name="workspace_id", value=str(client.get_workspace_id())),
+        StatementParameterListItem(name="workspace_id", value=cfg.cost.workspace_id),
     ]
-    out = DatabricksCost()
+    out = DatabricksCost(workspace_id=cfg.cost.workspace_id)
     try:
-        resp = client.statement_execution.execute_statement(
-            warehouse_id=cfg.cost.warehouse_id,
-            statement=billing_sql(cfg.cost.databricks_filters),
-            parameters=params,
-            wait_timeout="50s",
-        )
-        deadline = time.monotonic() + 600
-        while resp.status and resp.status.state in (StatementState.PENDING, StatementState.RUNNING):
-            if time.monotonic() > deadline:
-                raise TimeoutError("billing query timed out")
-            time.sleep(3)
-            resp = client.statement_execution.get_statement(resp.statement_id)
-        if not resp.status or resp.status.state != StatementState.SUCCEEDED:
-            err = resp.status.error.message if resp.status and resp.status.error else str(resp.status)
-            raise RuntimeError(f"billing query failed: {err}")
-        cols = [c.name for c in (resp.manifest.schema.columns or [])] if resp.manifest and resp.manifest.schema else []
-        data = (resp.result.data_array or []) if resp.result else []
-        for r in data:
-            row = dict(zip(cols, r, strict=False))
+        for row in _run_sql(client, cfg.cost.warehouse_id, billing_sql(cfg.cost.databricks_filters), params):
             usd = float(row.get("usd") or 0)
             qty = float(row.get("qty") or 0)
             row["usd"], row["qty"] = usd, qty
@@ -129,6 +173,15 @@ def query_databricks(
     except Exception as exc:
         out.error = f"{type(exc).__name__}: {exc}"
         out.method = "unavailable"
+        return out
+    if not out.rows:
+        dparams = [p for p in params if p.name in ("start_ts", "end_ts", "workspace_id")]
+        try:
+            diag = (_run_sql(client, cfg.cost.warehouse_id, DIAGNOSTIC_SQL, dparams) or [{}])[0]
+        except Exception as exc:
+            diag = {"error": f"{type(exc).__name__}: {exc}"}
+        out.diagnostics = {"workspace_id": cfg.cost.workspace_id, **diag}
+        out.warnings.append(zero_rows_warning(cfg.cost.workspace_id, start, end, diag))
     return out
 
 
@@ -253,7 +306,7 @@ def collect_cost(
     detail: dict[str, Any] = {"window": {"start_utc": start_utc, "end_utc": end_utc, "hours": round(hours, 4)}}
 
     if not cfg.cost.enabled:
-        cost = {
+        cost: dict[str, Any] = {
             "window_hours": round(hours, 4),
             "databricks_usd": None,
             "aws_usd": None,
@@ -265,7 +318,13 @@ def collect_cost(
         return cost, detail
 
     dbx = query_databricks(cfg, start, end, lakebase_uid, client=dbx_client)
-    detail["databricks"] = {"rows": dbx.rows, "error": dbx.error, "lakebase_dbu": dbx.lakebase_dbu}
+    detail["databricks"] = {
+        "rows": dbx.rows,
+        "error": dbx.error,
+        "lakebase_dbu": dbx.lakebase_dbu,
+        "workspace_id": dbx.workspace_id,
+        "diagnostics": dbx.diagnostics,
+    }
     min_cu = 2.0
     if dbx.method == "system.billing" and dbx.rows:
         dbx_usd, lb_usd = dbx.usd, dbx.lakebase_usd
@@ -331,6 +390,9 @@ def collect_cost(
         "method": ("estimate: " if is_estimate else "") + "; ".join(methods),
         **norm,
         "changes": changes,
+        "databricks_workspace_id": dbx.workspace_id,
+        "warnings": dbx.warnings + ([f"databricks billing query failed: {dbx.error}"] if dbx.error else []),
+        "diagnostics": dbx.diagnostics,
         "collected_utc": fmt_utc(datetime.now(tz=start.tzinfo)),
     }
     return cost, detail

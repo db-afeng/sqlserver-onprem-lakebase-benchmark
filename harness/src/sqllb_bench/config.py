@@ -223,6 +223,10 @@ class AwsResource(_Model):
 class CostConfig(_Model):
     enabled: bool = True
     warehouse_id: str = "6aeda13d215a8cce"  # "Serverless Starter Warehouse" (reused, not created)
+    # system.billing.usage.workspace_id of fe-sandbox-lakebase-sqlserver, verified 2026-12-23 by a read-only query
+    # (this warehouse's own usage rows). WorkspaceClient.get_workspace_id() returns 7474646471015793, which has
+    # no billing rows, so it is not used.
+    workspace_id: str = "7474653045314606"
     lakebase_cu_hour_usd: float = 0.092  # estimate fallback only [U]; billing rows win when present
     dbu_usd: float = 0.70  # estimate fallback for non-Lakebase DBUs [U]
     databricks_filters: list[str] = []  # extra SQL predicates on system.billing.usage (OR-ed with tags)

@@ -95,9 +95,14 @@ class _Col:
     name: str
 
 
+BILLING_COLS = ("product", "sku_name", "usage_unit", "qty", "usd", "unpriced_rows", "rows")
+DIAG_COLS = ("latest_billed_end", "rows_workspace_window", "workspaces_with_project_tag")
+
+
 @dataclass
 class _Resp:
     rows: list[list[Any]]
+    cols: tuple[str, ...] = BILLING_COLS
     statement_id: str = "s1"
     status: Any = None
     manifest: Any = None
@@ -111,13 +116,11 @@ class _Resp:
             state: Any = StatementState.SUCCEEDED
             error: Any = None
 
+        cols = self.cols
+
         @dataclass
         class Schema:
-            columns: list[_Col] = field(
-                default_factory=lambda: [
-                    _Col(c) for c in ("product", "sku_name", "usage_unit", "qty", "usd", "unpriced_rows", "rows")
-                ]
-            )
+            columns: list[_Col] = field(default_factory=lambda: [_Col(c) for c in cols])
 
         @dataclass
         class Manifest:
@@ -131,14 +134,17 @@ class _Resp:
 
 
 class _Dbx:
-    def __init__(self, rows: list[list[Any]]) -> None:
+    def __init__(self, rows: list[list[Any]], diag: list[Any] | None = None) -> None:
         self.rows = rows
+        self.diag = diag
         self.calls: list[dict[str, Any]] = []
         outer = self
 
         class SE:
             def execute_statement(self, **kw: Any) -> _Resp:
                 outer.calls.append(kw)
+                if "latest_billed_end" in kw["statement"]:
+                    return _Resp([outer.diag] if outer.diag else [], DIAG_COLS)
                 return _Resp(outer.rows)
 
         self.statement_execution = SE()
@@ -179,8 +185,39 @@ def test_collect_cost_with_billing_and_ce() -> None:
     assert "system.billing" in cost["method"] and "cost_explorer_daily" in cost["method"]
     assert not cost["method"].startswith("estimate")
     params = {p.name: p.value for p in dbx.calls[0]["parameters"]}
-    assert params["workspace_id"] == "7474646471015793" and params["lb_project"] == "sqllb-x2"
+    # the billing workspace id is explicit config, not WorkspaceClient.get_workspace_id() (7474646471015793 here)
+    assert params["workspace_id"] == "7474653045314606" and params["lb_project"] == "sqllb-x2"
+    assert cost["databricks_workspace_id"] == "7474653045314606" and cost["warnings"] == []
+    assert len(dbx.calls) == 1  # no diagnostic query when rows came back
     assert detail["databricks"]["lakebase_dbu"] == 10.0
+
+
+@pytest.mark.parametrize(
+    ("diag", "expect"),
+    [
+        (["2026-12-23T00:00:00.000Z", "0", "7474653045314606"], "not fully billed yet"),
+        (["2026-12-23T09:00:00.000Z", "42", "7474653045314606"], "none matched"),
+        ([None, "0", ""], "no rows at all"),
+    ],
+)
+def test_zero_billing_rows_warns_with_diagnostics(diag: list[Any], expect: str) -> None:
+    cfg = _cfg(workspace_id="1234")
+    dbx = _Dbx([], diag)
+    cost, detail = collect_cost(
+        cfg,
+        start_utc="2026-12-23T01:00:00Z",
+        end_utc="2026-12-23T02:00:00Z",
+        changes=10,
+        suspends=None,
+        dbx_client=dbx,
+        ce_client=_CE(),
+    )
+    assert len(dbx.calls) == 2  # billing query, then the diagnostic query
+    assert {p.name: p.value for p in dbx.calls[1]["parameters"]}["workspace_id"] == "1234"
+    assert cost["warnings"] and cost["warnings"][0].startswith("zero rows") and expect in cost["warnings"][0]
+    assert cost["diagnostics"]["workspace_id"] == "1234" and "latest_billed_end" in cost["diagnostics"]
+    assert detail["databricks"]["diagnostics"] == cost["diagnostics"]
+    assert cost["method"].startswith("estimate")
 
 
 def test_collect_cost_falls_back_to_labelled_estimate() -> None:
