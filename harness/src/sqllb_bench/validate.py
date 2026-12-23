@@ -172,6 +172,7 @@ def schema_reference() -> str:
         ("cost", c.CostConfig),
         ("cost.aws_resources[]", c.AwsResource),
         ("runner", c.RunnerConfig),
+        ("cloudflare", c.CloudflareConfig),
         (
             "credential reference (any user/password)",
             CredentialRef,

@@ -76,6 +76,12 @@ def main(log_level: str) -> None:
     help="Wait this long for <state>/*_WINDOW files (another build using the shared source) to go away.",
 )
 @click.option("--window-poll-s", type=click.FloatRange(min=1), default=30.0, show_default=True)
+@click.option(
+    "--skip-cloudflare-check",
+    is_flag=True,
+    help="Do not run the Cloudflare Free-plan check (cloudflare.script plan --json) before and after the run. "
+    "Without it a failing check or a missing script refuses the run. Recorded as a caveat in summary.json.",
+)
 def run(
     arch: str | None,
     group_name: str | None,
@@ -92,8 +98,10 @@ def run(
     partial_group: bool,
     window_wait_min: float,
     window_poll_s: float,
+    skip_cloudflare_check: bool,
 ) -> None:
     """Execute the run protocol (contract §5, §9) for one architecture or one group."""
+    from .cloudflare import CloudflarePlanRefused  # noqa: PLC0415
     from .config import default_config_path  # noqa: PLC0415
     from .marker import MarkerExists  # noqa: PLC0415
     from .run import RunOptions, RunOrchestrator  # noqa: PLC0415
@@ -112,6 +120,7 @@ def run(
         partial_group=partial_group,
         window_wait_s=window_wait_min * 60,
         window_poll_s=window_poll_s,
+        skip_cloudflare_check=skip_cloudflare_check,
     )
     try:
         orch = RunOrchestrator(cfgs, opts, state=st)
@@ -119,7 +128,7 @@ def run(
         raise click.UsageError(str(exc)) from None
     try:
         rc = orch.execute()
-    except MarkerExists as exc:
+    except (MarkerExists, CloudflarePlanRefused) as exc:
         click.echo(f"refusing to start: {exc}", err=True)
         sys.exit(2)
     for d in orch.completed:

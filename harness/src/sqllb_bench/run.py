@@ -1,5 +1,10 @@
 """``sqllb-bench run``: the run protocol (execution contract §5, §9) and the eight profiles (§4).
 
+0. Cloudflare Free-plan preflight (``cloudflare.script plan --json``, default ``<state>/tools/cloudflare/status.sh``,
+   60 s, own process group): a non-zero exit, a not-ok report or a missing script refuses the run before anything
+   else, unless ``--skip-cloudflare-check`` (a caveat). The JSON is archived as ``cloudflare_plan.json`` in every
+   result dir, billing goes into ``preflight.cloudflare``. It runs again at the end (``cloudflare_plan_end.json``,
+   ``cloudflare_end``); a failure there is recorded, not fatal.
 1. Shared-source lock: wait (default up to 45 min, checking every 30 s) while any ``<state>/*_WINDOW`` file says
    another build is using the shared source, reporting their contents; then refuse if RUN_IN_PROGRESS exists,
    else create it atomically (arch or group, run_id, start time, agent title). If a window file appeared right
@@ -41,6 +46,16 @@ from typing import Any
 from . import harness_version
 from .capture import SchemaChange, check_capture_state, read_capture_state
 from .clock import fmt_utc, parse_utc, utcnow
+from .cloudflare import (
+    END_ARCHIVE,
+    SKIP_CAVEAT,
+    SKIP_FLAG,
+    START_ARCHIVE,
+    CloudflarePlanRefused,
+    PlanCheck,
+    billing_caveat,
+    run_plan_check,
+)
 from .config import ArchConfig, GroupConfig, HookSpec, VariantSpec, as_hook, plan_profiles, validate_group
 from .control import ControlError, registered_archs, run_command, run_control
 from .creds import DEFAULT_ENV_FILE, Resolver
@@ -68,6 +83,7 @@ class RunOptions:
     partial_group: bool = False
     window_wait_s: float = WINDOW_WAIT_S  # how long to wait for <state>/*_WINDOW files to go away
     window_poll_s: float = WINDOW_POLL_S
+    skip_cloudflare_check: bool = False  # --skip-cloudflare-check: no Cloudflare plan check; recorded as a caveat
 
 
 class RunAborted(RuntimeError):
@@ -165,6 +181,10 @@ class RunOrchestrator:
         self.schema_change_dirs: list[Path] = []
         self.teardown_errors: list[str] = []
         self.lock: dict[str, Any] = {}  # how RUN_IN_PROGRESS was acquired (windows waited for), in summary.json
+        self.cloudflare: dict[str, Any] = {}  # summary.json preflight.cloudflare (start-of-run plan check)
+        self.cloudflare_start: PlanCheck | None = None
+        self.caveats: list[str] = []  # caveats the harness adds to every result dir (after the config's own)
+        self.result_dirs: list[Path] = []  # every result dir of this run, in creation order
 
     @property
     def cfg(self) -> ArchConfig:
@@ -219,6 +239,8 @@ class RunOrchestrator:
         return self.state / "archs" / name / "control.sh"
 
     def execute(self) -> int:
+        # raises CloudflarePlanRefused before RUN_IN_PROGRESS or any control.sh is touched
+        self._cloudflare_preflight()
         marker = RunMarker(self.state)
         # raises MarkerExists (another run) or SharedSourceBusy (a *_WINDOW outlasted the wait)
         _, self.lock = acquire_exclusive(
@@ -293,9 +315,98 @@ class RunOrchestrator:
                 rc = rc or 1
                 for line in self.teardown_errors:
                     self._append_failed(line)
-            removed = marker.release(self.base_run_id)
-            self.log(f"marker {'removed' if removed else 'not owned / already gone'}")
+            try:
+                self._cloudflare_end()  # recorded, never fatal
+            finally:
+                removed = marker.release(self.base_run_id)
+                self.log(f"marker {'removed' if removed else 'not owned / already gone'}")
         return rc
+
+    # -- Cloudflare Free-plan preflight ------------------------------------------------------------------
+    def _cloudflare_env(self) -> dict[str, str]:
+        return {"SQLLB_STATE_DIR": str(self.state), "SQLLB_RUN_ID": self.base_run_id, "SQLLB_ARCH": self.label}
+
+    def _cloudflare_preflight(self) -> None:
+        """``status.sh plan --json`` before the run takes RUN_IN_PROGRESS. Refuses on a non-zero exit (with the
+        failing checks), on output that does not say ok, and on a missing script, unless --skip-cloudflare-check."""
+        script = self.lead.cloudflare_script(self.state)
+        if self.opts.skip_cloudflare_check:
+            self.cloudflare = {"checked": False, "skipped": SKIP_FLAG, "billing": None, "script": str(script)}
+            self.caveats.append(SKIP_CAVEAT)
+            self.log(f"cloudflare plan check SKIPPED ({SKIP_FLAG}); recorded as a caveat")
+            return
+        chk = run_plan_check(
+            script, timeout_s=self.lead.cloudflare.timeout_s, when="start", env=self._cloudflare_env(), log=self.log
+        )
+        self.log(f"cloudflare plan check (start): {chk.one_line()}")
+        if chk.stdout.strip():
+            self.log(f"cloudflare plan check (start) output: {chk.stdout.strip()[-4000:]}")
+        if not chk.ok:
+            hint = (
+                f" Install it, set cloudflare.script in harness.yaml, or pass {SKIP_FLAG} (recorded as a caveat)."
+                if chk.missing
+                else ""
+            )
+            raise CloudflarePlanRefused(f"Cloudflare Free-plan preflight failed: {chk.error}.{hint}")
+        self.cloudflare_start = chk
+        self.cloudflare = chk.record(START_ARCHIVE)
+        caveat = billing_caveat(chk)
+        if caveat:
+            self.caveats.append(caveat)
+            self.log(f"caveat: {caveat}")
+
+    def register_result_dir(self, d: Path) -> None:
+        """Called for every result dir as it is created: archives the start-of-run Cloudflare plan check there."""
+        if d in self.result_dirs:
+            return
+        self.result_dirs.append(d)
+        if self.cloudflare_start is not None:
+            write_json(d / START_ARCHIVE, self.cloudflare_start.archive())
+
+    def _cloudflare_end(self) -> None:
+        """Run the plan check again at the end. A failure is recorded (summary.json ``cloudflare_end``, a caveat,
+        notes.md, the run log), never fatal."""
+        if not self.cloudflare.get("checked"):
+            return  # skipped: the caveat says so already
+        try:
+            chk = run_plan_check(
+                self.lead.cloudflare_script(self.state),
+                timeout_s=self.lead.cloudflare.timeout_s,
+                when="end",
+                env=self._cloudflare_env(),
+                log=self.log,
+            )
+        except Exception as exc:
+            chk = PlanCheck(script=str(self.lead.cloudflare_script(self.state)), when="end")
+            chk.error = f"{type(exc).__name__}: {exc}"
+        self.log(f"cloudflare plan check (end): {chk.one_line()}")
+        rec = chk.record(END_ARCHIVE)
+        caveat = None
+        if not chk.ok:
+            caveat = f"Cloudflare plan check at the end of the run failed (not fatal): {chk.error}"
+        elif chk.billing != self.cloudflare.get("billing"):
+            caveat = (
+                f"Cloudflare billing status changed during the run: {self.cloudflare.get('billing')!r} at the "
+                f"preflight, {chk.billing!r} at the end."
+            )
+        if caveat:
+            self.log(f"caveat: {caveat}")
+
+        def patch(s: dict[str, Any]) -> None:
+            s["cloudflare_end"] = rec
+            if caveat:
+                s["caveats"] = [*(s.get("caveats") or []), caveat]
+
+        for d in self.result_dirs:
+            try:
+                write_json(d / END_ARCHIVE, chk.archive())
+                _patch_summary(d, patch)
+                notes = d / "notes.md"
+                if caveat and notes.exists():
+                    with notes.open("a", encoding="utf-8") as fh:
+                        fh.write(f"- {caveat}\n")
+            except Exception as exc:
+                self.log(f"could not record the end-of-run Cloudflare check in {d}: {exc}")
 
     def _teardown(self, started: list[ArchConfig], shared_started: list[str], pre_started: bool, first: str) -> None:
         if self.current is not None:
@@ -388,6 +499,7 @@ class RunOrchestrator:
         for c in self.cfgs:
             d = self.state / "results" / c.arch_upper / self.base_run_id
             d.mkdir(parents=True, exist_ok=True)
+            self.register_result_dir(d)
             out.append(d)
         return out
 
@@ -450,6 +562,7 @@ class Member:
         if self.dir.exists() and any(self.dir.iterdir()):
             raise RunAborted(f"results dir {self.dir} already exists and is not empty")
         self.dir.mkdir(parents=True, exist_ok=True)
+        sr.o.register_result_dir(self.dir)  # cloudflare_plan.json
         self.log = Logger(self.dir / "run.log", sr.o.echo)
         self.env = sr.o.env_for(cfg, sr.run_id, sr.variant)
         self.manager: Any = None
@@ -898,7 +1011,7 @@ class SubRun:
             summary["cost"], detail = self._cost(m)
             write_json(m.dir / "cost_detail.json", detail)
             write_json(m.dir / "summary.json", summary)
-            notes = list(m.extra_notes)
+            notes = [*self.o.caveats, *m.extra_notes]
             if self.skip_reason:
                 notes.append(f"Profile 7 skipped in this variant: {self.skip_reason}.")
             (m.dir / "notes.md").write_text(notes_markdown(summary, notes), encoding="utf-8")
@@ -1009,13 +1122,13 @@ class SubRun:
             "probe_runner": self.o.runner_kind,
             "rtt_ms": m.rtt or {"p50": None, "p95": None, "p99": None},
             "host": host_info(),
-            "preflight": m.preflight,
+            "preflight": {**m.preflight, "cloudflare": self.o.cloudflare},
             "capture_state": self.capture_state,
             "shared_source_lock": self.o.lock,
             "profiles": m.entries,
             "profiles_skipped": {"schema_change": self.skip_reason} if self.skip_reason else {},
             **self.change_counts(),
-            "caveats": m.cfg.caveats,
+            "caveats": [*m.cfg.caveats, *self.o.caveats],
         }
         if error:
             s["error"] = error

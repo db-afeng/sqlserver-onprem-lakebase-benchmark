@@ -234,6 +234,17 @@ def _write_control(path: Path, pause_file: Path, log: Path) -> None:
     path.chmod(0o755)
 
 
+CLOUDFLARE_PASS = {"ok": True, "measured_utc": "2026-12-23T12:00:00Z", "billing": "free", "checks": []}
+
+
+def _write_cloudflare_ok(state: Path) -> None:
+    """A passing stand-in for <state>/tools/cloudflare/status.sh (the real one never runs in tests)."""
+    p = state / "tools" / "cloudflare" / "status.sh"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(f"#!/usr/bin/env bash\necho '{json.dumps(CLOUDFLARE_PASS)}'\n", encoding="utf-8")
+    p.chmod(0o755)
+
+
 def _member_cfg(arch: str, target_db: str) -> dict[str, object]:
     return {
         "arch": arch,
@@ -287,6 +298,7 @@ def test_group_run_end_to_end_local(stack: Stack, tmp_path: Path) -> None:
     pauses = {a: tmp_path / f"{a}.paused" for a in logs}
     for a, log_path in logs.items():
         _write_control(state / "archs" / a / "control.sh", pauses[a], log_path)
+    _write_cloudflare_ok(state)
     cfgs = []
     for arch, db in (("itesta", "databricks_postgres"), ("itestb", "target_b")):
         path = state / "archs" / arch.upper() / "harness.yaml"
@@ -365,6 +377,9 @@ def test_group_run_end_to_end_local(stack: Stack, tmp_path: Path) -> None:
         assert s["shared_source_lock"]["windows_seen"] == []
         assert all(p["captured_by"] == "cdc_capture_job" and p["capture_checked_utc"] for p in s["profiles"])
         assert s["group"]["name"] == "GT" and s["caveats"] == [f"integration-test member {a.lower()}"]
+        assert s["preflight"]["cloudflare"]["billing"] == "free" and s["cloudflare_end"]["ok"] is True
+        assert json.loads((d / "cloudflare_plan.json").read_text()) == CLOUDFLARE_PASS
+        assert json.loads((d / "cloudflare_plan_end.json").read_text()) == CLOUDFLARE_PASS
         assert set(s["rtt_ms"]) == {"p50", "p95", "p99"} and s["rtt_ms"]["p50"] is not None
         prof = {p["name"]: p for p in s["profiles"]}
         # profile 7 is moved to the end, after the cold-start profile

@@ -122,3 +122,7 @@ runner:
   kind: ecs                   # ecs (production) | local (debug / tests)
   harness_outputs: null       # null -> <state>/outputs/harness.json
   task_start_timeout_s: 600
+
+cloudflare:                   # Free-plan preflight: `<script> plan --json` before the run (refuses unless it passes;
+  script: null                # --skip-cloudflare-check skips it, as a caveat) and again at the end (recorded only).
+  timeout_s: 60               # null script -> <state>/tools/cloudflare/status.sh

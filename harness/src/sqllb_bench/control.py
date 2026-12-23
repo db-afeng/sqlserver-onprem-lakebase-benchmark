@@ -115,6 +115,24 @@ def run_command(
 ) -> tuple[int, str, float]:
     """Run ``cmd`` in a new session; return (returncode, stdout+stderr, elapsed_s). On timeout the process group is
     stopped (see ``terminate_group``), the action is logged and ``ControlTimeout`` is raised."""
+    rc, out, err, elapsed = run_command_split(
+        cmd, label=label, timeout_s=timeout_s, env=env, cwd=cwd, log=log, kill_grace_s=kill_grace_s
+    )
+    return rc, out + (("\n" + err) if err else ""), elapsed
+
+
+def run_command_split(
+    cmd: list[str],
+    *,
+    label: str,
+    timeout_s: float,
+    env: dict[str, str],
+    cwd: str | None,
+    log: Callable[[str], None] | None = None,
+    kill_grace_s: float = KILL_GRACE_S,
+) -> tuple[int, str, str, float]:
+    """``run_command`` with stdout and stderr kept apart: (returncode, stdout, stderr, elapsed_s). For commands whose
+    stdout is machine-readable (e.g. ``status.sh plan --json``)."""
     t0 = time.monotonic()
     proc = subprocess.Popen(
         cmd,
@@ -140,7 +158,7 @@ def run_command(
         if log:
             log(f"{label} interrupted; {killed}")
         raise
-    return proc.returncode, (out or "") + (("\n" + err) if err else ""), time.monotonic() - t0
+    return proc.returncode, out or "", err or "", time.monotonic() - t0
 
 
 def run_control(

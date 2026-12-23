@@ -240,6 +240,15 @@ class RunnerConfig(_Model):
     task_start_timeout_s: int = 600
 
 
+class CloudflareConfig(_Model):
+    """Cloudflare Free-plan preflight: ``<script> plan --json`` runs before the run takes RUN_IN_PROGRESS (a
+    non-zero exit or a missing script refuses the run unless ``--skip-cloudflare-check``) and again at the end
+    (recorded, not fatal). In a group run the lead member's settings apply."""
+
+    script: str | None = None  # default <state>/tools/cloudflare/status.sh
+    timeout_s: int = Field(default=60, gt=0)
+
+
 class HookCommand(_Model):
     """A command the harness runs at a fixed point of the run.
 
@@ -386,6 +395,7 @@ class ArchConfig(_Model):
     reconcile: ReconcileConfig = ReconcileConfig()
     cost: CostConfig = CostConfig()
     runner: RunnerConfig = RunnerConfig()
+    cloudflare: CloudflareConfig = CloudflareConfig()
 
     @field_validator("arch")
     @classmethod
@@ -455,6 +465,11 @@ class ArchConfig(_Model):
         if self.runner.harness_outputs:
             return Path(os.path.expanduser(self.runner.harness_outputs))
         return (state or state_dir()) / "outputs" / "harness.json"
+
+    def cloudflare_script(self, state: Path | None = None) -> Path:
+        if self.cloudflare.script:
+            return Path(os.path.expanduser(self.cloudflare.script))
+        return (state or state_dir()) / "tools" / "cloudflare" / "status.sh"
 
 
 def default_config_path(arch: str, state: Path | None = None) -> Path:

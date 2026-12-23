@@ -113,6 +113,24 @@ sqllb-bench run --arch x2 [--variant pi5,pi1 | --pollinginterval 5|1] [--profile
 sqllb-bench run --group G1                       # D3 + D4 + X1 measured together against one capture
 ```
 
+0. **Cloudflare Free-plan preflight**, before anything else. The harness runs `<cloudflare.script> plan --json`
+   (default `<state>/tools/cloudflare/status.sh`, from `scripts/cloudflare/status.sh`). The timeout is
+   `cloudflare.timeout_s` (60 s), and the script runs in its own process group, which is stopped on a timeout
+   like a control command. The script prints one JSON object
+   `{ok, measured_utc, billing: free|paid|unknown, checks: [{name, ok, expected, actual, detail}]}`. Exit 0 means
+   pass and exit 1 a violation or an error.
+   * The run is **refused** (exit 2, before `RUN_IN_PROGRESS` or any `control.sh`) on a non-zero exit, a timeout,
+     output that isn't one JSON object with `ok: true`, or a **missing script**. The error lists the failing
+     checks (`name: expected …, actual … (detail)`), and the run log keeps the full JSON.
+   * `--skip-cloudflare-check` doesn't run the check, at the start or at the end. `summary.json` then gets a
+     caveat saying the plan wasn't verified.
+   * On a pass, the JSON is archived as `cloudflare_plan.json` in every result dir of the run.
+     `summary.json` `preflight.cloudflare` records `billing`, `ok`, `measured_utc`, `rc`, `failing_checks`.
+     A billing status other than `free` (e.g. `unknown`) adds a caveat.
+   * **At the end** (after teardown, before the marker is removed, also after a failed run) the check runs again.
+     The JSON goes into `cloudflare_plan_end.json` and the record into `summary.json` `cloudflare_end`. A failure
+     there doesn't fail the run, but it is recorded as a caveat in `summary.json` and `notes.md` and in the run
+     log. So is a billing status that changed during the run.
 1. **Shared-source lock** (see [The shared-source lock](#the-shared-source-lock-run_in_progress-and-_window)).
    It refuses at once if `<state>/RUN_IN_PROGRESS` exists. While any `<state>/*_WINDOW` file exists it logs each
    file's contents and waits, checking every 30 s (`--window-wait-min`, default 45; `--window-poll-s`). If a
@@ -276,6 +294,7 @@ that order, so one ref works on the Mac (.env) and in ECS (Secrets Manager).
 | `reconcile.*` | settle timeout, poll, timestamp precision |
 | `cost.*` | warehouse id, estimate prices, extra billing filters, AWS resources for the estimate |
 | `runner.kind` | `ecs` (default) or `local` |
+| `cloudflare.script/timeout_s` | Free-plan preflight script (default `<state>/tools/cloudflare/status.sh`) and its timeout (60 s); a group run uses the lead member's |
 
 `templates/control.sh` is the template for arch tasks: `start|stop|status` (required) and
 `outage-start|outage-end|schema-change` (optional).
@@ -284,13 +303,14 @@ that order, so one ref works on the Mac (.env) and in ECS (Secrets Manager).
 
 | File | Content |
 |---|---|
-| `summary.json` | `arch, run_id, started_utc, ended_utc, capture, pollinginterval_s` (value in effect), `lakebase_project, harness_version` (git SHA), `rtt_ms{p50,p95,p99}`, `host` (Mac + Docker), `profiles[]`, `cost{window_hours, databricks_usd, aws_usd, method, per_hour_idle_usd, per_million_changes_usd, per_month_steady_usd}`. Also `status`, `variant`, `variant_spec`, `group`, `capture_agent`, `captured_by`, `capture_state` (start) and `capture_state_end`, `profiles_skipped`, `caveats`, `preflight`, `lakebase_config`, `changes` |
+| `summary.json` | `arch, run_id, started_utc, ended_utc, capture, pollinginterval_s` (value in effect), `lakebase_project, harness_version` (git SHA), `rtt_ms{p50,p95,p99}`, `host` (Mac + Docker), `profiles[]`, `cost{window_hours, databricks_usd, aws_usd, method, per_hour_idle_usd, per_million_changes_usd, per_month_steady_usd}`. Also `status`, `variant`, `variant_spec`, `group`, `capture_agent`, `captured_by`, `capture_state` (start) and `capture_state_end`, `profiles_skipped`, `caveats`, `preflight` (incl. `preflight.cloudflare`), `cloudflare_end`, `lakebase_config`, `changes` |
 | `profiles[]` entries | `name, n, latency_ms{p50,p95,p99,max}, throughput_rows_s, correctness{source_rows, target_rows, missing, extra, different, settled, settle_s, tables[]}, notes`, `latency_by_op`, `timeouts`, `cu{cu_min, cu_max, states, suspended_s}`, plus the profile-specific fields above |
 | `latencies.csv` | `probe_id, profile, op, commit_est_utc, visible_utc, latency_ms` (contract columns first), then `op_seq, send_utc, ack_utc, db_commit_utc, write_rtt_ms, detect_poll_ms, status, cold` |
 | `rtt.csv` | `ts_utc, rtt_ms, ok, phase, error` |
 | `cu_timeline.csv` | `ts_utc, current_state` (ACTIVE / IDLE = suspended / INIT / DEGRADED), `pending_state, min_cu, max_cu, suspend_timeout_s, last_active_time, cu_fields, error` |
 | `workload.log` | per-second achieved rate, `phase-end` lines with `rate_accuracy_pct`, burst/delete/schema events |
 | `notes.md` | anomalies and caveats in plain language |
+| `cloudflare_plan.json`, `cloudflare_plan_end.json` | `status.sh plan --json` stdout at the preflight and at the end of the run, verbatim (absent with `--skip-cloudflare-check`) |
 | also | `events.csv` (connection errors/reconnects), `agent_status.json`, `agent_commands.json`, `cost_detail.json`, `metrics.csv` (CloudWatch), `run.log`, `FAILED.md` on failure |
 
 Latency stats include `status=ok` probes only. Timeouts and write errors are counted separately. Percentiles use

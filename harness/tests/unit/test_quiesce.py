@@ -188,7 +188,9 @@ def _profile(label: str) -> Any:
 
 
 @pytest.fixture
-def harness(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:
+def harness(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_cloudflare: Any) -> Iterator[Any]:
+    fake_cloudflare(tmp_path)  # passing Cloudflare Free-plan preflight
+
     def make(
         delay_s: float | None, drain_timeout_s: float, gates: list[dict[str, Any]] | None = None
     ) -> tuple[RunOrchestrator, FakeDB, Path]:
@@ -272,6 +274,12 @@ def test_no_probe_writes_during_reconcile_and_all_writes_counted(harness: Any) -
     for p in s["profiles"]:
         assert p["quiesce"]["expired"] == 0 and p["quiesce"]["probe_writes_so_far"] <= len(db.writes)
         assert p["captured_by"] == "cdc_capture_job" and p["capture_checked_utc"]  # gate re-checked per profile
+    # Cloudflare Free-plan preflight through the real SubRun: archived next to the results, billing in preflight
+    assert s["preflight"]["cloudflare"]["billing"] == "free" and s["preflight"]["cloudflare"]["ok"] is True
+    assert s["preflight"]["agent_state"] in ("READY", "RUNNING")  # the probe-agent preflight is still there
+    assert json.loads((d / "cloudflare_plan.json").read_text())["billing"] == "free"
+    assert s["cloudflare_end"]["ok"] is True and (d / "cloudflare_plan_end.json").exists()
+    assert not any("Cloudflare" in c for c in s["caveats"])
 
 
 def test_stuck_probes_are_expired_recorded_and_counted(harness: Any) -> None:

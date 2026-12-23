@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -28,6 +29,11 @@ def _cfg(capture: str = "cdc", **extra: object) -> ArchConfig:
     return ArchConfig.model_validate(
         {"arch": "x2", "capture": capture, "target": {"kind": "postgres", "host": "localhost"}, **extra}
     )
+
+
+@pytest.fixture(autouse=True)
+def _cloudflare_ok(tmp_path: Path, fake_cloudflare: Any) -> None:
+    fake_cloudflare(tmp_path)  # a passing <state>/tools/cloudflare/status.sh (test_cloudflare_preflight.py)
 
 
 @pytest.fixture
