@@ -12,8 +12,21 @@ mkdir -p "$(dirname "$OUT")"
 LOG_DIR="$SQLLB_STATE_DIR/logs"
 mkdir -p "$LOG_DIR"
 
+check_deadline() {
+  if [ "${X3_STOP_DEADLINE_EPOCH:-0}" -gt 0 ] && [ "$(date +%s)" -ge "$X3_STOP_DEADLINE_EPOCH" ]; then
+    echo "X3 restore deadline exceeded" >&2
+    return 1
+  fi
+}
+
 restore_sql="$(mktemp)"
 restore_output="$(mktemp)"
+evidence_sql=""
+cleanup_tmp() {
+  rm -f "$restore_sql" "$restore_output"
+  [ -z "$evidence_sql" ] || rm -f "$evidence_sql"
+}
+trap cleanup_tmp EXIT
 chmod 600 "$restore_sql"
 chmod 600 "$restore_output"
 cat >"$restore_sql" <<'SQL'
@@ -38,6 +51,46 @@ WHERE NOT EXISTS (
 );
 IF @missing IS NOT NULL
   THROW 51000, 'CDC capture instances missing before restore', 1;
+
+DECLARE @job_name sysname;
+DECLARE logreader_jobs CURSOR LOCAL FAST_FORWARD FOR
+  SELECT j.name
+  FROM msdb.dbo.sysjobs j
+  JOIN msdb.dbo.syscategories c ON c.category_id = j.category_id
+  JOIN msdb.dbo.sysjobactivity ja ON ja.job_id = j.job_id
+  WHERE c.name = N'REPL-LogReader'
+    AND j.name <> N'cdc.bench_cdc_capture'
+    AND ja.session_id = (SELECT MAX(session_id) FROM msdb.dbo.syssessions)
+    AND ja.start_execution_date IS NOT NULL
+    AND ja.stop_execution_date IS NULL;
+OPEN logreader_jobs;
+FETCH NEXT FROM logreader_jobs INTO @job_name;
+WHILE @@FETCH_STATUS = 0
+BEGIN
+  EXEC msdb.dbo.sp_stop_job @job_name = @job_name;
+  FETCH NEXT FROM logreader_jobs INTO @job_name;
+END
+CLOSE logreader_jobs;
+DEALLOCATE logreader_jobs;
+
+DECLARE @waits int = 0;
+WHILE EXISTS (
+  SELECT 1
+  FROM msdb.dbo.sysjobs j
+  JOIN msdb.dbo.syscategories c ON c.category_id = j.category_id
+  JOIN msdb.dbo.sysjobactivity ja ON ja.job_id = j.job_id
+  WHERE c.name = N'REPL-LogReader'
+    AND j.name <> N'cdc.bench_cdc_capture'
+    AND ja.session_id = (SELECT MAX(session_id) FROM msdb.dbo.syssessions)
+    AND ja.start_execution_date IS NOT NULL
+    AND ja.stop_execution_date IS NULL
+)
+BEGIN
+  IF @waits >= 60
+    THROW 51000, 'timed out waiting for DMS Log Reader Agent job to stop', 1;
+  WAITFOR DELAY '00:00:01';
+  SET @waits += 1;
+END
 
 USE bench_cdc;
 
@@ -142,6 +195,7 @@ SQL
 restore_ok=0
 restore_log_prefix="$LOG_DIR/x3-restore-$(date -u +%Y%m%dT%H%M%SZ)-$$"
 for restore_attempt in $(seq 1 6); do
+  check_deadline || exit 1
   if sql_sa master <"$restore_sql" >"$restore_output" 2>&1; then
     restore_ok=1
     break
@@ -153,8 +207,6 @@ for restore_attempt in $(seq 1 6); do
   sleep 10
 done
 cat "$restore_output"
-rm -f "$restore_sql"
-rm -f "$restore_output"
 if [ "$restore_ok" != "1" ]; then
   exit 1
 fi
@@ -162,6 +214,7 @@ fi
 before_session="$(sql_val sa bench_cdc "SELECT ISNULL(MAX(session_id), 0) FROM sys.dm_cdc_log_scan_sessions;")"
 before_scan_time="$(sql_val sa bench_cdc "SELECT ISNULL(CONVERT(varchar(33), MAX(COALESCE(end_time, start_time)), 127), '') FROM sys.dm_cdc_log_scan_sessions;")"
 for _ in $(seq 1 12); do
+  check_deadline || exit 1
   python3 - <<'PY'
 import time
 time.sleep(5)
@@ -243,7 +296,6 @@ raw_json="$(
     "$SQLCMD" -C -S localhost -U sa -d master -b -I -y 0 -Y 0 <"$evidence_sql" |
     python3 -c 'import sys; print("".join(line.strip() for line in sys.stdin if line.strip().startswith("{")))'
 )"
-rm -f "$evidence_sql"
 
 RAW_JSON="$raw_json" BEFORE_SESSION="$before_session" AFTER_SESSION="$after_session" BEFORE_SCAN_TIME="$before_scan_time" AFTER_SCAN_TIME="$after_scan_time" python3 - "$OUT" <<'PY'
 import json

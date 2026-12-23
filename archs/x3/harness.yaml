@@ -100,3 +100,5 @@ caveats:
   - "ECS harness roles need dms:StartReplicationTask, dms:StopReplicationTask, dms:DescribeReplicationTasks, dms:DescribeTableStatistics, and CloudWatch metric read permissions for X3."
   - "Schema-change profile: the harness owns the SQL Server dbo_orders_v2 hook and restore; X3 relies on DMS HandleSourceTableAltered plus x3_dms ownership of bench.probe/bench.orders for target ALTER handling."
   - "The DMS replication instance is instance-based and cannot be stopped; control.sh pause/resume stop and resume only the selected replication task for outage testing."
+  - "Each prepare starts DMS CDC fresh at the current UTC and waits for CDCLatencySource to catch up; resume-processing is used only for the outage resume path."
+  - "PostgreSQL targets do not preserve transaction integrity under DMS batch apply; BatchApplyPreserveTransaction is ignored, so x3-batch readers can observe temporary partial transactions."

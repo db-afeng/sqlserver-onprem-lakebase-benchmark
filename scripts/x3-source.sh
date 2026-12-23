@@ -11,6 +11,21 @@ RESTORE_EVIDENCE="$SQLLB_STATE_DIR/outputs/onprem-capture-restored.json"
 PASS1_EVIDENCE="$SQLLB_STATE_DIR/outputs/onprem-capture-restored-pass1.json"
 LAST_STOP_FILE="$SQLLB_STATE_DIR/archs/X3/last-stop.json"
 
+check_deadline() {
+  if [ "${X3_STOP_DEADLINE_EPOCH:-0}" -gt 0 ] && [ "$(date +%s)" -ge "$X3_STOP_DEADLINE_EPOCH" ]; then
+    echo "X3 source restore deadline exceeded" >&2
+    return 1
+  fi
+}
+
+require_deadline_budget() {
+  local seconds="$1"
+  if [ "${X3_STOP_DEADLINE_EPOCH:-0}" -gt 0 ] && [ "$(($(date +%s) + seconds))" -ge "$X3_STOP_DEADLINE_EPOCH" ]; then
+    echo "not enough X3 stop budget remaining for another restore pass" >&2
+    return 1
+  fi
+}
+
 source_status_json() {
   SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" docker exec -i -e SQLCMDPASSWORD "$MSSQL_CONTAINER" \
     "$SQLCMD" -C -S localhost -U sa -d master -b -I -y 0 -Y 0 <<'SQL' |
@@ -158,6 +173,7 @@ SQL
       return 1
     fi
     sleep 5
+    check_deadline || return 1
   done
 }
 
@@ -223,7 +239,8 @@ sys.exit(0 if clean_live and matches else 1)
 PY
     then
       restore_started_utc="$(date -u +%FT%TZ)"
-      X3_RESTORE_LOG_BACKUP=1 scripts/x3-restore-cdc.sh "$RESTORE_EVIDENCE" >/dev/null
+      require_deadline_budget 120 || return 1
+      X3_STOP_DEADLINE_EPOCH="${X3_STOP_DEADLINE_EPOCH:-0}" X3_RESTORE_LOG_BACKUP=1 scripts/x3-restore-cdc.sh "$RESTORE_EVIDENCE" >/dev/null
       require_restore_scan_advanced "$RESTORE_EVIDENCE"
       check_run_window_cdc_errors "$saved_utc" "$restore_started_utc"
       rm -f "$STATE_FILE"
@@ -243,13 +260,15 @@ PY
   restore_started_utc="$(date -u +%FT%TZ)"
 
   if [ "$has_saved_state" -eq 1 ]; then
-    wait_x3_dms_sessions_gone
+    require_deadline_budget 240 || return 1
+    wait_x3_dms_sessions_gone || return 1
     # First make the source clean; the final call below writes the handoff
     # evidence after saved capture settings are restored.
-    X3_RESTORE_LOG_BACKUP=0 scripts/x3-restore-cdc.sh "$PASS1_EVIDENCE" >/dev/null
+    X3_STOP_DEADLINE_EPOCH="${X3_STOP_DEADLINE_EPOCH:-0}" X3_RESTORE_LOG_BACKUP=0 scripts/x3-restore-cdc.sh "$PASS1_EVIDENCE" >/dev/null || return 1
     # SQL Server can keep the replication log reader connection briefly after
-    # the DMS task reports stopped. Let it drain before restarting CDC capture.
-    sleep "${X3_LOG_READER_DRAIN_SECONDS:-10}"
+    # the DMS task reports stopped; poll instead of using a fixed sleep.
+    wait_x3_dms_sessions_gone || return 1
+    check_deadline || return 1
     SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" docker exec -i -e SQLCMDPASSWORD "$MSSQL_CONTAINER" \
       "$SQLCMD" -C -S localhost -U sa -d bench_cdc -b -I <<SQL >/dev/null
 SET NOCOUNT ON;
@@ -263,7 +282,8 @@ BEGIN TRY EXEC sys.sp_cdc_stop_job @job_type = N'capture'; END TRY BEGIN CATCH E
 WAITFOR DELAY '00:00:03';
 EXEC sys.sp_cdc_start_job @job_type = N'capture';
 SQL
-    X3_RESTORE_LOG_BACKUP=1 scripts/x3-restore-cdc.sh "$RESTORE_EVIDENCE" >/dev/null
+    require_deadline_budget 120 || return 1
+    X3_STOP_DEADLINE_EPOCH="${X3_STOP_DEADLINE_EPOCH:-0}" X3_RESTORE_LOG_BACKUP=1 scripts/x3-restore-cdc.sh "$RESTORE_EVIDENCE" >/dev/null || return 1
     current_settings="$(capture_settings_json)"
     CURRENT_SETTINGS="$current_settings" STATE_FILE="$STATE_FILE" python3 - <<'PY'
 import json
@@ -279,7 +299,8 @@ if bad:
 PY
     require_restore_scan_advanced "$RESTORE_EVIDENCE"
   else
-    X3_RESTORE_LOG_BACKUP=0 scripts/x3-restore-cdc.sh "$RESTORE_EVIDENCE" >/dev/null
+    require_deadline_budget 120 || return 1
+    X3_STOP_DEADLINE_EPOCH="${X3_STOP_DEADLINE_EPOCH:-0}" X3_RESTORE_LOG_BACKUP=0 scripts/x3-restore-cdc.sh "$RESTORE_EVIDENCE" >/dev/null || return 1
   fi
   check_run_window_cdc_errors "$saved_utc" "$restore_started_utc"
   rm -f "$STATE_FILE"

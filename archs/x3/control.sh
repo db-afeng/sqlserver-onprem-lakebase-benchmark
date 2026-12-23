@@ -54,13 +54,27 @@ acquire_stop_lock() {
     local holder
     holder="$(cat "$LOCK_DIR/pid" 2>/dev/null || true)"
     if [ -n "$holder" ] && ! kill -0 "$holder" 2>/dev/null; then
-      rm -rf "$LOCK_DIR"
+      if pgrep -f 'scripts/x3-source.sh|scripts/x3-restore-cdc.sh' >/dev/null 2>&1; then
+        check_stop_deadline || return 1
+        sleep 2
+        continue
+      fi
+      local stale_lock
+      stale_lock="$LOCK_DIR.stale.$$"
+      if mv "$LOCK_DIR" "$stale_lock" 2>/dev/null; then
+        if mkdir "$LOCK_DIR" 2>/dev/null; then
+          rm -rf "$stale_lock"
+          break
+        fi
+        mv "$stale_lock" "$LOCK_DIR" 2>/dev/null || rm -rf "$stale_lock"
+      fi
       continue
     fi
-    check_stop_deadline
+    check_stop_deadline || return 1
     sleep 2
   done
   printf '%s\n' "$$" >"$LOCK_DIR/pid"
+  ps -o pgid= -p "$$" | tr -d ' ' >"$LOCK_DIR/pgid" 2>/dev/null || true
   STOP_LOCK_HELD=1
 }
 
@@ -74,13 +88,23 @@ release_stop_lock() {
 cleanup_lock() {
   release_stop_lock
 }
-trap cleanup_lock EXIT INT TERM
+on_int() {
+  release_stop_lock
+  exit 130
+}
+on_term() {
+  release_stop_lock
+  exit 143
+}
+trap cleanup_lock EXIT
+trap on_int INT
+trap on_term TERM
 
 wait_task_not_running() {
   local variant="$1" status _ arn
   arn="$(task_arn_for "$variant")"
   for _ in $(seq 1 300); do
-    check_stop_deadline
+    check_stop_deadline || return 1
     status="$(task_status_for_arn "$arn")"
     case "$status" in
       ready|stopped|failed) return 0 ;;
@@ -130,8 +154,8 @@ start_task() {
       start_type="resume-processing"
       ;;
     creating|modifying)
-      wait_task_not_running "$variant"
-      start_task "$variant"
+      wait_task_not_running "$variant" || return 1
+      start_task "$variant" || return 1
       return
       ;;
     *)
@@ -143,6 +167,71 @@ start_task() {
   aws_dms start-replication-task \
     --replication-task-arn "$arn" \
     --start-replication-task-type "$start_type" >/dev/null
+}
+
+start_task_fresh() {
+  local variant="${1:-$VARIANT}" arn status cdc_start_time
+  arn="$(task_arn_for "$variant")"
+  status="$(task_status_for_arn "$arn")"
+
+  case "$status" in
+    running|starting)
+      return 0
+      ;;
+    creating|modifying)
+      wait_task_not_running "$variant" || return 1
+      start_task_fresh "$variant"
+      return
+      ;;
+  esac
+
+  cdc_start_time="$(date -u +%FT%TZ)"
+  aws_dms start-replication-task \
+    --replication-task-arn "$arn" \
+    --start-replication-task-type start-replication \
+    --cdc-start-time "$cdc_start_time" >/dev/null
+}
+
+task_metric_dimension() {
+  local arn="$1"
+  awk -F: '{print $NF}' <<<"$arn"
+}
+
+utc_minutes_ago() {
+  local minutes="$1"
+  date -u -v-"${minutes}"M +%FT%TZ 2>/dev/null || date -u -d "$minutes minutes ago" +%FT%TZ
+}
+
+wait_cdc_catchup() {
+  local variant="$1" arn task_dim instance_id start_time end_time value deadline
+  arn="$(task_arn_for "$variant")"
+  task_dim="$(task_metric_dimension "$arn")"
+  instance_id="$(jq -r '.replication_instance_id.value' "$OUTPUTS_JSON")"
+  deadline=$(($(date +%s) + ${X3_CDC_CATCHUP_DEADLINE_SECONDS:-300}))
+  while true; do
+    end_time="$(date -u +%FT%TZ)"
+    start_time="$(utc_minutes_ago 5)"
+    value="$(
+      aws --profile "$AWS_PROFILE_BENCH" --region "$AWS_REGION_BENCH" cloudwatch get-metric-statistics \
+        --namespace AWS/DMS \
+        --metric-name CDCLatencySource \
+        --dimensions Name=ReplicationInstanceIdentifier,Value="$instance_id" Name=ReplicationTaskIdentifier,Value="$task_dim" \
+        --start-time "$start_time" \
+        --end-time "$end_time" \
+        --period 60 \
+        --statistics Maximum \
+        --query 'Datapoints | sort_by(@,&Timestamp)[-1].Maximum' \
+        --output text
+    )"
+    if [ "$value" != "None" ] && awk "BEGIN {exit !($value <= ${X3_CDC_CATCHUP_MAX_SECONDS:-10})}"; then
+      return 0
+    fi
+    if [ "$(date +%s)" -ge "$deadline" ]; then
+      echo "CDCLatencySource did not catch up for $variant; last=$value" >&2
+      return 1
+    fi
+    sleep 10
+  done
 }
 
 stop_task() {
@@ -198,7 +287,7 @@ prepare_task() {
   if ! (cd "$REPO_ROOT" && X3_ALLOW_SOURCE_ENABLE=1 scripts/x3-source.sh enable >/dev/null); then
     return 1
   fi
-  if ! start_task "$VARIANT" || ! wait_task_running "$VARIANT"; then
+  if ! start_task_fresh "$VARIANT" || ! wait_task_running "$VARIANT" || ! wait_cdc_catchup "$VARIANT"; then
     stop_and_restore
     return 1
   fi
@@ -207,12 +296,12 @@ prepare_task() {
 restore_capture() {
   local attempt
   for attempt in 1 2; do
-    check_stop_deadline
+    check_stop_deadline || return 1
     if [ "$attempt" -eq 1 ]; then
-      if (cd "$REPO_ROOT" && scripts/x3-source.sh disable >/dev/null); then
+      if (cd "$REPO_ROOT" && X3_STOP_DEADLINE_EPOCH="$STOP_DEADLINE_EPOCH" scripts/x3-source.sh disable >/dev/null); then
         return 0
       fi
-    elif (cd "$REPO_ROOT" && X3_NO_STALE_SHORTCUT=1 scripts/x3-source.sh disable >/dev/null); then
+    elif (cd "$REPO_ROOT" && X3_STOP_DEADLINE_EPOCH="$STOP_DEADLINE_EPOCH" X3_NO_STALE_SHORTCUT=1 scripts/x3-source.sh disable >/dev/null); then
       return 0
     fi
     echo "restore attempt $attempt failed; retrying" >&2
@@ -232,9 +321,9 @@ mark_stop_started() {
 
 stop_and_restore() {
   STOP_DEADLINE_EPOCH=$(($(date +%s) + STOP_DEADLINE_SECONDS))
-  acquire_stop_lock
+  acquire_stop_lock || return 1
   for variant in lowlat batch; do
-    stop_task "$variant"
+    stop_task "$variant" || return 1
   done
   for variant in lowlat batch; do
     wait_task_not_running "$variant" || return 1
@@ -245,11 +334,28 @@ stop_and_restore() {
   dirty_rc=$?
   set -e
   if [ "$dirty_rc" -eq 0 ]; then
+    # DMS can briefly report stopped before surfacing a running state again.
+    # Take one final bounded stop/wait pass immediately before the restore gate.
+    for variant in lowlat batch; do
+      stop_task "$variant" || return 1
+    done
+    for variant in lowlat batch; do
+      wait_task_not_running "$variant" || return 1
+    done
     for variant in lowlat batch; do
       task_confirmed_stopped "$variant" || return 1
     done
-    mark_stop_started
-    restore_capture
+    mark_stop_started || return 1
+    restore_capture || return 1
+    # DMS task state can lag the source teardown. Do not return success until
+    # both tasks are still stopped after the restore completes.
+    for variant in lowlat batch; do
+      stop_task "$variant" || return 1
+    done
+    for variant in lowlat batch; do
+      wait_task_not_running "$variant" || return 1
+      task_confirmed_stopped "$variant" || return 1
+    done
   elif [ "$dirty_rc" -eq 10 ]; then
     return 0
   else
@@ -259,8 +365,8 @@ stop_and_restore() {
 }
 
 pause_task() {
-  stop_task "$VARIANT"
-  wait_task_not_running "$VARIANT"
+  stop_task "$VARIANT" || return 1
+  wait_task_not_running "$VARIANT" || return 1
 }
 
 resume_task() {
@@ -274,8 +380,8 @@ resume_task() {
       return 1
     fi
   fi
-  start_task "$VARIANT"
-  wait_task_running "$VARIANT"
+  start_task "$VARIANT" || return 1
+  wait_task_running "$VARIANT" || return 1
 }
 
 status_json() {

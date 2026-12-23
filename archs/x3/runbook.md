@@ -23,6 +23,8 @@ Only one task runs at a time.
 
 Select the variant with `X3_VARIANT=lowlat` or `X3_VARIANT=batch`. The harness exposes the same knob.
 
+For PostgreSQL targets, AWS DMS batch apply cannot preserve transactional integrity for readers; `BatchApplyPreserveTransaction` is ignored in practice. `x3-batch` can have temporary lapses where readers observe partial transactions while a batch is being applied.
+
 ## Start, Stop, Status
 
 ```bash
@@ -33,7 +35,7 @@ X3_VARIANT=lowlat archs/x3/control.sh stop
 archs/x3/control.sh status
 ```
 
-`prepare` records the current shared CDC capture-job settings, configures local SQL Server distribution/publishing for `bench_cdc`, starts the selected DMS task, and waits until it is running. It only runs inside an X3 orchestrated run or with `X3_BUILD_SMOKE=1` for build smoke. `pause`/`resume` are DMS-only for the outage profile: they stop and resume the selected replication task without touching SQL Server publishing or CDC. `stop` stops all X3 DMS tasks, then restores SQL Server only if X3 is actually prepared or dirty (saved state file, published DB, distributor, DMS publication, or safeguard table). If X3 is unprepared, `stop` is a strict no-op on SQL Server.
+`prepare` records the current shared CDC capture-job settings, configures local SQL Server distribution/publishing for `bench_cdc`, starts the selected DMS task with `start-replication --cdc-start-time <current UTC>`, and waits until `CDCLatencySource` catches up below 10 s. It intentionally starts CDC fresh for each run window so DMS does not replay an old saved checkpoint. It only runs inside an X3 orchestrated run or with `X3_BUILD_SMOKE=1` for build smoke. `pause`/`resume` are DMS-only for the outage profile: they stop and resume the selected replication task from its saved checkpoint without touching SQL Server publishing or CDC. `stop` stops all X3 DMS tasks, then restores SQL Server only if X3 is actually prepared or dirty (saved state file, published DB, distributor, DMS publication, or safeguard table). If X3 is unprepared, `stop` is a strict no-op on SQL Server.
 
 When restore is needed, `stop` records a stop marker, takes the X3 stop lock under `/Users/alex.feng/Documents/db-projects/sqllb-bench-state/archs/X3`, drops DMS publications/unpublishes `bench_cdc`, removes the distributor, recreates the CDC capture job, reapplies the exact saved capture settings, runs a log backup, verifies the end-state assertions, removes the saved source-state file, and writes fresh restore evidence to `/Users/alex.feng/Documents/db-projects/sqllb-bench-state/outputs/onprem-capture-restored.json`. It refuses to restore unless both X3 DMS tasks are confirmed stopped. `stop` has a 900 s deadline, below the harness 1200 s stop timeout, and reclaims stale locks when the holder PID is dead. `scripts/x3-source.sh status` reports `evidence_stale_after_last_stop=true` if that evidence predates the latest stop marker.
 
@@ -193,3 +195,10 @@ Restore evidence after cleanup is written to `/Users/alex.feng/Documents/db-proj
 - `log_scan_sessions_advanced=true`
 - `log_reuse_wait_desc` is not `REPLICATION`
 - no `leftover_non_cdc_repl_logreader_jobs`
+
+Round 7 proof after the fresh-start and stop-race fixes is recorded in `/Users/alex.feng/Documents/db-projects/sqllb-bench-state/outputs/x3-round7-final-proof.json`. It ran marked `prepare -> start -> write -> stop` windows for `lowlat` and `batch`, with 4 inserted rows in the final proof and 10 total inserted rows including prior failed proof attempts. Both final stops wrote fresh restore evidence, took a new `bench_cdc` log backup, produced no failed-attempt logs, and ended with both DMS tasks stopped and SQL Server unpublished.
+
+Failed Round 7 proof attempts:
+
+- The first lowlat attempt exposed a DMS stop race where `control.sh stop` observed the task running at the final restore gate. The next cleanup stop restored cleanly, and `control.sh` now takes an additional bounded stop/wait pass before restore.
+- A later proof helper failed after a successful lowlat stop because it used an invalid `describe-replication-tasks` filter name. The helper failure did not affect SQL Server state; the final proof uses `control.sh status` for task readback.
