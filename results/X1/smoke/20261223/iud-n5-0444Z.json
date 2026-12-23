@@ -1,0 +1,379 @@
+{
+  "kind": "smoke",
+  "test": "iud",
+  "arch": "x1",
+  "capture_agent": "uncertain",
+  "capture_agent_note": "inside the 04:06-04:47Z incident window (X3 DMS publication; Log Reader Agent may have been filling the change tables at a fixed 5 s); orchestrator: label, re-measured after restore in iud-n2-post-restore.json",
+  "pollinginterval_s": 5,
+  "run_id": "x1-smoke-20261223T044424Z",
+  "started_utc": "2026-12-23T04:44:25.713Z",
+  "ended_utc": "2026-12-23T04:47:02.343Z",
+  "rows_written_source": 30,
+  "lakebase_select1_rtt_ms_from_mac": {
+    "n": 5,
+    "min": 194,
+    "median": 198,
+    "max": 206,
+    "mean": 199
+  },
+  "latency_ms": {
+    "probe.I": {
+      "n": 5,
+      "min": 2759,
+      "median": 4902,
+      "max": 5107,
+      "mean": 4458
+    },
+    "probe.U": {
+      "n": 5,
+      "min": 4685,
+      "median": 4923,
+      "max": 5168,
+      "mean": 4939
+    },
+    "probe.D": {
+      "n": 5,
+      "min": 4810,
+      "median": 4910,
+      "max": 5041,
+      "mean": 4915
+    },
+    "orders.I": {
+      "n": 5,
+      "min": 4755,
+      "median": 4861,
+      "max": 4919,
+      "mean": 4855
+    },
+    "orders.U": {
+      "n": 5,
+      "min": 4568,
+      "median": 4892,
+      "max": 5284,
+      "mean": 4934
+    },
+    "orders.D": {
+      "n": 5,
+      "min": 4833,
+      "median": 5106,
+      "max": 13005,
+      "mean": 6600
+    }
+  },
+  "latency_ms_all": {
+    "n": 30,
+    "min": 2759,
+    "median": 4910,
+    "max": 13005,
+    "mean": 5117
+  },
+  "mismatches": [],
+  "target_rows_left_after_deletes": {
+    "probe": 0,
+    "orders": 0
+  },
+  "ok": true,
+  "method": "Mac clock. commit_est = midpoint of execute+commit on a persistent local connection to SQL Server; visible = midpoint of the first Lakebase poll (back-to-back, Mac <-> us-west-2) that sees the change. Each sample carries about +/- half a Lakebase RTT of error.",
+  "samples": [
+    {
+      "table": "probe",
+      "op": "I",
+      "id": 9100179800106400,
+      "commit_est_utc": "2026-12-23T04:44:25.713Z",
+      "visible_utc": "2026-12-23T04:44:28.472Z",
+      "latency_ms": 2759,
+      "polls": 13,
+      "mismatch": []
+    },
+    {
+      "table": "probe",
+      "op": "I",
+      "id": 9100179800106401,
+      "commit_est_utc": "2026-12-23T04:44:28.590Z",
+      "visible_utc": "2026-12-23T04:44:33.491Z",
+      "latency_ms": 4902,
+      "polls": 25,
+      "mismatch": []
+    },
+    {
+      "table": "probe",
+      "op": "I",
+      "id": 9100179800106402,
+      "commit_est_utc": "2026-12-23T04:44:33.596Z",
+      "visible_utc": "2026-12-23T04:44:38.555Z",
+      "latency_ms": 4959,
+      "polls": 25,
+      "mismatch": []
+    },
+    {
+      "table": "probe",
+      "op": "I",
+      "id": 9100179800106403,
+      "commit_est_utc": "2026-12-23T04:44:38.658Z",
+      "visible_utc": "2026-12-23T04:44:43.222Z",
+      "latency_ms": 4564,
+      "polls": 23,
+      "mismatch": []
+    },
+    {
+      "table": "probe",
+      "op": "I",
+      "id": 9100179800106404,
+      "commit_est_utc": "2026-12-23T04:44:43.346Z",
+      "visible_utc": "2026-12-23T04:44:48.452Z",
+      "latency_ms": 5107,
+      "polls": 26,
+      "mismatch": []
+    },
+    {
+      "table": "probe",
+      "op": "U",
+      "id": 9100179800106400,
+      "commit_est_utc": "2026-12-23T04:44:48.562Z",
+      "visible_utc": "2026-12-23T04:44:53.485Z",
+      "latency_ms": 4923,
+      "polls": 25,
+      "mismatch": []
+    },
+    {
+      "table": "probe",
+      "op": "U",
+      "id": 9100179800106401,
+      "commit_est_utc": "2026-12-23T04:44:53.595Z",
+      "visible_utc": "2026-12-23T04:44:58.606Z",
+      "latency_ms": 5010,
+      "polls": 25,
+      "mismatch": []
+    },
+    {
+      "table": "probe",
+      "op": "U",
+      "id": 9100179800106402,
+      "commit_est_utc": "2026-12-23T04:44:58.715Z",
+      "visible_utc": "2026-12-23T04:45:03.625Z",
+      "latency_ms": 4910,
+      "polls": 25,
+      "mismatch": []
+    },
+    {
+      "table": "probe",
+      "op": "U",
+      "id": 9100179800106403,
+      "commit_est_utc": "2026-12-23T04:45:03.732Z",
+      "visible_utc": "2026-12-23T04:45:08.417Z",
+      "latency_ms": 4685,
+      "polls": 24,
+      "mismatch": []
+    },
+    {
+      "table": "probe",
+      "op": "U",
+      "id": 9100179800106404,
+      "commit_est_utc": "2026-12-23T04:45:08.524Z",
+      "visible_utc": "2026-12-23T04:45:13.691Z",
+      "latency_ms": 5168,
+      "polls": 26,
+      "mismatch": []
+    },
+    {
+      "table": "probe",
+      "op": "D",
+      "id": 9100179800106400,
+      "commit_est_utc": "2026-12-23T04:45:13.800Z",
+      "visible_utc": "2026-12-23T04:45:18.611Z",
+      "latency_ms": 4810,
+      "polls": 24,
+      "mismatch": []
+    },
+    {
+      "table": "probe",
+      "op": "D",
+      "id": 9100179800106401,
+      "commit_est_utc": "2026-12-23T04:45:18.715Z",
+      "visible_utc": "2026-12-23T04:45:23.625Z",
+      "latency_ms": 4910,
+      "polls": 25,
+      "mismatch": []
+    },
+    {
+      "table": "probe",
+      "op": "D",
+      "id": 9100179800106402,
+      "commit_est_utc": "2026-12-23T04:45:23.728Z",
+      "visible_utc": "2026-12-23T04:45:28.623Z",
+      "latency_ms": 4895,
+      "polls": 24,
+      "mismatch": []
+    },
+    {
+      "table": "probe",
+      "op": "D",
+      "id": 9100179800106403,
+      "commit_est_utc": "2026-12-23T04:45:28.745Z",
+      "visible_utc": "2026-12-23T04:45:33.786Z",
+      "latency_ms": 5041,
+      "polls": 25,
+      "mismatch": []
+    },
+    {
+      "table": "probe",
+      "op": "D",
+      "id": 9100179800106404,
+      "commit_est_utc": "2026-12-23T04:45:33.888Z",
+      "visible_utc": "2026-12-23T04:45:38.806Z",
+      "latency_ms": 4918,
+      "polls": 25,
+      "mismatch": []
+    },
+    {
+      "table": "orders",
+      "op": "I",
+      "id": 9200179800106400,
+      "commit_est_utc": "2026-12-23T04:45:38.906Z",
+      "visible_utc": "2026-12-23T04:45:43.661Z",
+      "latency_ms": 4755,
+      "polls": 23,
+      "mismatch": []
+    },
+    {
+      "table": "orders",
+      "op": "I",
+      "id": 9200179800106401,
+      "commit_est_utc": "2026-12-23T04:45:43.772Z",
+      "visible_utc": "2026-12-23T04:45:48.691Z",
+      "latency_ms": 4919,
+      "polls": 23,
+      "mismatch": []
+    },
+    {
+      "table": "orders",
+      "op": "I",
+      "id": 9200179800106402,
+      "commit_est_utc": "2026-12-23T04:45:48.800Z",
+      "visible_utc": "2026-12-23T04:45:53.653Z",
+      "latency_ms": 4853,
+      "polls": 24,
+      "mismatch": []
+    },
+    {
+      "table": "orders",
+      "op": "I",
+      "id": 9200179800106403,
+      "commit_est_utc": "2026-12-23T04:45:53.762Z",
+      "visible_utc": "2026-12-23T04:45:58.623Z",
+      "latency_ms": 4861,
+      "polls": 24,
+      "mismatch": []
+    },
+    {
+      "table": "orders",
+      "op": "I",
+      "id": 9200179800106404,
+      "commit_est_utc": "2026-12-23T04:45:58.731Z",
+      "visible_utc": "2026-12-23T04:46:03.618Z",
+      "latency_ms": 4887,
+      "polls": 25,
+      "mismatch": []
+    },
+    {
+      "table": "orders",
+      "op": "U",
+      "id": 9200179800106400,
+      "commit_est_utc": "2026-12-23T04:46:03.728Z",
+      "visible_utc": "2026-12-23T04:46:08.619Z",
+      "latency_ms": 4892,
+      "polls": 25,
+      "mismatch": []
+    },
+    {
+      "table": "orders",
+      "op": "U",
+      "id": 9200179800106401,
+      "commit_est_utc": "2026-12-23T04:46:08.723Z",
+      "visible_utc": "2026-12-23T04:46:13.544Z",
+      "latency_ms": 4821,
+      "polls": 24,
+      "mismatch": []
+    },
+    {
+      "table": "orders",
+      "op": "U",
+      "id": 9200179800106402,
+      "commit_est_utc": "2026-12-23T04:46:13.650Z",
+      "visible_utc": "2026-12-23T04:46:18.934Z",
+      "latency_ms": 5284,
+      "polls": 27,
+      "mismatch": []
+    },
+    {
+      "table": "orders",
+      "op": "U",
+      "id": 9200179800106403,
+      "commit_est_utc": "2026-12-23T04:46:19.037Z",
+      "visible_utc": "2026-12-23T04:46:23.605Z",
+      "latency_ms": 4568,
+      "polls": 23,
+      "mismatch": []
+    },
+    {
+      "table": "orders",
+      "op": "U",
+      "id": 9200179800106404,
+      "commit_est_utc": "2026-12-23T04:46:23.715Z",
+      "visible_utc": "2026-12-23T04:46:28.818Z",
+      "latency_ms": 5103,
+      "polls": 26,
+      "mismatch": []
+    },
+    {
+      "table": "orders",
+      "op": "D",
+      "id": 9200179800106400,
+      "commit_est_utc": "2026-12-23T04:46:28.923Z",
+      "visible_utc": "2026-12-23T04:46:33.867Z",
+      "latency_ms": 4944,
+      "polls": 25,
+      "mismatch": []
+    },
+    {
+      "table": "orders",
+      "op": "D",
+      "id": 9200179800106401,
+      "commit_est_utc": "2026-12-23T04:46:33.972Z",
+      "visible_utc": "2026-12-23T04:46:39.078Z",
+      "latency_ms": 5106,
+      "polls": 26,
+      "mismatch": []
+    },
+    {
+      "table": "orders",
+      "op": "D",
+      "id": 9200179800106402,
+      "commit_est_utc": "2026-12-23T04:46:39.183Z",
+      "visible_utc": "2026-12-23T04:46:52.187Z",
+      "latency_ms": 13005,
+      "polls": 65,
+      "mismatch": []
+    },
+    {
+      "table": "orders",
+      "op": "D",
+      "id": 9200179800106403,
+      "commit_est_utc": "2026-12-23T04:46:52.292Z",
+      "visible_utc": "2026-12-23T04:46:57.406Z",
+      "latency_ms": 5114,
+      "polls": 26,
+      "mismatch": []
+    },
+    {
+      "table": "orders",
+      "op": "D",
+      "id": 9200179800106404,
+      "commit_est_utc": "2026-12-23T04:46:57.510Z",
+      "visible_utc": "2026-12-23T04:47:02.343Z",
+      "latency_ms": 4833,
+      "polls": 24,
+      "mismatch": []
+    }
+  ]
+}

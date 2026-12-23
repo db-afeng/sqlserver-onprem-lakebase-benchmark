@@ -1,0 +1,194 @@
+{
+  "kind": "smoke",
+  "arch": "x1",
+  "group": "G1",
+  "date": "2026-12-23",
+  "runtime": "self-managed Kafka Connect 3.9.2 on ECS Fargate ARM64 (MSK Connect not permitted for the sandbox role); Debezium 3.8.0.Final",
+  "image": "332745928618.dkr.ecr.us-west-2.amazonaws.com/sqllb-bench/kafka-connect@sha256:fd133fa50551a3a03a306048a0f474e9fdfbca7fff9aefd10e0a3e313fe16a45",
+  "source_writes_total": 50,
+  "latency_method": "Mac clock. commit_est = midpoint of execute+commit on a persistent local connection to SQL Server; visible = midpoint of the first Lakebase poll (back-to-back, Mac <-> us-west-2) that sees the change. Each sample carries about +/- half a Lakebase RTT of error.",
+  "iud_post_restore": {
+    "file": "iud-n2-post-restore.json",
+    "capture_agent": "cdc-capture-job",
+    "pollinginterval_s": 5,
+    "window_utc": [
+      "2026-12-23T04:59:29.955Z",
+      "2026-12-23T05:00:32.519Z"
+    ],
+    "latency_ms": {
+      "probe.I": {
+        "n": 2,
+        "min": 4947,
+        "median": 6321,
+        "max": 7695,
+        "mean": 6321
+      },
+      "probe.U": {
+        "n": 2,
+        "min": 4816,
+        "median": 4986,
+        "max": 5155,
+        "mean": 4986
+      },
+      "probe.D": {
+        "n": 2,
+        "min": 4621,
+        "median": 4795,
+        "max": 4969,
+        "mean": 4795
+      },
+      "orders.I": {
+        "n": 2,
+        "min": 4858,
+        "median": 4884,
+        "max": 4911,
+        "mean": 4884
+      },
+      "orders.U": {
+        "n": 2,
+        "min": 4810,
+        "median": 4872,
+        "max": 4935,
+        "mean": 4872
+      },
+      "orders.D": {
+        "n": 2,
+        "min": 4602,
+        "median": 4814,
+        "max": 5026,
+        "mean": 4814
+      }
+    },
+    "latency_ms_all": {
+      "n": 12,
+      "min": 4602,
+      "median": 4923,
+      "max": 7695,
+      "mean": 5112
+    },
+    "mismatches": 0,
+    "target_rows_left_after_deletes": {
+      "probe": 0,
+      "orders": 0
+    },
+    "ok": true
+  },
+  "iud_incident_window": {
+    "file": "iud-n5-0444Z.json",
+    "capture_agent": "uncertain",
+    "capture_agent_note": "inside the 04:06-04:47Z incident window (X3 DMS publication; Log Reader Agent may have been filling the change tables at a fixed 5 s); orchestrator: label, re-measured after restore in iud-n2-post-restore.json",
+    "window_utc": [
+      "2026-12-23T04:44:25.713Z",
+      "2026-12-23T04:47:02.343Z"
+    ],
+    "latency_ms": {
+      "probe.I": {
+        "n": 5,
+        "min": 2759,
+        "median": 4902,
+        "max": 5107,
+        "mean": 4458
+      },
+      "probe.U": {
+        "n": 5,
+        "min": 4685,
+        "median": 4923,
+        "max": 5168,
+        "mean": 4939
+      },
+      "probe.D": {
+        "n": 5,
+        "min": 4810,
+        "median": 4910,
+        "max": 5041,
+        "mean": 4915
+      },
+      "orders.I": {
+        "n": 5,
+        "min": 4755,
+        "median": 4861,
+        "max": 4919,
+        "mean": 4855
+      },
+      "orders.U": {
+        "n": 5,
+        "min": 4568,
+        "median": 4892,
+        "max": 5284,
+        "mean": 4934
+      },
+      "orders.D": {
+        "n": 5,
+        "min": 4833,
+        "median": 5106,
+        "max": 13005,
+        "mean": 6600
+      }
+    },
+    "latency_ms_all": {
+      "n": 30,
+      "min": 2759,
+      "median": 4910,
+      "max": 13005,
+      "mean": 5117
+    },
+    "mismatches": 0,
+    "target_rows_left_after_deletes": {
+      "probe": 0,
+      "orders": 0
+    },
+    "ok": true
+  },
+  "sink_flush_finding": {
+    "before": "Kafka->Lakebase 55-60 s per change with Kafka Connect default offset.flush.interval.ms=60000 (Kafka record timestamps 04:36:31.8Z / 04:37:31.8Z vs visibility ~04:37:27Z / ~04:38:27Z)",
+    "after": "offset.flush.interval.ms=200: end-to-end median ~4.9 s, dominated by the 5 s CDC capture cycle"
+  },
+  "source_to_kafka": "commit -> Debezium ts_ms ~4.2 s (CDC scan ~3.3 s at pollinginterval 5) -> Kafka +0.13 s (04:36:27.390 -> 04:36:31.636 -> 04:36:31.767Z)",
+  "initial_snapshot": "snapshot.mode=initial at 04:27:58Z: 5 probe + 3 orders rows (other builds' rows) emitted as op=r in <1 s, then streaming; sink loaded them (reconcile ok)",
+  "source_restart": {
+    "files": [
+      "source-restart-write.json",
+      "source-restart-verify.json",
+      "source-restart-log.txt"
+    ],
+    "stop_s": 12,
+    "start_s": 81,
+    "resumed_from_offsets": true,
+    "resnapshot": false,
+    "evidence": "Found previous partition offset ... ; Snapshot ended with SnapshotResult [status=SKIPPED]",
+    "rows_during_outage_arrived": true,
+    "capture_agent": "uncertain (incident window, 04:34-04:36Z)"
+  },
+  "sink_restart": {
+    "files": [
+      "sink-restart-write.json",
+      "sink-restart-verify.json",
+      "sink-restart-log.txt"
+    ],
+    "stop_s": 13,
+    "start_s": 135,
+    "resumed_from_committed_offsets": true,
+    "evidence": "Setting offset for partition ... to the committed offset",
+    "rows_during_outage_arrived": true,
+    "post_restart_delete_ms": [
+      6150,
+      4774
+    ]
+  },
+  "config_change_restart": "04:57Z task roll (snapshot.isolation.mode=read_committed, digest-pinned image): Snapshot ended status=SKIPPED, streaming resumed",
+  "deletes": "verified: every deleted row absent in Lakebase (op=d applied; tombstones dropped by Filter/RecordIsTombstone)",
+  "reconcile_final": {
+    "file": "reconcile-final.json",
+    "ok": true,
+    "tables": {
+      "probe": {
+        "source_rows": 10,
+        "target_rows": 10
+      },
+      "orders": {
+        "source_rows": 8,
+        "target_rows": 8
+      }
+    }
+  }
+}

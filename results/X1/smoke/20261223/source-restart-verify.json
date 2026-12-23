@@ -1,0 +1,34 @@
+{
+  "kind": "smoke",
+  "tag": "source-restart",
+  "verify_started_utc": "2026-12-23T04:36:08.598Z",
+  "arrived": [
+    {
+      "probe_id": 9300179800046900,
+      "commit_est_utc": "2026-12-23T04:34:29.615Z",
+      "visible_utc": "2026-12-23T04:36:27.083Z",
+      "commit_to_visible_s": 117.5,
+      "mismatch": []
+    },
+    {
+      "probe_id": 9300179800046901,
+      "commit_est_utc": "2026-12-23T04:34:29.619Z",
+      "visible_utc": "2026-12-23T04:36:27.288Z",
+      "commit_to_visible_s": 117.7,
+      "mismatch": []
+    }
+  ],
+  "deleted": [
+    {
+      "probe_id": 9300179800046900,
+      "delete_latency_ms": 59654
+    },
+    {
+      "probe_id": 9300179800046901,
+      "delete_latency_ms": 59983
+    }
+  ],
+  "ok": true,
+  "test": "restart-source-verify",
+  "capture_agent": "uncertain (incident window, 04:34-04:36Z)"
+}
