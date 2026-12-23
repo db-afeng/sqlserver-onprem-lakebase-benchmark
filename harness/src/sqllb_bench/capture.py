@@ -75,7 +75,9 @@ def read_capture_state(
         conn,
         (
             "SELECT j.name, j.enabled FROM msdb.dbo.sysjobs j JOIN msdb.dbo.syscategories k "
-            "ON k.category_id = j.category_id WHERE k.name = N'REPL-LogReader'"
+            "ON k.category_id = j.category_id WHERE k.name = N'REPL-LogReader' "
+            # the CDC capture job itself is filed under REPL-LogReader too; it is not a replication Log Reader Agent
+            "AND j.job_id NOT IN (SELECT job_id FROM msdb.dbo.cdc_jobs)"
         ),
     )
     db = mssql_ident(cdc_db)

@@ -355,6 +355,8 @@ def test_group_run_end_to_end_local(stack: Stack, tmp_path: Path) -> None:
             assert k in s, (a, k)
         assert s["status"] == "complete" and s["pollinginterval_s"] == 5 and s["variant"] == "pi5"
         assert s["captured_by"] == "cdc_capture_job" and s["capture_agent"] == "cdc_capture_job"
+        assert s["capture_state"]["log_reader_jobs"] == []  # the CDC capture job is not a replication log reader
+        assert [j["name"] for j in s["capture_state"]["capture_job"]] == ["cdc.bench_cdc_capture"]
         assert s["capture_state_end"]["captured_by"] == "cdc_capture_job"
         assert s["group"]["name"] == "GT" and s["caveats"] == [f"integration-test member {a.lower()}"]
         assert set(s["rtt_ms"]) == {"p50", "p95", "p99"} and s["rtt_ms"]["p50"] is not None
