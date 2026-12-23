@@ -1,0 +1,77 @@
+from __future__ import annotations
+
+import base64
+import json
+import unittest
+from decimal import Decimal
+
+from archs.d4.d4_logic import dedupe_latest, debezium_decimal, order_values, parse_event
+
+
+def decimal_payload(unscaled: int) -> str:
+    nbytes = max(1, (unscaled.bit_length() + 8) // 8)
+    return base64.b64encode(unscaled.to_bytes(nbytes, "big", signed=True)).decode("ascii")
+
+
+def envelope(table: str, op: str, row: dict, commit: str, change: str, offset: int) -> str:
+    before = row if op == "d" else None
+    after = None if op == "d" else row
+    return json.dumps(
+        {
+            "payload": {
+                "before": before,
+                "after": after,
+                "op": op,
+                "ts_ms": 1,
+                "source": {
+                    "table": table,
+                    "ts_ms": 1,
+                    "commit_lsn": commit,
+                    "change_lsn": change,
+                },
+            }
+        }
+    )
+
+
+class D4LogicTest(unittest.TestCase):
+    def test_decimal_signed_big_endian(self) -> None:
+        self.assertEqual(debezium_decimal(decimal_payload(123456), 2), Decimal("1234.56"))
+        self.assertEqual(debezium_decimal(decimal_payload(-1234), 2), Decimal("-12.34"))
+
+    def test_dedupe_keeps_latest_lsn_per_key(self) -> None:
+        first = parse_event(
+            envelope("probe", "u", {"probe_id": 1, "op_seq": 1}, "0000002e:00000001:0001", "0000002e:00000001:0001", 5),
+            "sqllb.bench_cdc.dbo.probe",
+            0,
+            5,
+        )
+        latest = parse_event(
+            envelope("probe", "d", {"probe_id": 1, "op_seq": 2}, "0000002e:00000002:0001", "0000002e:00000002:0001", 6),
+            "sqllb.bench_cdc.dbo.probe",
+            0,
+            6,
+        )
+        out = dedupe_latest([latest, first])
+        self.assertEqual(len(out), 1)
+        self.assertEqual(out[0].op, "d")
+        self.assertEqual(out[0].pk, 1)
+
+    def test_order_values_decode_amount_and_timestamp(self) -> None:
+        row = {
+            "order_id": 7,
+            "customer_id": 42,
+            "status": "new",
+            "amount": decimal_payload(999),
+            "note": None,
+            "version": 1,
+            "updated_utc": 1_609_459_200_123_456_000,
+        }
+        values = order_values(row)
+        self.assertEqual(values[3], Decimal("9.99"))
+        self.assertEqual(values[6].isoformat(), "2021-01-01T00:00:00.123456")
+
+
+if __name__ == "__main__":
+    unittest.main()
+
