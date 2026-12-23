@@ -85,3 +85,20 @@ Both were durable in Zerobus (the landing table now holds 2 copies of each). Aft
 Over all 30 samples the end-to-end latency was min 15.6 s, p50 21.9 s, max 27.5 s, and no event landed twice. The AUTO CDC hop (9–14 s) was larger than in the first run (5.5–12 s). The smoke started right after a cold pipeline start, and other builds were writing concurrently. This is a smoke test with 5 samples per cell, not a benchmark. The harness profiles produce the real distribution.
 
 D5 was stopped again at 04:43Z (`status` exit 3). Source writes by this task in total, including Run 3: 34 distinct rows (10 + 4 resume-proof + 10 + 10), 96 row-level I/U/D operations. The re-measure was the option the orchestrator offered after the capture swap. If the 50-row cap counts row operations rather than rows, this run exceeded it.
+
+## control.sh live proof after the PR #5 review (2026-12-23T08:32-08:52Z, no source rows written)
+
+File: `control-proof.log`. Run after waiting 270 s for X3's `X3_PROOF_WINDOW` to clear, so Debezium did not read the shared SQL Server during X3's smoke. `RUN_IN_PROGRESS` was absent.
+
+| Step | Exit | Time |
+|---|---|---|
+| deadline test: `D5_START_BUDGET_S=20 control.sh start` | 1, at the deadline: "SDP pipeline update caa4061b… not RUNNING before the deadline (state WAITING_FOR_RESOURCES)" | 21 s |
+| `stop` (clean-up; ECS was pending, pipelines INITIALIZING/RUNNING) | 0 | 17 s |
+| 1. `stop` from stopped (no-op) | 0 | 7 s |
+| 2. `start` from stopped | 0 | 132 s (pipelines RUNNING after ~30 s, Debezium streaming at 132 s) |
+| 3. `start` again (no-op) | 0 | 15 s |
+| 4. `stop` | 0 | 17 s |
+
+**Lakebase suspend.** The final stop finished at 08:36:35Z. `get-endpoint` (control-plane only) showed ACTIVE until 08:40:50Z and IDLE from 08:41:21Z: suspended 4m46s–5m after stop, given the 300 s timeout. It stayed IDLE through 08:52:16Z, 15.5 min after stop, including a `control.sh status` at 08:52:09Z.
+
+**Root cause of the 3 h ACTIVE.** `databricks postgres get-synced-table` connects to the Lakebase compute. One call at 08:19:49Z took the endpoint from IDLE to ACTIVE by 08:19:52Z. The old `control.sh status`, `start` and `stop` called it, so every status poll restarted the suspend timer. `pg_stat_activity` while it was awake showed only Lakebase's own `cloud_admin` sessions (`compute_ctl` monitors, `vm-monitor`), all started at the wake-up: no leftover pipeline, smoke, Zerobus or Data API session. `control.sh` now finds the sync pipeline by name and never calls `get-synced-table`. Three new `status` calls on an IDLE endpoint left it IDLE (08:25:38–08:26:33Z).

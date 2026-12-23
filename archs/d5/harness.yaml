@@ -57,8 +57,10 @@ control:
   # captured. (bench_cdc still needs a new CDC capture instance, as for every CDC architecture.)
   schema_change_hook: [schema-change]
   schema_revert_hook: null
-  start_timeout_s: 1800       # serverless SDP + synced pipelines cold start in ~1-4 min each
-  stop_timeout_s: 1200
+  # control.sh holds one deadline per verb, below these: start 840 s (D5_START_BUDGET_S), stop 870 s
+  # (D5_STOP_BUDGET_S, hard cap, also when another arch's stop_timeout_s is used). Typical: start ~2-3 min, stop < 1 min.
+  start_timeout_s: 900
+  stop_timeout_s: 900
 
 probe:
   rate_per_s: 1.0
@@ -98,7 +100,9 @@ cost:
   databricks_filters:
     - "u.usage_metadata.dlt_pipeline_id IN ('0ebcb411-addf-41e3-85b2-46cc3954b380', '771f9d92-b8ef-4703-abb7-261c8dfc23ac')"
     - "u.billing_origin_product = 'LAKEBASE' AND u.usage_metadata.project_id = 'sqllb-d5'"
-    - "u.product_features.lakeflow_connect.zerobus_request_type IS NOT NULL"
+    # Zerobus ingest bills per target table: usage_metadata.table_id of landing_probe / landing_orders (UC table ids;
+    # they change only if setup-databricks.sh landing ever recreates the tables).
+    - "u.product_features.lakeflow_connect.zerobus_request_type IS NOT NULL AND u.usage_metadata.table_id IN ('5706709b-a40a-4440-8226-12969ea6cfb6', '485e5744-968c-45dd-b760-73fccae29e22')"
   use_cost_explorer: true
   aws_resources:
     - {name: ecs-fargate-debezium-server-1vcpu-2gb-x86, hourly_usd: 0.0494, share: 1.0, always_on: false}
@@ -118,7 +122,7 @@ caveats:
   - "Deletes are explicit change rows (ExtractNewRecordState rewrite, cdc_op='d') applied by AUTO CDC APPLY AS DELETE; the synced table propagates them as Postgres DELETEs. tombstones.on.delete=false."
   - "At-least-once end to end (Debezium replay, Zerobus retries): AUTO CDC SEQUENCE BY (commit_lsn, change_lsn, event_serial_no) makes duplicates and stale replays no-ops (verified with a replay test)."
   - "Offsets + schema history live on D5's EFS, never in Lakebase; control.sh start resumes from them (snapshot SKIPPED). snapshot.isolation.mode=read_committed."
-  - "The synced-table pipeline holds Lakebase connections while running; with D5 stopped the endpoint suspends (~5 min). A stopped synced table reports SYNCED_TABLE_ONLINE_PIPELINE_FAILED but stays readable."
+  - "The synced-table pipeline holds Lakebase connections while running; with D5 stopped and no other clients the endpoint suspends ~5 min after the last connection (suspend_timeout 300 s). `databricks postgres get-synced-table` (and the synced-table UI page) connects to the compute and wakes a suspended endpoint, so control.sh never calls it (status/stop/start find the pipeline by name; get-endpoint is control-plane only). Harness probe/reconcile connections keep it awake too. A stopped synced table reports SYNCED_TABLE_ONLINE_PIPELINE_FAILED but stays readable."
   - "Lakebase tables bench.probe / bench.orders are created and managed by the synced-table pipeline, which applies as (and whose tables are owned by) the creating user's role alex.feng@databricks.com; they are read-only in Postgres. bench_probe has SELECT only."
   - "Profile 7 (harness-owned: ALTER TABLE ADD loyalty_tier + capture instance dbo_orders_v2): Debezium Server switches to dbo_orders_v2 automatically and emits loyalty_tier; Zerobus rejects unknown columns, so schema_change_hook (control.sh schema-change) must add landing_orders.loyalty_tier first (otherwise the sink batch fails and Debezium retries from its last offset: no loss, stall until added); the AUTO CDC view selects * EXCEPT metadata, so the target gains the column after one flow restart; the Continuous synced table supports additive columns (documented; first exercised by profile 7). Revert: dropping the source column only stops it being populated; the column stays (nullable) in Delta and Postgres."
-  - "control.sh start from fully stopped takes ~3 min (SDP ~35 s, sync ~35 s, ECS + Debezium ~95 s). Updating the SDP pipeline settings (setup-databricks.sh pipeline) also starts it."
+  - "control.sh start kicks both pipelines and ECS, then waits for all of them (one deadline): ~2 min from fully stopped (ECS + Debezium dominates), seconds when already running. It fails fast with the update id + ERROR event when a pipeline update ends FAILED/CANCELED with no visible retry, on an ECS rolloutState=FAILED, or after two Debezium task crashes. stop never fails on a FAILED rollout (done when running = pending = 0). Updating the SDP pipeline settings (setup-databricks.sh pipeline) also starts it."

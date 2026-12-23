@@ -37,15 +37,30 @@ These come from the synced-table type mapping, not the docs/02 §3 DDL: `text` f
 ## Start / stop / status
 
 ```sh
-archs/d5/control.sh status         # one JSON line; exit 0 running, 3 stopped, 1 partial
-archs/d5/control.sh start          # SDP + sync pipelines RUNNING, then ECS desired 1, waits for "Starting streaming"
-archs/d5/control.sh stop           # ECS desired 0, stop SDP pipeline, stop sync pipeline (idempotent)
+archs/d5/control.sh status         # one JSON line; exit 0 running, 3 stopped, 1 partial. Never wakes Lakebase
+archs/d5/control.sh start          # both pipelines RUNNING + Debezium streaming; no-op if already running
+archs/d5/control.sh stop           # ECS running = pending = 0, both pipelines IDLE; no-op if already stopped
 archs/d5/control.sh outage-start   # stop only the Databricks apply side; Debezium keeps landing into Zerobus
 archs/d5/control.sh outage-end
 archs/d5/control.sh capture-stop | capture-start
 archs/d5/control.sh schema-change  # ALTER TABLE landing_orders ADD COLUMNS (loyalty_tier STRING)
+archs/d5/control.sh redeploy       # force a new ECS deployment, wait for the NEW task to stream
 ```
 The copy in `<state>/archs/D5/` is self-contained and needs only `aws`, `databricks` and `jq`.
+
+**Time budget.** Each verb has one deadline, and every CLI call inside it is bounded by the time left (at most 60 s per call, idempotent reads retried up to 3 times), so `control.sh` returns before the harness gives up on it:
+
+| Verbs | Budget | Override |
+|---|---|---|
+| `stop`, `outage-start`, `capture-stop` | 870 s, hard cap (the harness's stop-others may use another arch's `stop_timeout_s`, often 900) | `D5_STOP_BUDGET_S` (lower only) |
+| `start`, `outage-end`, `capture-start`, `redeploy` | 840 s (harness.yaml `start_timeout_s: 900`) | `D5_START_BUDGET_S` |
+| `status` / `schema-change` | 60 s / 120 s | |
+
+The pipelines are stopped with `pipelines stop --no-wait` and started with `start-update` (which returns at once), then polled here: no CLI default wait (20 min) is involved. `start` kicks both pipelines and ECS first, then waits for all three, so the waits overlap. Already RUNNING / IDLE / desired 0 / streaming are short-circuited, and a pipeline that is STOPPING is waited to IDLE before `start-update`.
+
+**Failure behaviour.** `start` fails fast, with the update id and the update's first ERROR event, when a pipeline update ends FAILED/CANCELED/COMPLETED and no newer update shows up within 20 s (a visible retry is followed instead). It also fails on an ECS `rolloutState=FAILED` or after two Debezium task crashes (`TaskFailedToStart` / `EssentialContainerExited`, with the stopped reason). `stop` succeeds as soon as `runningCount = pendingCount = 0`, whatever the deployments' `rolloutState`. Transient `describe-services` errors are retried (up to 6 in a row). A missing pipeline (empty id) makes `stop` log and skip it (exit 0) and makes `start` die with a pointer to `setup-databricks.sh`.
+
+**Lakebase stays asleep when D5 is stopped.** `databricks postgres get-synced-table` connects to the Lakebase compute: one call took a suspended endpoint from IDLE to ACTIVE in 3 s (verified 2026-12-23). The old `control.sh` called it in `status`, `start` and `stop` to find the sync pipeline, so every status poll restarted the 300 s suspend timer. `control.sh` now finds the pipeline by name (`Synced table: sqllb_d5_lakebase.bench.probe …`) and reads the endpoint with `postgres get-endpoint`, which is control-plane only. `setup-databricks.sh synced|verify` (and the synced-table page in the UI) still call `get-synced-table`, which is fine for setup.
 
 **Resume without data loss.** Debezium resumes from the LSN in `offsets.dat` on EFS. The SQL Server CDC tables keep changes for 3 days (default cleanup retention), so a stop of up to about 3 days loses nothing. The SDP pipeline resumes from its streaming checkpoints over the landing tables, which keep every event. The synced tables resume from the targets' CDF version. Never run `start-update --full-refresh` on either pipeline. On the SDP pipeline it would rebuild the targets from the landing tables, which is safe but slow. On the sync pipeline it would re-snapshot.
 
@@ -104,9 +119,9 @@ The harness owns the source side and the restore (docs/02 §9): `ALTER TABLE dbo
 - **A streaming table works as a synced-table source.** The docs list only Delta/Iceberg tables, views and MVs, but `create-synced-table` accepted the AUTO CDC streaming tables and syncs Continuously. No MV hop is needed.
 - **CDF works on the Zerobus landing tables** (verified with `table_changes`), contrary to the design doc's note.
 - **Zerobus never evolves the landing table.** Run `control.sh schema-change` before a new source column reaches Debezium. Otherwise the sink's batch fails and Debezium retries without committing offsets, so nothing is lost and the pipeline stalls until the column exists.
-- **Lakebase suspension.** The synced-table pipeline keeps up to 16 connections per table open while it runs, so the endpoint likely never scales to zero with the pipeline up. `control.sh stop` (or `outage-start`) lets it suspend.
+- **Lakebase suspension.** The synced-table pipeline keeps up to 16 connections per table open while it runs, so the endpoint likely never scales to zero with the pipeline up. After `control.sh stop` (or `outage-start`) with no other clients, it suspends about 5 min after the last connection. Anything that connects restarts that timer: `get-synced-table`, the synced-table UI page, `psql`, the harness probe and reconcile. `status.last_active_time` is not updated by such wake-ups, so read `current_state`. When it was awake, `pg_stat_activity` showed only Lakebase's own `cloud_admin` sessions (`compute_ctl` monitors, `vm-monitor`): no leftover client session.
 - **Synthetic rows.** The pre-SQL-Server validation used negative keys (−1, −2, −1001…). All were deleted again through the same CDC path. The landing tables still hold those events, and the AUTO CDC targets hold no rows for them.
 - **Stopped synced tables report `SYNCED_TABLE_ONLINE_PIPELINE_FAILED`.** That is what `pipelines stop` on the synced-table pipeline produces. The Postgres tables stay online and readable, and `control.sh start` (`start-update`) returns them to `ONLINE_CONTINUOUS_UPDATE`. `control.sh status` judges by pipeline state, not this flag.
-- **The shared SQL Server capture can change under you.** From 04:06Z on 2026-12-23, X3's DMS publication replaced `cdc.bench_cdc_capture` with the replication Log Reader Agent (fixed 5 s). Debezium keeps working because the same change tables are filled, but latencies measured then are labelled as such in `results/D5/smoke-20261223/notes.md`. If Debezium errors around a capture-job change, run `control.sh capture-stop && control.sh capture-start`. Offsets resume from EFS.
-- **Start time from fully stopped is about 3 min.** The serverless SDP and sync pipelines take ~35 s each to reach RUNNING, then ECS plus Debezium take ~95 s to reach streaming. `outage-end` (Databricks side only) takes ~70 s.
+- **The shared SQL Server capture can change under you.** From 04:06Z on 2026-12-23, X3's DMS publication replaced `cdc.bench_cdc_capture` with the replication Log Reader Agent (fixed 5 s). Debezium keeps working because the same change tables are filled, but latencies measured then are labelled as such in `results/D5/smoke/20261223/notes.md`. If Debezium errors around a capture-job change, run `control.sh capture-stop && control.sh capture-start`. Offsets resume from EFS.
+- **Start and stop times** (live, 2026-12-23T08:33Z, `results/D5/smoke/20261223/control-proof.log`). `start` from fully stopped took 132 s: both pipelines were RUNNING after ~30 s, and ECS plus Debezium took ~2 min to reach "Starting streaming", in parallel. `start` when already running is a 15 s no-op, `stop` takes 17 s, and `stop` when already stopped is a 7 s no-op. `outage-end` (Databricks side only) should take ~35 s, the pipeline part of `start`; it was not timed separately.
 - **Updating the SDP pipeline starts it.** `setup-databricks.sh pipeline` on a stopped continuous pipeline starts an update. Run `control.sh stop` afterwards if D5 should stay stopped.

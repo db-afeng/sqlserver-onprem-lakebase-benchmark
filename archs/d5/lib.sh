@@ -97,7 +97,9 @@ pipeline_id() {
     jq -r --arg n "$1" '[.[] | select(.name == $n)][0].pipeline_id // empty'
 }
 
-# synced_pipeline_id SYNCED_TABLE -> id of the managed pipeline behind a synced table, or empty
+# synced_pipeline_id SYNCED_TABLE -> id of the managed pipeline behind a synced table, or empty.
+# Setup/verify only: get-synced-table connects to the Lakebase compute and wakes a suspended endpoint
+# (control.sh finds the pipeline by name instead).
 synced_pipeline_id() {
   databricks postgres get-synced-table "synced_tables/$1" "${DBX_ARGS[@]}" -o json 2>/dev/null |
     jq -r '.status.pipeline_id // .status.data_synchronization_status.pipeline_id // empty'
