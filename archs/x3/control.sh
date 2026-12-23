@@ -177,7 +177,7 @@ restore_capture() {
     echo "restore attempt $attempt failed; retrying" >&2
     sleep 5
   done
-  (cd "$REPO_ROOT" && scripts/x3-source.sh disable)
+  (cd "$REPO_ROOT" && X3_NO_STALE_SHORTCUT=1 scripts/x3-source.sh disable)
 }
 
 mark_stop_started() {

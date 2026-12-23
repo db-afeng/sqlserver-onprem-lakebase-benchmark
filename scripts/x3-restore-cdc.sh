@@ -139,17 +139,20 @@ sql_sa master <"$restore_sql"
 rm -f "$restore_sql"
 
 before_session="$(sql_val sa bench_cdc "SELECT ISNULL(MAX(session_id), 0) FROM sys.dm_cdc_log_scan_sessions;")"
+before_scan_time="$(sql_val sa bench_cdc "SELECT ISNULL(CONVERT(varchar(33), MAX(COALESCE(end_time, start_time)), 127), '') FROM sys.dm_cdc_log_scan_sessions;")"
 for _ in $(seq 1 12); do
   python3 - <<'PY'
 import time
 time.sleep(5)
 PY
   after_session="$(sql_val sa bench_cdc "SELECT ISNULL(MAX(session_id), 0) FROM sys.dm_cdc_log_scan_sessions;")"
-  if [ "$after_session" -gt "$before_session" ]; then
+  after_scan_time="$(sql_val sa bench_cdc "SELECT ISNULL(CONVERT(varchar(33), MAX(COALESCE(end_time, start_time)), 127), '') FROM sys.dm_cdc_log_scan_sessions;")"
+  if [ "$after_session" -gt "$before_session" ] || { [ -n "$after_scan_time" ] && [ "$after_scan_time" \> "$before_scan_time" ]; }; then
     break
   fi
 done
 after_session="$(sql_val sa bench_cdc "SELECT ISNULL(MAX(session_id), 0) FROM sys.dm_cdc_log_scan_sessions;")"
+after_scan_time="$(sql_val sa bench_cdc "SELECT ISNULL(CONVERT(varchar(33), MAX(COALESCE(end_time, start_time)), 127), '') FROM sys.dm_cdc_log_scan_sessions;")"
 
 if [ "$RUN_LOG_BACKUP" = "1" ]; then
   scripts/onprem.sh logbackup >/dev/null
@@ -221,7 +224,7 @@ raw_json="$(
 )"
 rm -f "$evidence_sql"
 
-RAW_JSON="$raw_json" BEFORE_SESSION="$before_session" AFTER_SESSION="$after_session" python3 - "$OUT" <<'PY'
+RAW_JSON="$raw_json" BEFORE_SESSION="$before_session" AFTER_SESSION="$after_session" BEFORE_SCAN_TIME="$before_scan_time" AFTER_SCAN_TIME="$after_scan_time" python3 - "$OUT" <<'PY'
 import json
 import os
 import sys
@@ -236,7 +239,15 @@ for key in ["bench_cdc", "change_tables", "cdc_jobs", "capture_job", "recent_log
         data[key] = [] if key.endswith("s") or key in {"change_tables", "cdc_jobs"} else {}
 data["log_scan_session_before_wait"] = int(os.environ["BEFORE_SESSION"] or 0)
 data["log_scan_session_after_wait"] = int(os.environ["AFTER_SESSION"] or 0)
-data["log_scan_sessions_advanced"] = data["log_scan_session_after_wait"] > data["log_scan_session_before_wait"]
+data["log_scan_time_before_wait"] = os.environ.get("BEFORE_SCAN_TIME", "")
+data["log_scan_time_after_wait"] = os.environ.get("AFTER_SCAN_TIME", "")
+data["log_scan_sessions_advanced"] = (
+    data["log_scan_session_after_wait"] > data["log_scan_session_before_wait"]
+    or (
+        bool(data["log_scan_time_after_wait"])
+        and data["log_scan_time_after_wait"] > data["log_scan_time_before_wait"]
+    )
+)
 
 errors = []
 bench = data.get("bench_cdc") or {}
