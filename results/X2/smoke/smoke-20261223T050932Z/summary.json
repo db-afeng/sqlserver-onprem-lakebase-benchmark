@@ -1,0 +1,116 @@
+{
+  "arch": "x2",
+  "kind": "smoke",
+  "run_id": "smoke-20261223T050932Z",
+  "capture": "cdc",
+  "capture_agent": "cdc_capture_job",
+  "pollinginterval_s": 5,
+  "lakebase_project": "sqllb-x2",
+  "samples": 32,
+  "source_writes": 32,
+  "restart_started_utc": "2026-12-23T05:14:39.191Z",
+  "rtt_ms": {
+    "p50": 169.84,
+    "p95": 185.43,
+    "p99": 209.67
+  },
+  "latency_ms": {
+    "orders.delete": {
+      "n": 5,
+      "p50": 2969,
+      "max": 5998,
+      "values": [
+        3831,
+        5998,
+        2969,
+        2775,
+        2096
+      ]
+    },
+    "orders.insert": {
+      "n": 5,
+      "p50": 3376,
+      "max": 5136,
+      "values": [
+        2026,
+        5136,
+        3207,
+        4446,
+        3376
+      ]
+    },
+    "orders.update": {
+      "n": 5,
+      "p50": 4649,
+      "max": 5955,
+      "values": [
+        5656,
+        4649,
+        2634,
+        5955,
+        3006
+      ]
+    },
+    "probe.delete": {
+      "n": 5,
+      "p50": 4021,
+      "max": 6253,
+      "values": [
+        4285,
+        1531,
+        6253,
+        4021,
+        3642
+      ]
+    },
+    "probe.insert": {
+      "n": 4,
+      "p50": 2465.0,
+      "max": 4520,
+      "values": [
+        2854,
+        1621,
+        2076,
+        4520
+      ]
+    },
+    "probe.restart-delete": {
+      "n": 1,
+      "p50": 1583,
+      "max": 1583,
+      "values": [
+        1583
+      ]
+    },
+    "probe.update": {
+      "n": 5,
+      "p50": 2907,
+      "max": 4589,
+      "values": [
+        2907,
+        4435,
+        2431,
+        2602,
+        4589
+      ]
+    }
+  },
+  "startup_latency_ms": [
+    {
+      "sample": "probe.insert",
+      "id": "1798002624001",
+      "latency_ms": 33920,
+      "commit_end_utc": "2026-12-23T05:10:25.127Z",
+      "streaming_log_utc": "2026-12-23T05:10:56.241Z",
+      "reason": "commit completed before this task logged Starting streaming"
+    },
+    {
+      "sample": "probe.restart-insert",
+      "id": "1798002624999",
+      "latency_ms": 21421,
+      "commit_end_utc": "2026-12-23T05:15:48.050Z",
+      "streaming_log_utc": "2026-12-23T05:16:07.570Z",
+      "reason": "commit completed before this task logged Starting streaming"
+    }
+  ]
+}

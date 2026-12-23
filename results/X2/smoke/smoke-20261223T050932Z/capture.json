@@ -1,0 +1,8 @@
+{
+  "database": "bench_cdc",
+  "capture_agent": "cdc_capture_job",
+  "is_published": false,
+  "pollinginterval_s": 5,
+  "capture_job_present": true,
+  "restored_evidence_utc": "2026-12-23T05:00:15.9507563"
+}
