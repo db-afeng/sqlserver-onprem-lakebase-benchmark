@@ -134,6 +134,10 @@ runner:
   harness_outputs: null       # null -> <state>/outputs/harness.json
   task_start_timeout_s: 600
 
-cloudflare:                   # Free-plan preflight: `<script> plan --json` before the run (refuses unless it passes;
-  script: null                # --skip-cloudflare-check skips it, as a caveat) and again at the end (recorded only).
-  timeout_s: 60               # null script -> <state>/tools/cloudflare/status.sh
+# Free-plan preflight: `<script> plan --json` before the run and again at the end (recorded only). It refuses
+# only on ok: false or a timeout. A missing script, or one without `plan`, is a WARNING + caveat and the run goes
+# ahead; --skip-cloudflare-check skips it (a caveat). Install: scripts/cloudflare/install-tools.sh (Cloudflare
+# plan-check branch). Billing reads as "unknown" with this token (subscriptions: HTTP 403), also a caveat.
+cloudflare:
+  script: null                # null -> <state>/tools/cloudflare/status.sh
+  timeout_s: 60

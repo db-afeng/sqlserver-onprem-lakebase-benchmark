@@ -114,23 +114,42 @@ sqllb-bench run --group G1                       # D3 + D4 + X1 measured togethe
 ```
 
 0. **Cloudflare Free-plan preflight**, before anything else. The harness runs `<cloudflare.script> plan --json`
-   (default `<state>/tools/cloudflare/status.sh`, from `scripts/cloudflare/status.sh`). The timeout is
-   `cloudflare.timeout_s` (60 s), and the script runs in its own process group, which is stopped on a timeout
-   like a control command. The script prints one JSON object
-   `{ok, measured_utc, billing: free|paid|unknown, checks: [{name, ok, expected, actual, detail}]}`. Exit 0 means
-   pass and exit 1 a violation or an error.
-   * The run is **refused** (exit 2, before `RUN_IN_PROGRESS` or any `control.sh`) on a non-zero exit, a timeout,
-     output that isn't one JSON object with `ok: true`, or a **missing script**. The error lists the failing
-     checks (`name: expected …, actual … (detail)`), and the run log keeps the full JSON.
+   (default `<state>/tools/cloudflare/status.sh`). The timeout is `cloudflare.timeout_s` (60 s), and the script
+   runs in its own process group, which is stopped on a timeout like a control command. The script prints one JSON
+   object `{ok, measured_utc, billing: free|paid|unknown, checks: [{name, ok, expected, actual, detail}]}`; `ok`
+   is true exactly when it exits 0.
+   * **Where the tool comes from.** `status.sh plan` is committed in `scripts/cloudflare/` on the Cloudflare
+     plan-check branch, which is stacked on the foundation branch. The foundation's own `status.sh` has no `plan`
+     subcommand. Install or refresh it with `scripts/cloudflare/install-tools.sh` from that checkout. The script
+     copies `status.sh`, `lib.sh` and the `.env` parser (`scripts/lib/env.sh`) to `<state>/tools/cloudflare/`,
+     and writes a `MANIFEST` (source commit, install time, sha256 of each file). The token is read from the main
+     checkout's `.env` by that parser and never passed on argv, and every API call is a GET. The harness records
+     the MANIFEST in `preflight.cloudflare.tool`. It adds a caveat if the installed `status.sh` no longer matches
+     its sha256, or if it was installed from uncommitted changes.
+   * **Refused** (exit 2, before `RUN_IN_PROGRESS` or any `control.sh`) only on an **explicit `ok: false`**, or
+     a **timeout**. `ok: false` can mean an unhealthy or native darwin connector, a plan that isn't Free, an API
+     error, or missing configuration. The error lists the failing checks (`name: expected …, actual …
+     (detail)`), and the run log keeps the full JSON.
+   * **Not verified, run proceeds**, with a `WARNING:` line in the run log and a caveat in `summary.json`. This
+     covers a missing script, a script without `plan` support (for example the foundation's `status.sh`, which
+     prints its usage and exits 1), stdout that isn't one JSON object, a report without a boolean `ok`, or
+     `ok: true` with a non-zero exit. `preflight.cloudflare.verdict` is `unverified` and `warning` says why.
    * `--skip-cloudflare-check` doesn't run the check, at the start or at the end. `summary.json` then gets a
      caveat saying the plan wasn't verified.
-   * On a pass, the JSON is archived as `cloudflare_plan.json` in every result dir of the run.
-     `summary.json` `preflight.cloudflare` records `billing`, `ok`, `measured_utc`, `rc`, `failing_checks`.
-     A billing status other than `free` (e.g. `unknown`) adds a caveat.
+   * The output is archived as `cloudflare_plan.json` in every result dir of the run: the script's JSON verbatim,
+     or a harness record with `ok: null` when there was no usable report. `summary.json` `preflight.cloudflare`
+     records `verdict` (`pass`/`unverified`), `billing`, `ok`, `measured_utc`, `rc`, `failing_checks`,
+     `warning` and `tool`.
+   * **Billing can't be verified with this token.** Reading account subscriptions needs Billing Read, which the
+     sqllb-bench API token deliberately doesn't have. `/subscriptions` returns HTTP 403, so `status.sh` reports
+     `billing: "unknown"`, and that is allowed. Every run therefore carries a caveat that whether the account has
+     paid billing enabled was not verified. The other Free-plan checks still run: seats, the tunnel and its
+     connectors, the Mesh node, routes, devices and profiles, and the paid-feature tripwires.
    * **At the end** (after teardown, before the marker is removed, also after a failed run) the check runs again.
-     The JSON goes into `cloudflare_plan_end.json` and the record into `summary.json` `cloudflare_end`. A failure
-     there doesn't fail the run, but it is recorded as a caveat in `summary.json` and `notes.md` and in the run
-     log. So is a billing status that changed during the run.
+     The JSON goes into `cloudflare_plan_end.json` and the record into `summary.json` `cloudflare_end`. Nothing
+     there fails the run. An `ok: false`, a timeout, or a check that can no longer be verified is recorded as a
+     caveat in `summary.json` and `notes.md` and in the run log. So is a billing status that changed during the
+     run. A check that was already unverified at the start isn't reported twice.
 1. **Shared-source lock** (see [The shared-source lock](#the-shared-source-lock-run_in_progress-and-_window)).
    It refuses at once if `<state>/RUN_IN_PROGRESS` exists. While any `<state>/*_WINDOW` file exists it logs each
    file's contents and waits, checking every 30 s (`--window-wait-min`, default 45; `--window-poll-s`). If a
@@ -182,6 +201,12 @@ sqllb-bench run --group G1                       # D3 + D4 + X1 measured togethe
      * **Reconcile:** it compares full table state, so warm-up rows are just rows.
      * **Disabling:** `warmup: {enabled: false}` turns it off. The validator then warns that profile 1 includes
        any first-change cost.
+     * **Only once per variant.** The warm-up is not repeated after profile 6 restores the apply path
+       (`control.sh outage_end`), or after profile 8 lets the Lakebase compute suspend and wakes it again.
+       Profiles 6 and 8 measure those effects themselves. Profile 7 (schema change) runs last, straight after
+       profile 8, so its latencies (`probes_after_change`) and its outcome **can include
+       first-change-after-restore effects**: a pipeline or target connection re-warming after the outage restore
+       or the cold start. Read profile 7's numbers with that in mind.
    * The profiles, each followed by **reconcile** per member (below). **Profile 7 runs only in the last declared
      variant, as its last profile** (once per group, since the arch under test switches to `dbo_orders_v2`).
      Earlier variants record it under `profiles_skipped`.
@@ -231,7 +256,7 @@ How to open a window from another build:
 | 4 | `hot_row` | 200 updates/s spread over 10 rows for 5 min | correctness (final state) |
 | 5 | `deletes` | seeds 10k rows (waits until visible), then deletes them in 1k-row txns; the agent watches for count = 0 | `deletes.time_to_last_delete_s` |
 | 6 | `outage` | 100 rows/s; after 60 s `control.sh outage_start` (default `stop`), 10 min later `outage_end` (default `start`), then 5 min more | `outage.catchup_s` (last pre-restore probe visible − restore time), `data_lost` |
-| 7 | `schema_change` | **last variant only, last profile.** Under 100 rows/s the harness hook runs `ALTER TABLE dbo.orders ADD loyalty_tier VARCHAR(16) NULL` on the arch's source DB only. For CDC it then creates capture instance `dbo_orders_v2` with dbo_orders' role / filegroup / net-changes. Then the arch's optional `schema_change_hook`, then rows that use the column (only on that DB). The target's columns are polled. Restored in the teardown | `schema_change.outcome`: `propagated_automatically` / `propagated_with_manual_steps` / `column_added_no_values_yet` / `not_propagated_pipeline_ok` / `pipeline_broken`; `capture_instance_v2`, `mirrored_from`, `restore{steps, verify}` |
+| 7 | `schema_change` | **last variant only, last profile.** Under 100 rows/s the harness hook runs `ALTER TABLE dbo.orders ADD loyalty_tier VARCHAR(16) NULL` on the arch's source DB only. For CDC it then creates capture instance `dbo_orders_v2` with dbo_orders' role / filegroup / net-changes. Then the arch's optional `schema_change_hook`, then rows that use the column (only on that DB). The target's columns are polled. Restored in the teardown. Runs straight after profile 8, without a new warm-up, so it can include first-change-after-restore effects (see Warm-up) | `schema_change.outcome`: `propagated_automatically` / `propagated_with_manual_steps` / `column_added_no_values_yet` / `not_propagated_pipeline_ok` / `pipeline_broken`; `capture_instance_v2`, `mirrored_from`, `restore{steps, verify}` |
 | 8 | `coldstart` | 01 §4 items 1–5: (1) agent disconnects and the harness waits for `IDLE` with the apply engine running; (2) ≥3 raw cold starts (fresh connection + `SELECT 1` on suspended compute, from AWS); (3) end-to-end: a probe written while suspended, polled only after the commit; (4) scale up/down from the timeline in the steady and burst windows; (5) N/A if it never suspends. If it never suspends with the apply engine running, the apply path is stopped so (2) can still be measured; this is labelled | `coldstart.suspendability`, `raw_cold_start_ms[]`, `e2e_cold_start[]`, `scale_up_down` |
 
 **Quiesce, then reconcile** after every profile. The workload has already stopped. The probe agents are then
@@ -330,7 +355,7 @@ that order, so one ref works on the Mac (.env) and in ECS (Secrets Manager).
 | `cu_timeline.csv` | `ts_utc, current_state` (ACTIVE / IDLE = suspended / INIT / DEGRADED), `pending_state, min_cu, max_cu, suspend_timeout_s, last_active_time, cu_fields, error` |
 | `workload.log` | per-second achieved rate, `phase-end` lines with `rate_accuracy_pct`, burst/delete/schema events |
 | `notes.md` | anomalies and caveats in plain language |
-| `cloudflare_plan.json`, `cloudflare_plan_end.json` | `status.sh plan --json` stdout at the preflight and at the end of the run, verbatim (absent with `--skip-cloudflare-check`) |
+| `cloudflare_plan.json`, `cloudflare_plan_end.json` | `status.sh plan --json` stdout at the preflight and at the end of the run, verbatim; a harness record (`ok: null`, `harness_verdict: unverified`, why) when there was no usable report (absent with `--skip-cloudflare-check`) |
 | also | `events.csv` (connection errors/reconnects), `agent_status.json`, `agent_commands.json`, `cost_detail.json`, `metrics.csv` (CloudWatch), `run.log`, `FAILED.md` on failure |
 
 Latency stats include `status=ok` probes only. Timeouts and write errors are counted separately. Percentiles use

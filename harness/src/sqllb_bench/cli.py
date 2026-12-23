@@ -80,7 +80,8 @@ def main(log_level: str) -> None:
     "--skip-cloudflare-check",
     is_flag=True,
     help="Do not run the Cloudflare Free-plan check (cloudflare.script plan --json) before and after the run. "
-    "Without it a failing check or a missing script refuses the run. Recorded as a caveat in summary.json.",
+    "Without it, a report with ok: false or a timeout refuses the run, and a missing or unusable check is a "
+    "warning. Recorded as a caveat in summary.json.",
 )
 def run(
     arch: str | None,

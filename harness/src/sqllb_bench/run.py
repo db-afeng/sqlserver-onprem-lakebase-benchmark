@@ -1,10 +1,12 @@
 """``sqllb-bench run``: the run protocol (execution contract §5, §9) and the eight profiles (§4).
 
 0. Cloudflare Free-plan preflight (``cloudflare.script plan --json``, default ``<state>/tools/cloudflare/status.sh``,
-   60 s, own process group): a non-zero exit, a not-ok report or a missing script refuses the run before anything
-   else, unless ``--skip-cloudflare-check`` (a caveat). The JSON is archived as ``cloudflare_plan.json`` in every
-   result dir, billing goes into ``preflight.cloudflare``. It runs again at the end (``cloudflare_plan_end.json``,
-   ``cloudflare_end``); a failure there is recorded, not fatal.
+   60 s, own process group), before anything else. A report with ``ok: false`` or a timeout refuses the run. A
+   missing script, one without ``plan`` support or any other unusable output is logged as a WARNING and recorded as
+   a caveat, and the run goes ahead. ``--skip-cloudflare-check`` skips it (a caveat). The output is archived as
+   ``cloudflare_plan.json`` in every result dir; ``preflight.cloudflare`` records the verdict, billing and the
+   installed tool's MANIFEST. It runs again at the end (``cloudflare_plan_end.json``, ``cloudflare_end``), where
+   nothing is fatal.
 1. Shared-source lock: wait (default up to 45 min, checking every 30 s) while any ``<state>/*_WINDOW`` file says
    another build is using the shared source, reporting their contents; then refuse if RUN_IN_PROGRESS exists,
    else create it atomically (arch or group, run_id, start time, agent title). If a window file appeared right
@@ -54,7 +56,9 @@ from .cloudflare import (
     CloudflarePlanRefused,
     PlanCheck,
     billing_caveat,
+    provenance_caveat,
     run_plan_check,
+    unverified_caveat,
 )
 from .config import ArchConfig, GroupConfig, HookSpec, VariantSpec, as_hook, plan_profiles, validate_group
 from .control import ControlError, registered_archs, run_command, run_control
@@ -327,8 +331,9 @@ class RunOrchestrator:
         return {"SQLLB_STATE_DIR": str(self.state), "SQLLB_RUN_ID": self.base_run_id, "SQLLB_ARCH": self.label}
 
     def _cloudflare_preflight(self) -> None:
-        """``status.sh plan --json`` before the run takes RUN_IN_PROGRESS. Refuses on a non-zero exit (with the
-        failing checks), on output that does not say ok, and on a missing script, unless --skip-cloudflare-check."""
+        """``status.sh plan --json`` before the run takes RUN_IN_PROGRESS. Refuses only on an explicit ``ok: false``
+        (with the failing checks) or a timeout. A missing script or an unusable report is a WARNING and a caveat;
+        the run goes ahead. Not run at all with --skip-cloudflare-check."""
         script = self.lead.cloudflare_script(self.state)
         if self.opts.skip_cloudflare_check:
             self.cloudflare = {"checked": False, "skipped": SKIP_FLAG, "billing": None, "script": str(script)}
@@ -341,19 +346,26 @@ class RunOrchestrator:
         self.log(f"cloudflare plan check (start): {chk.one_line()}")
         if chk.stdout.strip():
             self.log(f"cloudflare plan check (start) output: {chk.stdout.strip()[-4000:]}")
-        if not chk.ok:
-            hint = (
-                f" Install it, set cloudflare.script in harness.yaml, or pass {SKIP_FLAG} (recorded as a caveat)."
-                if chk.missing
-                else ""
-            )
-            raise CloudflarePlanRefused(f"Cloudflare Free-plan preflight failed: {chk.error}.{hint}")
+        if chk.refused:
+            raise CloudflarePlanRefused(f"Cloudflare Free-plan preflight failed: {chk.error}.")
         self.cloudflare_start = chk
         self.cloudflare = chk.record(START_ARCHIVE)
-        caveat = billing_caveat(chk)
-        if caveat:
-            self.caveats.append(caveat)
-            self.log(f"caveat: {caveat}")
+        if chk.verdict == "unverified":
+            caveat: str | None = unverified_caveat(chk)
+            self.log(f"WARNING: {caveat} (pass {SKIP_FLAG} to skip the check on purpose)")
+        else:
+            caveat = billing_caveat(chk)
+            if caveat:
+                self.log(f"caveat: {caveat}")
+        for c in (caveat, provenance_caveat(chk.tool)):
+            if c:
+                self.caveats.append(c)
+        tool = chk.tool
+        if tool.get("manifest"):
+            self.log(
+                f"cloudflare tool: installed {tool.get('installed_utc')} from {tool.get('source_commit')} "
+                f"(script matches MANIFEST: {tool.get('script_matches_manifest')})"
+            )
 
     def register_result_dir(self, d: Path) -> None:
         """Called for every result dir as it is created: archives the start-of-run Cloudflare plan check there."""
@@ -366,7 +378,7 @@ class RunOrchestrator:
     def _cloudflare_end(self) -> None:
         """Run the plan check again at the end. A failure is recorded (summary.json ``cloudflare_end``, a caveat,
         notes.md, the run log), never fatal."""
-        if not self.cloudflare.get("checked"):
+        if self.cloudflare.get("skipped") or self.cloudflare_start is None:
             return  # skipped: the caveat says so already
         try:
             chk = run_plan_check(
@@ -382,9 +394,13 @@ class RunOrchestrator:
         self.log(f"cloudflare plan check (end): {chk.one_line()}")
         rec = chk.record(END_ARCHIVE)
         caveat = None
-        if not chk.ok:
+        start = self.cloudflare_start
+        if chk.refused:
             caveat = f"Cloudflare plan check at the end of the run failed (not fatal): {chk.error}"
-        elif chk.billing != self.cloudflare.get("billing"):
+        elif chk.verdict == "unverified":
+            if start.verdict != "unverified":  # otherwise the start caveat already says so
+                caveat = f"Cloudflare plan check at the end of the run could not verify the plan: {chk.warning}"
+        elif start.ok and chk.billing != self.cloudflare.get("billing"):
             caveat = (
                 f"Cloudflare billing status changed during the run: {self.cloudflare.get('billing')!r} at the "
                 f"preflight, {chk.billing!r} at the end."

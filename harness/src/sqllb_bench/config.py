@@ -258,9 +258,11 @@ class RunnerConfig(_Model):
 
 
 class CloudflareConfig(_Model):
-    """Cloudflare Free-plan preflight: ``<script> plan --json`` runs before the run takes RUN_IN_PROGRESS (a
-    non-zero exit or a missing script refuses the run unless ``--skip-cloudflare-check``) and again at the end
-    (recorded, not fatal). In a group run the lead member's settings apply."""
+    """Cloudflare Free-plan preflight: ``<script> plan --json`` runs before the run takes RUN_IN_PROGRESS and again
+    at the end (recorded, not fatal). At the start, a report with ``ok: false`` or a timeout refuses the run. A
+    missing script, one without ``plan`` support, or other unusable output is a WARNING and a caveat, and the run
+    goes ahead. ``--skip-cloudflare-check`` skips it. Install the tool with ``scripts/cloudflare/install-tools.sh``.
+    In a group run the lead member's settings apply."""
 
     script: str | None = None  # default <state>/tools/cloudflare/status.sh
     timeout_s: int = Field(default=60, gt=0)

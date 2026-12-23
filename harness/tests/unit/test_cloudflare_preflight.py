@@ -1,11 +1,14 @@
 """Cloudflare Free-plan preflight in ``sqllb-bench run`` (``<state>/tools/cloudflare/status.sh plan --json``).
 
-The real script is in a separate PR; these tests use a fake with the same interface (``conftest.fake_cloudflare``).
-The sub-run is stubbed: it only writes summary.json and notes.md, the way a finished variant does.
+The real script is on the Cloudflare plan-check branch; these tests use a fake with the same interface
+(``conftest.fake_cloudflare``), and one with the foundation ``status.sh``'s argument handling (no ``plan``). Only an
+explicit ``ok: false`` or a timeout refuses; anything unusable is a warning + caveat and the run goes ahead. The
+sub-run is stubbed: it only writes summary.json and notes.md, the way a finished variant does.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import time
@@ -18,7 +21,7 @@ from click.testing import CliRunner
 
 from sqllb_bench import run as runmod
 from sqllb_bench.cli import main
-from sqllb_bench.cloudflare import SKIP_CAVEAT, CloudflarePlanRefused, run_plan_check
+from sqllb_bench.cloudflare import SKIP_CAVEAT, CloudflarePlanRefused, provenance_caveat, run_plan_check
 from sqllb_bench.config import ArchConfig
 from sqllb_bench.creds import Resolver
 from sqllb_bench.marker import RunMarker
@@ -102,7 +105,8 @@ def test_pass_archives_plan_in_every_result_dir_and_records_billing(st: Path, fa
         assert json.loads((d / "cloudflare_plan_end.json").read_text()) == PASS_REPORT
         s = _summary(d)
         cf = s["preflight"]["cloudflare"]
-        assert cf["checked"] is True and cf["ok"] is True and cf["rc"] == 0
+        assert cf["checked"] is True and cf["ok"] is True and cf["rc"] == 0 and cf["verdict"] == "pass"
+        assert cf["warning"] is None and cf["tool"] == {"manifest": False}  # the fake has no MANIFEST
         assert cf["billing"] == "free" and cf["measured_utc"] == PASS_REPORT["measured_utc"]
         assert cf["archive"] == "cloudflare_plan.json" and cf["failing_checks"] == []
         assert s["cloudflare_end"]["ok"] is True and s["cloudflare_end"]["archive"] == "cloudflare_plan_end.json"
@@ -116,17 +120,50 @@ def test_violation_refuses_with_the_failing_checks(st: Path, fake_cloudflare: An
     with pytest.raises(CloudflarePlanRefused) as ei:
         _orch(st).execute()
     msg = str(ei.value)
-    assert "exited 1" in msg and "plan: expected 'free', actual 'pro' (zone example.com)" in msg
+    assert "reported ok: false (exit 1)" in msg and "plan: expected 'free', actual 'pro' (zone example.com)" in msg
     assert "workers_paid" not in msg  # only the failing checks
     _nothing_started(st)
     assert '"actual": "pro"' in (st / "logs" / "run-X2-r.log").read_text()  # full JSON kept in the run log
 
 
-def test_missing_script_refuses(st: Path) -> None:
-    with pytest.raises(CloudflarePlanRefused, match=r"script not found: .*tools/cloudflare/status\.sh") as ei:
-        _orch(st).execute()
-    assert "--skip-cloudflare-check" in str(ei.value)
-    _nothing_started(st)
+def test_missing_script_warns_and_proceeds(st: Path) -> None:
+    assert _orch(st, _cfg(variants={"default": {}})).execute() == 0
+    d = st / "results" / "X2" / "r"
+    s = _summary(d)
+    cf = s["preflight"]["cloudflare"]
+    assert cf["verdict"] == "unverified" and cf["checked"] is False and cf["ok"] is False and cf["rc"] is None
+    assert "script not found" in cf["warning"] and "install-tools.sh" in cf["warning"]
+    assert len(s["caveats"]) == 1 and "could not verify the plan at the start" in s["caveats"][0]  # once, not twice
+    assert s["cloudflare_end"]["verdict"] == "unverified"
+    arch = json.loads((d / "cloudflare_plan.json").read_text())
+    assert arch["ok"] is None and arch["missing"] is True and arch["harness_verdict"] == "unverified"
+    run_log = (st / "logs" / "run-X2-r.log").read_text()
+    assert "WARNING: Cloudflare Free-plan preflight could not verify the plan" in run_log
+    assert (st / "control.log").exists() and not RunMarker(st).path.exists()  # the run went ahead and finished
+
+
+# The foundation status.sh (feat/foundation-network): no `plan` subcommand, usage on stderr, exit 1.
+FOUNDATION_STATUS = """#!/usr/bin/env bash
+case "${1:-all}" in
+  connectors) echo "connectors" ;;
+  --json) echo '{"tunnel": "healthy"}' ;;
+  all) echo "all" ;;
+  *) echo "usage: status.sh [connectors|--json]" >&2; exit 1 ;;
+esac
+"""
+
+
+def test_status_without_plan_support_warns_and_proceeds(st: Path) -> None:
+    script = st / "tools" / "cloudflare" / "status.sh"
+    script.parent.mkdir(parents=True)
+    script.write_text(FOUNDATION_STATUS)
+    script.chmod(0o755)
+    assert _orch(st, _cfg(variants={"default": {}})).execute() == 0
+    s = _summary(st / "results" / "X2" / "r")
+    cf = s["preflight"]["cloudflare"]
+    assert cf["verdict"] == "unverified" and cf["rc"] == 1
+    assert "does not support `plan --json`" in cf["warning"] and "usage: status.sh [connectors|--json]" in cf["warning"]
+    assert len(s["caveats"]) == 1 and "went ahead without that check" in s["caveats"][0]
 
 
 @pytest.mark.parametrize("installed", [False, True], ids=["missing", "installed-and-failing"])
@@ -154,6 +191,14 @@ def test_billing_unknown_passes_with_a_caveat(st: Path, fake_cloudflare: Any) ->
     assert s["preflight"]["cloudflare"]["billing"] == "unknown" and s["preflight"]["cloudflare"]["ok"] is True
     assert s["caveats"][0] == "config caveat" and len(s["caveats"]) == 2  # unknown at the end too: no 2nd caveat
     assert "billing status was 'unknown'" in s["caveats"][1] and "not verified" in s["caveats"][1]
+
+
+def test_end_of_run_unverified_is_a_caveat(st: Path, fake_cloudflare: Any) -> None:
+    fake_cloudflare(st, PASS_REPORT, 0, end=("", 1))
+    assert _orch(st, _cfg(variants={"default": {}})).execute() == 0
+    s = _summary(st / "results" / "X2" / "r")
+    assert s["preflight"]["cloudflare"]["verdict"] == "pass" and s["cloudflare_end"]["verdict"] == "unverified"
+    assert len(s["caveats"]) == 1 and "end of the run could not verify the plan" in s["caveats"][0]
 
 
 def test_end_of_run_failure_is_recorded_not_fatal(st: Path, fake_cloudflare: Any) -> None:
@@ -205,7 +250,7 @@ def test_timeout_stops_the_process_group_and_refuses(st: Path, fake_cloudflare: 
 # ------------------------------------------------------------------------------------ check + config ---
 
 
-def test_script_path_is_configurable_and_bad_output_refuses(tmp_path: Path, fake_cloudflare: Any) -> None:
+def test_script_path_is_configurable_and_output_is_judged(tmp_path: Path, fake_cloudflare: Any) -> None:
     assert _cfg().cloudflare_script(tmp_path) == tmp_path / "tools" / "cloudflare" / "status.sh"
     custom = tmp_path / "elsewhere" / "cf.sh"
     cfg = _cfg(cloudflare={"script": str(custom), "timeout_s": 30})
@@ -218,18 +263,26 @@ def test_script_path_is_configurable_and_bad_output_refuses(tmp_path: Path, fake
 
     assert "### `cloudflare`\n" in schema_reference()  # in <state>/tools/harness-config-schema.md too
 
-    fake_cloudflare(tmp_path, "not json", 0, path=custom)
-    chk = run_plan_check(custom, timeout_s=30, when="start")
-    assert not chk.ok and "exited 0 but its stdout is not one JSON object" in (chk.error or "")
-    assert chk.archive()["harness_error"] == chk.error and chk.archive()["stdout"] == "not json"
-
+    # only an explicit ok: false refuses, whatever the exit code
     fake_cloudflare(tmp_path, {**PASS_REPORT, "ok": False}, 0, path=custom)
     chk = run_plan_check(custom, timeout_s=30, when="start")
-    assert not chk.ok and "exited 0 but reported ok=False" in (chk.error or "")
+    assert chk.refused and "reported ok: false (exit 0)" in (chk.error or "")
 
-    fake_cloudflare(tmp_path, "", 1, path=custom)  # an error with no JSON: stderr is the reason
-    chk = run_plan_check(custom, timeout_s=30, when="start")
-    assert not chk.ok and "exited 1: fake status.sh: call" in (chk.error or "")
+    # anything else that is not a pass is unverified: a warning, never a refusal
+    for out, rc, needle in (
+        ("not json", 0, "printed no JSON object (exit 0): 'not json'"),
+        ("", 1, "printed no JSON object (exit 1): 'fake status.sh: call"),  # stderr is the reason
+        ({**PASS_REPORT, "ok": "yes"}, 0, "without a boolean ok (exit 0)"),
+        (PASS_REPORT, 1, "reported ok: true but exited 1 (inconsistent)"),
+    ):
+        fake_cloudflare(tmp_path, out, rc, path=custom)
+        chk = run_plan_check(custom, timeout_s=30, when="start")
+        assert chk.verdict == "unverified" and not chk.refused and not chk.ok, (out, rc)
+        assert needle in (chk.warning or ""), (chk.warning, needle)
+        assert chk.error is None
+    fake_cloudflare(tmp_path, "not json", 0, path=custom)
+    arch = run_plan_check(custom, timeout_s=30, when="start").archive()
+    assert arch["ok"] is None and arch["harness_verdict"] == "unverified" and arch["stdout"] == "not json"
 
     fake_cloudflare(tmp_path, PASS_REPORT, 0, path=custom)
     custom.chmod(0o644)  # not executable: run through bash, like control.sh
@@ -237,7 +290,39 @@ def test_script_path_is_configurable_and_bad_output_refuses(tmp_path: Path, fake
     assert chk.ok and chk.billing == "free" and chk.rc == 0
 
 
-def test_cli_exits_2_when_refused_and_passes_the_skip_flag(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_installed_tool_provenance_is_recorded(st: Path, fake_cloudflare: Any) -> None:
+    script = fake_cloudflare(st)
+
+    def manifest(commit: str, digest: str) -> None:
+        (script.parent / "MANIFEST").write_text(
+            "installed_utc: 2026-12-23T11:57:27Z\nsource: /x/cloudflare-plan-check\n"
+            f"source_commit: {commit}\nmain_checkout: /x/main\n{digest}  status.sh\n{'0' * 64}  lib.sh\n"
+        )
+
+    real = hashlib.sha256(script.read_bytes()).hexdigest()
+    manifest("2c408ff850647ed7de512f22c0315ea40a242ea8", real)
+    assert _orch(st, _cfg(variants={"default": {}})).execute() == 0
+    s = _summary(st / "results" / "X2" / "r")
+    tool = s["preflight"]["cloudflare"]["tool"]
+    assert tool["manifest"] is True and tool["source_commit"] == "2c408ff850647ed7de512f22c0315ea40a242ea8"
+    assert tool["installed_utc"] == "2026-12-23T11:57:27Z" and tool["script_matches_manifest"] is True
+    assert s["caveats"] == []
+    assert "cloudflare tool: installed 2026-12-23T11:57:27Z from 2c408ff" in (st / "logs" / "run-X2-r.log").read_text()
+
+    manifest("2c408ff850647ed7de512f22c0315ea40a242ea8", "f" * 64)
+    edited = run_plan_check(script, timeout_s=30, when="start").tool
+    assert edited["script_matches_manifest"] is False and "differs from the sha256" in str(provenance_caveat(edited))
+    manifest("2c408ff (with uncommitted changes)", real)
+    dirty = run_plan_check(script, timeout_s=30, when="start").tool
+    assert dirty["uncommitted_changes"] and dirty["source_commit"] == "2c408ff"
+    assert "uncommitted changes" in str(provenance_caveat(dirty))
+    assert provenance_caveat({"manifest": False}) is None
+
+
+def test_cli_exits_2_when_refused_and_passes_the_skip_flag(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_cloudflare: Any
+) -> None:
+    fake_cloudflare(tmp_path, VIOLATION, 1)
     cfg_path = tmp_path / "archs" / "X2" / "harness.yaml"
     cfg_path.parent.mkdir(parents=True)
     cfg_path.write_text(yaml.safe_dump(_cfg().model_dump(mode="json", by_alias=True, exclude_unset=True)))
