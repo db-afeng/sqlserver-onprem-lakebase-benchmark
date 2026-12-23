@@ -1,6 +1,6 @@
 # SQL Server → Lakebase benchmark: execution contract
 
-Status: rev 4 (2026-12-23). It turns the design in `01-architecture-options.md` into rules that every agent building or running part of the benchmark must follow. If this doc and `01` disagree on a fact about the architectures, `01` wins. On process, paths, naming and formats, this doc wins.
+Status: rev 5 (2026-12-24). It turns the design in `01-architecture-options.md` into rules that every agent building or running part of the benchmark must follow. If this doc and `01` disagree on a fact about the architectures, `01` wins. On process, paths, naming and formats, this doc wins.
 
 ## 0. Plan-gate decisions (2026-12-23)
 
@@ -180,3 +180,4 @@ Research notes for every agent are in `<main checkout>/.polly/research/` (gitign
 | Billing | `system.billing` filters use workspace id `7474653045314606` (checked: the SDK's id has no billing rows) |
 | Stop resilience | Every architecture's `stop` is called with `check=True` at the start of every other architecture's run. It must stay within the lead's `stop_timeout_s` (about 870 s or less), retry transient describe errors, and succeed when compute reaches zero whatever the rollout state |
 | AWS credentials | Before publishing or starting anything that can't be stopped without AWS, check that the SSO session has at least 2 h left. An expired SSO token once left `bench_cdc` published from 09:09 to 10:54Z |
+| Installed control bundles | The harness runs `<state>/archs/<ARCH>/control.sh` with cwd `<state>/archs/<ARCH>` and calls every other architecture's `stop` at the start of each run, so each install must be a self-contained bundle. It may read only the bundle itself, `<state>/**`, the main checkout's `.env` (through a `MAIN_CHECKOUT` file next to a bundled, unmodified `scripts/lib/env.sh`), and CLIs on PATH. No `git` calls, no paths into `sqllb-bench-worktrees/`, no `../..` from its own location. The install step stages the files, runs `bash -n`, refuses if any file mentions `sqllb-bench-worktrees`, writes a `MANIFEST` (source commit, dirty flag, sha256 per file) and swaps the bundle in atomically, then runs `status` from `/tmp`. Install CAPTURE-MSK and X1 only from `feat/capture-msk-x1` or main, because the D3 and D4 worktrees carry older copies. Reason: X3's installed `control.sh` couldn't find its helpers (every `stop` would have aborted other runs), and D2's ran code from a git worktree |
