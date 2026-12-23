@@ -1,7 +1,8 @@
-"""B1: no probe writes while the reconciler waits for the target to settle, and every write is counted.
+"""B1: no probe writes while the reconciler waits for the target to settle, and every write is counted. Also the
+contract §9 capture-state gate that runs right before every profile.
 
-Runs the real probe agent (local runner) and the real SubRun profile -> quiesce -> reconcile loop, with fake
-SQL Server / Postgres drivers that record each probe write with a timestamp.
+Runs the real probe agent (local runner) and the real SubRun capture gate -> profile -> quiesce -> reconcile loop,
+with fake SQL Server / Postgres drivers that record each probe write with a timestamp.
 """
 
 from __future__ import annotations
@@ -146,6 +147,26 @@ class FakeReconciler:
         return ReconcileResult(tables=[], settled=True, elapsed_s=b - a, attempts=1)
 
 
+class _NullConn:
+    def close(self) -> None:
+        pass
+
+
+def _capture_state(published: bool = False) -> dict[str, Any]:
+    return {
+        "checked_utc": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
+        "databases": [{"name": "bench_cdc", "is_published": published}],
+        "cdc_jobs": [{"job_type": "capture", "pollinginterval": 5}],
+        "capture_job": [{"name": "cdc.bench_cdc_capture", "running": 1}],
+        "capture_instances": [{"capture_instance": "dbo_orders"}],
+        "columns": {"bench_cdc": ["order_id"], "bench_ct": ["order_id"]},
+        "change_tracking": [{"name": "bench_ct"}],
+        "replication": {"distributor_exists": int(published), "distribution_db_exists": int(published)},
+        "publications": ["bench_cdc_pub"] if published else [],
+        "captured_by": "log_reader_agent" if published else "cdc_capture_job",
+    }
+
+
 def _profile(label: str) -> Any:
     def run(sr: runmod.SubRun) -> dict[str, dict[str, Any]]:
         sr.phase(label)
@@ -168,8 +189,17 @@ def _profile(label: str) -> Any:
 
 @pytest.fixture
 def harness(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:
-    def make(delay_s: float | None, drain_timeout_s: float) -> tuple[RunOrchestrator, FakeDB, Path]:
+    def make(
+        delay_s: float | None, drain_timeout_s: float, gates: list[dict[str, Any]] | None = None
+    ) -> tuple[RunOrchestrator, FakeDB, Path]:
         db = FakeDB(delay_s)
+        states = gates or [_capture_state()]
+
+        def read_state(conn: Any, *a: Any, **kw: Any) -> dict[str, Any]:  # one per gate, then the end-of-run read
+            return states.pop(0) if len(states) > 1 else states[0]
+
+        monkeypatch.setattr(runmod, "read_capture_state", read_state)
+        monkeypatch.setattr(runmod.RunOrchestrator, "_admin_connect", lambda self: _NullConn)
         monkeypatch.setattr(ProbeAgent, "_resolve", lambda self: None)
         monkeypatch.setattr(ProbeAgent, "connect_source", lambda self: FakeSrcConn(db))
         monkeypatch.setattr(ProbeAgent, "connect_target", lambda self: FakeTgtConn(db))
@@ -236,10 +266,12 @@ def test_no_probe_writes_during_reconcile_and_all_writes_counted(harness: Any) -
     assert {r["status"] for r in rows} == {"ok"}  # drained before reconcile, nothing left in flight
     s = json.loads((d / "summary.json").read_text())
     assert s["changes"] == len(db.writes)  # cost normalisation sees every write (no workload here)
+    assert s["shared_source_lock"]["windows_seen"] == [] and s["shared_source_lock"]["released_and_retried"] == 0
     assert s["changes_breakdown"]["probe_writes"] == {"x2": len(db.writes)}
     assert sum(p["n"] for p in s["profiles"]) == len(db.writes)
     for p in s["profiles"]:
         assert p["quiesce"]["expired"] == 0 and p["quiesce"]["probe_writes_so_far"] <= len(db.writes)
+        assert p["captured_by"] == "cdc_capture_job" and p["capture_checked_utc"]  # gate re-checked per profile
 
 
 def test_stuck_probes_are_expired_recorded_and_counted(harness: Any) -> None:
@@ -253,3 +285,17 @@ def test_stuck_probes_are_expired_recorded_and_counted(harness: Any) -> None:
     assert s["changes"] == len(db.writes)
     assert sum(p["quiesce"]["expired"] for p in s["profiles"]) == len(db.writes)
     assert sum(p["timeouts"] for p in s["profiles"]) == len(db.writes)
+
+
+def test_capture_gate_rechecked_before_every_profile(harness: Any) -> None:
+    # setup is fine and profile 1 runs; then X3 publishes bench_cdc before profile 2
+    orch, _, d = harness(delay_s=0.05, drain_timeout_s=10, gates=[_capture_state(), _capture_state(published=True)])
+    assert orch.execute() == 1
+    assert [w["phase"] for w in FakeReconciler.windows] == ["idle:settle"]  # steady never started
+    failed = (d / "FAILED.md").read_text()
+    assert "Stage: capture-gate:steady" in failed and "capture-state gate (before steady)" in failed
+    assert "bench_cdc is published" in failed and "Distributor is configured" in failed
+    s = json.loads((d / "summary.json").read_text())
+    assert s["status"] == "failed"
+    assert [(p["name"], p["captured_by"]) for p in s["profiles"]] == [("idle", "cdc_capture_job")]
+    assert s["capture_state_end"]["captured_by"] == "log_reader_agent"

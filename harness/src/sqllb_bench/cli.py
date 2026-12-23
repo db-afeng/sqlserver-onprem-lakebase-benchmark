@@ -68,6 +68,14 @@ def main(log_level: str) -> None:
 @click.option("--env-file", type=click.Path(dir_okay=False), default=str(DEFAULT_ENV_FILE), show_default=True)
 @click.option("--no-stop-others", is_flag=True, help="Do not stop other registered archs (debug only).")
 @click.option("--partial-group", is_flag=True, help="Allow a subset of a group's members (debug only).")
+@click.option(
+    "--window-wait-min",
+    type=click.FloatRange(min=0),
+    default=45.0,
+    show_default=True,
+    help="Wait this long for <state>/*_WINDOW files (another build using the shared source) to go away.",
+)
+@click.option("--window-poll-s", type=click.FloatRange(min=1), default=30.0, show_default=True)
 def run(
     arch: str | None,
     group_name: str | None,
@@ -82,6 +90,8 @@ def run(
     env_file: str,
     no_stop_others: bool,
     partial_group: bool,
+    window_wait_min: float,
+    window_poll_s: float,
 ) -> None:
     """Execute the run protocol (contract §5, §9) for one architecture or one group."""
     from .config import default_config_path  # noqa: PLC0415
@@ -100,6 +110,8 @@ def run(
         env_file=Path(env_file),
         stop_others=not no_stop_others,
         partial_group=partial_group,
+        window_wait_s=window_wait_min * 60,
+        window_poll_s=window_poll_s,
     )
     try:
         orch = RunOrchestrator(cfgs, opts, state=st)
@@ -219,13 +231,10 @@ def schema_restore(capture: str, config_path: str | None, env_file: str, yes: bo
     """Undo an unfinished profile-7 schema change (the run teardown normally does this itself)."""
     from .capture import SchemaChange  # noqa: PLC0415
     from .db import mssql_connect, source_params  # noqa: PLC0415
-    from .marker import RunMarker  # noqa: PLC0415
 
     if not yes:
         raise click.ClickException("refusing to change the shared source without --yes")
-    m = RunMarker(_state()).read()
-    if m:
-        raise click.ClickException(f"RUN_IN_PROGRESS exists ({m.get('arch')} {m.get('run_id')}); let that run restore")
+    _refuse_if_source_in_use("let that run restore")
     cfg = _cfg_or_default(config_path)
     params = source_params(cfg, Resolver(env_file=Path(env_file)), side="local", database="master", admin=True)
     sc = SchemaChange(
@@ -251,6 +260,20 @@ def _state() -> Path:
     return state_dir()
 
 
+def _refuse_if_source_in_use(why: str) -> None:
+    """Manual commands that change the shared source refuse (no waiting) while a run or a *_WINDOW holds it."""
+    from .marker import RunMarker, find_windows  # noqa: PLC0415
+
+    st = _state()
+    m = RunMarker(st).read()
+    if m:
+        raise click.ClickException(f"RUN_IN_PROGRESS exists ({m.get('arch')} {m.get('run_id')}); {why}")
+    wins = find_windows(st)
+    if wins:
+        detail = "; ".join(f"{w['name']}: {w['content'][:200]}" for w in wins)
+        raise click.ClickException(f"another build is using the shared source ({detail}); try again when it is done")
+
+
 @main.command("set-polling-interval")
 @click.argument("seconds", type=int)
 @click.option(
@@ -265,14 +288,9 @@ def _state() -> Path:
 def set_polling_interval_cmd(seconds: int, config_path: str | None, database: str, env_file: str) -> None:
     """Set the CDC capture job pollinginterval on bench_cdc (sys.sp_cdc_change_job) and restart the job."""
     from .db import mssql_connect, source_params  # noqa: PLC0415
-    from .marker import RunMarker  # noqa: PLC0415
     from .polling import get_polling_interval, set_polling_interval  # noqa: PLC0415
 
-    marker = RunMarker(_state()).read()
-    if marker:
-        raise click.ClickException(
-            f"RUN_IN_PROGRESS exists ({marker.get('arch')} {marker.get('run_id')}); the capture job is that run's"
-        )
+    _refuse_if_source_in_use("the capture job is that run's")
     cfg = _cfg_or_default(config_path)
     resolver = Resolver(env_file=Path(env_file))
     conn = mssql_connect(source_params(cfg, resolver, side="local", database=database, admin=True))

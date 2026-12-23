@@ -113,11 +113,19 @@ sqllb-bench run --arch x2 [--variant pi5,pi1 | --pollinginterval 5|1] [--profile
 sqllb-bench run --group G1                       # D3 + D4 + X1 measured together against one capture
 ```
 
-1. **Marker.** Refuses to start if `<state>/RUN_IN_PROGRESS` exists. Otherwise it creates the marker atomically
-   (`O_EXCL`) with the arch or group, run_id, start time, agent title, pid and host.
+1. **Shared-source lock** (see [The shared-source lock](#the-shared-source-lock-run_in_progress-and-_window)).
+   It refuses at once if `<state>/RUN_IN_PROGRESS` exists. While any `<state>/*_WINDOW` file exists it logs each
+   file's contents and waits, checking every 30 s (`--window-wait-min`, default 45; `--window-poll-s`). If a
+   window is still there when the wait ends, it refuses (exit 2). Then it creates the marker atomically
+   (`O_EXCL`) with the arch or group, run_id, start time, agent title, pid and host, and checks the windows once
+   more. If one appeared in between, it releases the marker and goes back to waiting. `summary.json` records
+   how long it waited and which windows it saw (`shared_source_lock`).
 2. **Isolation.** `control.sh stop` for every other directory in `<state>/archs/*/control.sh`. A group run keeps
    its members and its `shared` components (G1: `CAPTURE-MSK`); the shared components are started first.
    Scripts get `SQLLB_ARCH`, `SQLLB_STATE_DIR`, `SQLLB_RUN_ID`, `SQLLB_VARIANT` and the variant's `env`.
+   Each control command and `exec` hook runs in its own session and process group. On a timeout, or if the
+   harness is interrupted, the whole group is stopped (SIGTERM, then SIGKILL after 10 s) and the run log says
+   which. So a slow `X3 control.sh stop` (it restores the shared source) is never left running unsupervised.
 3. **`pre_run` hooks**, then `control.sh start` for each member (with the first variant's env).
 4. **Per variant** (the tuned knob, in declared order). CDC archs default to `pi5` then `pi1`, applied by the
    harness via `sp_cdc_change_job` with a capture-job restart and the value read back from `msdb.dbo.cdc_jobs`.
@@ -127,8 +135,13 @@ sqllb-bench run --group G1                       # D3 + D4 + X1 measured togethe
    * **Capture-state gate (contract §9).** `sys.databases` (published / CDC / recovery model),
      `msdb.dbo.cdc_jobs`, the capture job's Agent state, Log Reader Agent jobs, the `dbo.orders` capture instances
      and Change Tracking are read and recorded in `summary.json` (`capture_state`, `captured_by`). A run whose
-     `capture_agent` isn't `log_reader_agent` (everything except X3) **fails fast** if `bench_cdc` is published or
-     the capture job is missing. Any run fails fast on leftovers of an unfinished schema change.
+     `capture_agent` isn't `log_reader_agent` (everything except X3) **fails fast** if any of these is true:
+     `bench_cdc` is published, a replication Distributor is configured, the `distribution` database exists,
+     `bench_cdc` has publication metadata, or the capture job is missing. These are the same checks X3's own
+     restore verifies. A `cdc_capture_job` run also needs the capture job **running**. X3 is exempt because its
+     `prepare` publishes `bench_cdc` inside its own window. Any run fails fast on leftovers of an unfinished schema
+     change. The gate runs again **right before every profile**, and each profile entry records `captured_by` and
+     `capture_checked_utc`.
    * Per member: Lakebase endpoint check (2–16 CU, 300 s suspend), CU/state timeline (every 5 s), and its **own
      probe agent**. Members of a group share one workload; each agent writes its own probe ids.
    * **Preflight**: READY needs a successful `SELECT 1` through the Mesh route and a Lakebase query, then ≥3 RTT
@@ -148,6 +161,29 @@ sqllb-bench run --group G1                       # D3 + D4 + X1 measured togethe
 6. **On any failure** (including Ctrl-C) the probe tasks are stopped (`ecs:StopTask` if they don't exit), whatever
    was collected is saved, `summary.json` gets `status: failed`, and `FAILED.md` records the stage, cause and
    traceback. Teardown (step 5) still runs, and teardown errors are appended to `FAILED.md`.
+
+### The shared-source lock (`RUN_IN_PROGRESS` and `*_WINDOW`)
+
+Every build shares one SQL Server, so two files in `<state>/` say who is using it.
+
+* **`RUN_IN_PROGRESS`** belongs to `sqllb-bench run`. Only the run that owns it may load SQL Server or change its
+  capture setup. The harness creates and removes it. Other tools (`workload`, `set-polling-interval`,
+  `schema-restore`, X3's `resume`) refuse while it exists.
+* **`<NAME>_WINDOW`** is for any other build that needs the shared source outside a harness run: a proof, a smoke
+  or a manual experiment. Examples are `X3_PROOF_WINDOW` and `D4_SMOKE_WINDOW`. Any file in `<state>/` whose name
+  ends in `_WINDOW` counts, whatever it contains. While one exists, `sqllb-bench run` waits (bounded, default
+  45 min) and the manual commands above refuse.
+
+How to open a window from another build:
+
+1. Check that `RUN_IN_PROGRESS` does not exist. If it does, wait for it to go away.
+2. Create the file atomically, e.g. `set -o noclobber; echo "..." > "$STATE/X3_PROOF_WINDOW"`. Put a few
+   `key=value` lines in it: who (build or agent), `started_utc`, purpose, and a git head. The harness copies them
+   into its run log and `summary.json`.
+3. Check `RUN_IN_PROGRESS` once more. If a run took it in between, delete your window and wait. Each side checks
+   the other after creating its own file, so whichever side created its file second always backs off.
+4. Restore whatever you changed on the source, then delete the window file. Keep windows short: a run waits only
+   45 minutes before refusing to start.
 
 ### Profiles (`profiles:` in the arch config; defaults are the contract minimums)
 
@@ -268,11 +304,11 @@ CU-hours (billed as DBU) come from `system.billing.usage`.
 
 | Command | Purpose |
 |---|---|
-| `sqllb-bench set-polling-interval <s>` | `sys.sp_cdc_change_job` on `bench_cdc`, restarts the capture job (waits until it is running again), prints before/after; refuses while a run marker exists |
+| `sqllb-bench set-polling-interval <s>` | `sys.sp_cdc_change_job` on `bench_cdc`, restarts the capture job (waits until it is running again), prints before/after; refuses while a run marker or a `*_WINDOW` exists |
 | `sqllb-bench validate-config <file>...` | load harness.yaml with the run's own loader; OK + warnings or every error (`--json`) |
 | `sqllb-bench config-schema [--format md\|json]` | field reference / JSON Schema generated from the models |
 | `sqllb-bench capture-state` | read-only: who captures `bench_cdc` now (CDC job vs Log Reader Agent), capture instances, CT, and the gate verdict |
-| `sqllb-bench schema-restore --source cdc\|ct --yes` | undo an unfinished profile-7 change (disable `dbo_orders_v2`, DROP COLUMN, verify) if a teardown could not |
+| `sqllb-bench schema-restore --source cdc\|ct --yes` | undo an unfinished profile-7 change (disable `dbo_orders_v2`, DROP COLUMN, verify) if a teardown could not; refuses while a run marker or a `*_WINDOW` exists |
 | `sqllb-bench lakebase create --arch <id> [--suffix s]` | project `sqllb-<id>[-s]` (2–16 CU, scale-to-zero, 300 s), native login, enforced and read back; bench schema + tables; roles `bench_apply` (owns the schema) and `bench_probe` (read-only); passwords to Secrets Manager `sqllb-bench/lakebase/<id>` and the main `.env` (`LAKEBASE_<ID>_*`), never printed |
 | `sqllb-bench lakebase delete --project … [--purge] --yes` | soft delete keeps the id reserved for 7 days; `--purge` frees it now |
 | `sqllb-bench lakebase status|timeline --project …` | endpoint check / CU-state timeline to CSV |

@@ -1,14 +1,19 @@
 """``sqllb-bench run``: the run protocol (execution contract §5, §9) and the eight profiles (§4).
 
-1. Refuse if <state>/RUN_IN_PROGRESS exists, else create it (arch or group, run_id, start time, agent title).
+1. Shared-source lock: wait (default up to 45 min, checking every 30 s) while any ``<state>/*_WINDOW`` file says
+   another build is using the shared source, reporting their contents; then refuse if RUN_IN_PROGRESS exists,
+   else create it atomically (arch or group, run_id, start time, agent title). If a window file appeared right
+   after creating it, release it and wait again.
 2. ``control.sh stop`` for every other registered architecture/component. A group run (G1 = D3, D4, X1) keeps
    its members and its ``shared`` components (CAPTURE-MSK) and starts the shared components first.
 3. ``pre_run`` hooks, then ``control.sh start`` for each member.
 4. For each selected **variant** (the tuned knob; CDC default ``pi5`` then ``pi1``): variant commands, the CDC
    capture-job pollinginterval if the variant sets one, the **capture-state gate** (msdb.dbo.cdc_jobs and the
-   replication state are recorded in summary.json; a run captured by the CDC capture job fails fast if
-   bench_cdc is published or the capture job is missing), probe agent preflight (RTT, SELECT 1 through the
-   Mesh route, a Lakebase query; NLB health for D2), the profiles with reconcile after each, cost, results.
+   replication state are recorded in summary.json; every arch except X3 fails fast if bench_cdc is published or
+   a Distributor / distribution DB / publication is left, or the capture job is missing; a run captured by the
+   CDC capture job also needs that job running), probe agent preflight (RTT, SELECT 1 through the Mesh route, a
+   Lakebase query; NLB health for D2), the profiles with reconcile after each, cost, results. The gate is
+   checked again right before every profile, and each profile records ``captured_by``.
    Profile 7 runs only in the last declared variant, as its last profile (once for a whole group).
 5. Teardown, always (also after a failure): ``control.sh stop`` for each member, then the shared components;
    the harness-owned schema-change restore if profile 7 ran (after the arch is stopped); ``post_run`` hooks;
@@ -37,11 +42,11 @@ from . import harness_version
 from .capture import SchemaChange, check_capture_state, read_capture_state
 from .clock import fmt_utc, parse_utc, utcnow
 from .config import ArchConfig, GroupConfig, HookSpec, VariantSpec, as_hook, plan_profiles, validate_group
-from .control import ControlError, registered_archs, run_control
+from .control import ControlError, registered_archs, run_command, run_control
 from .creds import DEFAULT_ENV_FILE, Resolver
 from .db import mssql_connect, pg_connect, source_params, target_params
 from .hostinfo import host_info
-from .marker import RunMarker
+from .marker import WINDOW_POLL_S, WINDOW_WAIT_S, RunMarker, acquire_exclusive
 from .reconcile import Reconciler
 from .results import catchup_after, latency_stats, notes_markdown, probes_after, read_csv, write_json
 from .rtt import rtt_summary_from_csv
@@ -61,6 +66,8 @@ class RunOptions:
     env_file: Path | None = None
     stop_others: bool = True
     partial_group: bool = False
+    window_wait_s: float = WINDOW_WAIT_S  # how long to wait for <state>/*_WINDOW files to go away
+    window_poll_s: float = WINDOW_POLL_S
 
 
 class RunAborted(RuntimeError):
@@ -157,6 +164,7 @@ class RunOrchestrator:
         self.schema_change: SchemaChange | None = None  # pending harness-owned restore
         self.schema_change_dirs: list[Path] = []
         self.teardown_errors: list[str] = []
+        self.lock: dict[str, Any] = {}  # how RUN_IN_PROGRESS was acquired (windows waited for), in summary.json
 
     @property
     def cfg(self) -> ArchConfig:
@@ -194,21 +202,17 @@ class RunOrchestrator:
         base = self.state / "archs" / cfg.arch_upper
         if not os.path.isabs(argv[0]) and (base / argv[0]).exists():
             argv[0] = str(base / argv[0])
-        import subprocess  # noqa: PLC0415
-
-        proc = subprocess.run(
+        rc, out, _ = run_command(  # own session; on timeout the whole process group is stopped and logged
             argv,
-            capture_output=True,
-            text=True,
-            timeout=h.timeout_s,
-            check=False,
+            label=f"hook {cfg.arch_upper} exec {' '.join(h.exec_)}",
+            timeout_s=h.timeout_s,
             env={**os.environ, **env},
             cwd=str(base) if base.is_dir() else None,
+            log=log,
         )
-        out = (proc.stdout or "") + (("\n" + proc.stderr) if proc.stderr else "")
-        log(f"hook {cfg.arch_upper} exec {' '.join(h.exec_)} rc={proc.returncode}")
-        if h.check and proc.returncode != 0:
-            raise ControlError(f"{cfg.arch_upper}: hook {' '.join(h.exec_)} failed rc={proc.returncode}: {out[-2000:]}")
+        log(f"hook {cfg.arch_upper} exec {' '.join(h.exec_)} rc={rc}")
+        if h.check and rc != 0:
+            raise ControlError(f"{cfg.arch_upper}: hook {' '.join(h.exec_)} failed rc={rc}: {out[-2000:]}")
         return out
 
     def _shared_script(self, name: str) -> Path:
@@ -216,7 +220,16 @@ class RunOrchestrator:
 
     def execute(self) -> int:
         marker = RunMarker(self.state)
-        marker.acquire(self.label, self.base_run_id, self.opts.agent_title)  # raises MarkerExists
+        # raises MarkerExists (another run) or SharedSourceBusy (a *_WINDOW outlasted the wait)
+        _, self.lock = acquire_exclusive(
+            marker,
+            self.label,
+            self.base_run_id,
+            self.opts.agent_title,
+            wait_s=self.opts.window_wait_s,
+            poll_s=self.opts.window_poll_s,
+            log=self.log,
+        )
         self.log(f"marker acquired: {self.label} run_id={self.base_run_id} variants={self.selected}")
         first = self.selected[0]
         started: list[ArchConfig] = []
@@ -581,35 +594,21 @@ class SubRun:
                 self.o.run_hook(m.cfg, h, m.env, m.log)
 
         self.stage = "setup:capture"
-        admin = self.o._admin_connect()
-        conn = admin()
-        try:
-            if self.vspec.pollinginterval_s is not None:
-                from .polling import set_polling_interval  # noqa: PLC0415
+        if self.vspec.pollinginterval_s is not None:
+            from .polling import set_polling_interval  # noqa: PLC0415
 
+            conn = self.o._admin_connect()()
+            try:
                 self.pi_actual = set_polling_interval(conn, self.vspec.pollinginterval_s, cfg.source.cdc_database)
-                self.log(f"pollinginterval requested={self.vspec.pollinginterval_s} in effect={self.pi_actual}")
-                if self.pi_actual != self.vspec.pollinginterval_s:
-                    raise RunAborted(f"pollinginterval is {self.pi_actual}, wanted {self.vspec.pollinginterval_s}")
-            self.capture_state = read_capture_state(
-                conn, cfg.source.cdc_database, cfg.source.ct_database, cfg.source.db_schema, cfg.source.orders_table
-            )
-        finally:
-            conn.close()
+            finally:
+                conn.close()
+            self.log(f"pollinginterval requested={self.vspec.pollinginterval_s} in effect={self.pi_actual}")
+            if self.pi_actual != self.vspec.pollinginterval_s:
+                raise RunAborted(f"pollinginterval is {self.pi_actual}, wanted {self.vspec.pollinginterval_s}")
+        self.capture_state = self.capture_gate("setup")
         if self.pi_actual is None:
             jobs = [r for r in self.capture_state.get("cdc_jobs", []) if r.get("job_type") == "capture"]
             self.pi_actual = int(jobs[0]["pollinginterval"]) if jobs else None
-        problems = check_capture_state(
-            self.capture_state,
-            cfg.effective_capture_agent,
-            cfg.source.cdc_database,
-            cfg.source.ct_database,
-            cfg.profiles.schema_change.column,
-            cfg.source.orders_table,
-        )
-        self.log(f"capture state: captured_by={self.capture_state.get('captured_by')} problems={problems}")
-        if problems:
-            raise RunAborted("capture-state gate: " + "; ".join(problems))
 
         self.stage = "setup:lakebase"
         for m in self.members:
@@ -633,6 +632,30 @@ class SubRun:
             log=WorkloadLog(self.members[0].dir / "workload.log"),
         )
         self.workload.init_state()
+
+    def capture_gate(self, when: str) -> dict[str, Any]:
+        """Read the source capture state and stop the run if it is not what this arch needs (contract §9; see
+        ``check_capture_state``). Called in setup and again right before every profile."""
+        cfg = self.lead
+        conn = self.o._admin_connect()()
+        try:
+            st = read_capture_state(
+                conn, cfg.source.cdc_database, cfg.source.ct_database, cfg.source.db_schema, cfg.source.orders_table
+            )
+        finally:
+            conn.close()
+        problems = check_capture_state(
+            st,
+            cfg.effective_capture_agent,
+            cfg.source.cdc_database,
+            cfg.source.ct_database,
+            cfg.profiles.schema_change.column,
+            cfg.source.orders_table,
+        )
+        self.log(f"capture gate ({when}): captured_by={st.get('captured_by')} problems={problems}")
+        if problems:
+            raise RunAborted(f"capture-state gate ({when}): " + "; ".join(problems))
+        return st
 
     def _setup_target(self, m: Member) -> None:
         cfg = m.cfg
@@ -807,9 +830,16 @@ class SubRun:
         if self.skip_reason:
             self.log(f"profiles: {self.profiles} ({self.skip_reason})")
         for name in self.profiles:
+            # Contract §9 gate again, right before the profile: X3 or another build may have changed the shared
+            # source since setup (published bench_cdc, stopped the capture job, ...).
+            self.stage = f"capture-gate:{name}"
+            gate = self.capture_gate(f"before {name}")
             self.stage = f"profile:{name}"
             self.log(f"=== profile {name} (variant {self.variant}) ===")
             by_arch = PROFILES[name](self)
+            for e in by_arch.values():
+                e["captured_by"] = gate.get("captured_by")
+                e["capture_checked_utc"] = gate.get("checked_utc")
             reconcile = any(e.pop("reconcile", True) for e in by_arch.values())
             # Probes stop at the end of every profile: nothing writes to the source while the reconciler waits for
             # the target to settle, and every probe write belongs to the profile that issued it.
@@ -981,6 +1011,7 @@ class SubRun:
             "host": host_info(),
             "preflight": m.preflight,
             "capture_state": self.capture_state,
+            "shared_source_lock": self.o.lock,
             "profiles": m.entries,
             "profiles_skipped": {"schema_change": self.skip_reason} if self.skip_reason else {},
             **self.change_counts(),

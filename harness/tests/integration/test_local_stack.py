@@ -358,6 +358,12 @@ def test_group_run_end_to_end_local(stack: Stack, tmp_path: Path) -> None:
         assert s["capture_state"]["log_reader_jobs"] == []  # the CDC capture job is not a replication log reader
         assert [j["name"] for j in s["capture_state"]["capture_job"]] == ["cdc.bench_cdc_capture"]
         assert s["capture_state_end"]["captured_by"] == "cdc_capture_job"
+        # the real-SQL side of the gate: no Distributor / distribution DB / publication, capture job running
+        assert s["capture_state"]["replication"] == {"distribution_db_exists": 0, "distributor_exists": 0}
+        assert s["capture_state"]["publications"] == [] and "publications_error" not in s["capture_state"]
+        assert s["capture_state"]["capture_job"][0]["running"] == 1
+        assert s["shared_source_lock"]["windows_seen"] == []
+        assert all(p["captured_by"] == "cdc_capture_job" and p["capture_checked_utc"] for p in s["profiles"])
         assert s["group"]["name"] == "GT" and s["caveats"] == [f"integration-test member {a.lower()}"]
         assert set(s["rtt_ms"]) == {"p50", "p95", "p99"} and s["rtt_ms"]["p50"] is not None
         prof = {p["name"]: p for p in s["profiles"]}

@@ -4,7 +4,9 @@
   the CDC capture job's Agent state, replication Log Reader Agent jobs, the CDC capture instances on
   ``dbo.orders`` and Change Tracking on ``bench_ct``. It is recorded in summary.json.
 * ``check_capture_state`` fails fast when a run captured by the CDC capture job (every CDC arch except X3)
-  finds ``bench_cdc`` published or the capture job missing, or leftovers of an unfinished schema change.
+  finds ``bench_cdc`` published, a Distributor / distribution database / publication left behind, the capture
+  job missing or not running, or leftovers of an unfinished schema change. The run checks it before it starts
+  and again right before every profile.
 * ``SchemaChange`` is the harness-owned profile-7 hook and restore. CDC source: ADD COLUMN, then a second capture
   instance ``dbo_orders_v2`` with the same role / filegroup / net-changes as ``dbo_orders``. Restore: disable
   ``dbo_orders_v2``, DROP COLUMN, verify ``dbo_orders`` and the capture job are intact. CT source: ADD, and DROP
@@ -71,6 +73,26 @@ def read_capture_state(
         ),
         (cdc_db,),
     )
+    # Replication leftovers, the same checks X3's own source restore verifies: a Distributor (server level), the
+    # distribution database, and publication metadata in bench_cdc.
+    st["replication"] = _rows(
+        conn,
+        (
+            "SELECT CASE WHEN DB_ID(N'distribution') IS NOT NULL THEN 1 ELSE 0 END AS distribution_db_exists, "
+            "CASE WHEN EXISTS (SELECT 1 FROM sys.servers WHERE is_distributor = 1) THEN 1 ELSE 0 END "
+            "AS distributor_exists"
+        ),
+    )[0]
+    try:
+        has_pubs = _rows(conn, "SELECT OBJECT_ID(%s, N'U') AS oid", (f"{cdc_db}.dbo.syspublications",))
+        st["publications"] = (
+            [r["name"] for r in _rows(conn, f"SELECT name FROM {mssql_ident(cdc_db)}.dbo.syspublications")]
+            if has_pubs and has_pubs[0].get("oid") is not None
+            else []
+        )
+    except Exception as exc:
+        st["publications"] = []
+        st["publications_error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
     st["log_reader_jobs"] = _rows(
         conn,
         (
@@ -142,18 +164,37 @@ def check_capture_state(
     column: str = "loyalty_tier",
     table: str = "orders",
 ) -> list[str]:
-    """Problems that must stop the run before it starts (contract §9). Empty list = OK."""
+    """Problems that must stop the run (contract §9). Empty list = OK. Checked before the run and again right
+    before every profile.
+
+    Every arch except X3 (``log_reader_agent``) needs the shared source in its normal state: ``bench_cdc`` not
+    published, no Distributor, no distribution database, no publication metadata, and the CDC capture job present.
+    An arch captured by the CDC capture job (``cdc_capture_job``) also needs that job running. X3's prepare
+    publishes bench_cdc inside its own window, so none of this applies to it."""
     problems: list[str] = []
     d = _db(st, cdc_db)
     published = bool(d.get("is_published") or d.get("is_merge_published"))
+    restore = "only X3 may set up replication, inside its own run window; run archs/X3/control.sh stop to restore"
     if capture_agent != "log_reader_agent":
         if published:
-            problems.append(
-                f"{cdc_db} is published (replication / Log Reader Agent active): only X3 may do that, "
-                "inside its own run window; run archs/X3/control.sh stop to restore the capture job"
-            )
-        if not st.get("capture_job"):
+            problems.append(f"{cdc_db} is published (replication / Log Reader Agent active): {restore}")
+        rep = st.get("replication") or {}
+        if rep.get("distributor_exists"):
+            problems.append(f"a replication Distributor is configured (sys.servers is_distributor = 1): {restore}")
+        if rep.get("distribution_db_exists"):
+            problems.append(f"the replication distribution database exists: {restore}")
+        if st.get("publications"):
+            problems.append(f"{cdc_db} has publication(s) {st['publications']}: {restore}")
+        if st.get("publications_error"):
+            problems.append(f"could not check {cdc_db} for publications: {st['publications_error']}")
+        jobs = st.get("capture_job") or []
+        if not jobs:
             problems.append(f"the CDC capture job for {cdc_db} is missing from msdb.dbo.cdc_jobs")
+        elif capture_agent == "cdc_capture_job" and not any(j.get("running") for j in jobs):
+            problems.append(
+                f"the CDC capture job {jobs[0].get('name')} for {cdc_db} is not running "
+                "(SQL Server Agent stopped, or the job was stopped and not restarted)"
+            )
         if not any(r.get("job_type") == "capture" for r in st.get("cdc_jobs", [])):
             problems.append(f"msdb.dbo.cdc_jobs has no capture row for {cdc_db}")
     if capture_agent == "change_tracking" and not st.get("change_tracking"):

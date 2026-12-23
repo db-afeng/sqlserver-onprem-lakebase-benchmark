@@ -14,7 +14,14 @@ TEMPLATE = Path(__file__).resolve().parents[2] / "templates" / "harness.example.
 
 
 def _state(
-    published: bool = False, job: bool = True, running: bool = True, v2: bool = False, loyalty: bool = False
+    published: bool = False,
+    job: bool = True,
+    running: bool = True,
+    v2: bool = False,
+    loyalty: bool = False,
+    distributor: bool = False,
+    distribution_db: bool = False,
+    publications: tuple[str, ...] = (),
 ) -> dict[str, object]:
     inst = [
         {
@@ -37,6 +44,8 @@ def _state(
         "capture_instances": inst,
         "columns": {"bench_cdc": ["order_id", *(["loyalty_tier"] if loyalty else [])], "bench_ct": ["order_id"]},
         "change_tracking": [{"name": "bench_ct"}],
+        "replication": {"distributor_exists": int(distributor), "distribution_db_exists": int(distribution_db)},
+        "publications": list(publications),
     }
 
 
@@ -58,6 +67,38 @@ def test_capture_gate_non_x3_fails_fast() -> None:
     assert check_capture_state(_state(published=True, job=False), "log_reader_agent") == []
     left = check_capture_state(_state(v2=True, loyalty=True), "cdc_capture_job")
     assert any("dbo_orders_v2" in p for p in left) and any("loyalty_tier" in p for p in left)
+
+
+def test_capture_job_not_running_refuses_cdc_capture_job_archs() -> None:
+    probs = check_capture_state(_state(running=False), "cdc_capture_job")
+    assert len(probs) == 1 and "cdc.bench_cdc_capture" in probs[0] and "not running" in probs[0]
+    # a CT arch does not read bench_cdc's log, and X3 replaces the capture job inside its window
+    assert check_capture_state(_state(running=False), "change_tracking") == []
+    assert check_capture_state(_state(running=False), "log_reader_agent") == []
+
+
+@pytest.mark.parametrize(
+    ("leftover", "needle"),
+    [
+        ({"published": True}, "is published"),
+        ({"distributor": True}, "Distributor is configured"),
+        ({"distribution_db": True}, "distribution database exists"),
+        ({"publications": ("bench_cdc_pub",)}, "publication(s) ['bench_cdc_pub']"),
+    ],
+)
+def test_replication_leftovers_refuse_cdc_archs(leftover: dict[str, object], needle: str) -> None:
+    st = _state(**leftover)  # type: ignore[arg-type]
+    for agent in ("cdc_capture_job", "change_tracking"):
+        probs = check_capture_state(st, agent)
+        assert len(probs) == 1 and needle in probs[0] and "archs/X3/control.sh stop" in probs[0], probs
+    # X3 publishes bench_cdc itself (prepare), inside its own run window
+    assert check_capture_state(st, "log_reader_agent") == []
+
+
+def test_publication_check_error_fails_closed() -> None:
+    st = _state()
+    st["publications_error"] = "OperationalError: permission denied"
+    assert any("could not check" in p for p in check_capture_state(st, "cdc_capture_job"))
 
 
 def test_enable_v2_mirrors_base_instance() -> None:

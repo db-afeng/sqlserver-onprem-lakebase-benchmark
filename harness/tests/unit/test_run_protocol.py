@@ -10,7 +10,7 @@ import pytest
 from sqllb_bench import run as runmod
 from sqllb_bench.config import ArchConfig
 from sqllb_bench.creds import Resolver
-from sqllb_bench.marker import MarkerExists, RunMarker
+from sqllb_bench.marker import MarkerExists, RunMarker, SharedSourceBusy
 from sqllb_bench.run import RunOptions, RunOrchestrator
 
 
@@ -110,6 +110,17 @@ def test_refuses_when_marker_exists(state: tuple[Path, Path]) -> None:
         _orch(st, _cfg()).execute()
     assert not log.exists()  # nothing was stopped or started
     assert RunMarker(st).owned_by("someone-else")  # the other run's marker is untouched
+
+
+def test_refuses_when_a_window_outlasts_the_wait(state: tuple[Path, Path]) -> None:
+    st, log = state
+    (st / "X3_PROOF_WINDOW").write_text("x3 proof in progress")
+    with pytest.raises(SharedSourceBusy, match="X3_PROOF_WINDOW: x3 proof in progress"):
+        _orch(st, _cfg(), window_wait_s=0.2, window_poll_s=0.05).execute()
+    assert not log.exists()  # no control.sh was run
+    assert not RunMarker(st).path.exists()
+    run_log = (st / "logs" / "run-X2-20261223T000000Z.log").read_text()
+    assert "shared source in use" in run_log and "x3 proof in progress" in run_log  # contents reported
 
 
 def test_stop_other_failure_aborts_without_starting_own(tmp_path: Path) -> None:
