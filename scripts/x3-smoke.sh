@@ -14,6 +14,7 @@ export RUN_ID="$run_id"
 export RESULTS_DIR="$results_dir"
 export STATE_RESULTS_DIR="$state_results_dir"
 export X3_VARIANT="${X3_VARIANT:-lowlat}"
+export X3_BUILD_SMOKE=1
 
 archs/x3/control.sh prepare
 
@@ -185,9 +186,23 @@ base = int(time.time()) * 1000
 latencies = []
 row_ops = 0
 
-# INSERT/UPDATE/DELETE on probe. Two rows per table keeps the whole smoke at
-# 12 source row operations; control.sh stop then restores shared CDC.
-probe_ids = [base + i for i in range(1, 3)]
+# Warm up DMS startup/publication latency, then exclude it from the summary.
+warmup_probe_id = base
+commit = timed_write(
+    f"""
+    INSERT INTO dbo.probe (probe_id, run_id, op_seq, client_sent_utc, db_commit_utc, payload)
+    VALUES ({warmup_probe_id}, {sql_quote(RUN_ID)}, 0, SYSUTCDATETIME(), SYSUTCDATETIME(), 'warmup');
+    """
+)
+row_ops += 1
+wait_pg("warmup probe insert", f"SELECT op_seq::text FROM bench.probe WHERE probe_id = {warmup_probe_id}", "0", commit)
+commit = timed_write(f"DELETE FROM dbo.probe WHERE probe_id = {warmup_probe_id};")
+row_ops += 1
+wait_pg("warmup probe delete", f"SELECT count(*)::text FROM bench.probe WHERE probe_id = {warmup_probe_id}", "0", commit)
+
+# INSERT/UPDATE/DELETE on probe and orders. Five rows per table gives at least
+# five measured samples for each operation group; warm-up is excluded.
+probe_ids = [base + i for i in range(1, 6)]
 for i, probe_id in enumerate(probe_ids, 1):
     commit = timed_write(
         f"""
@@ -209,7 +224,7 @@ for probe_id in probe_ids:
     latencies.append(wait_pg(f"probe delete {probe_id}", f"SELECT count(*)::text FROM bench.probe WHERE probe_id = {probe_id}", "0", commit))
 
 # INSERT/UPDATE/DELETE on orders.
-order_ids = [base + 100 + i for i in range(1, 3)]
+order_ids = [base + 100 + i for i in range(1, 6)]
 for i, order_id in enumerate(order_ids, 1):
     commit = timed_write(
         f"""
@@ -229,6 +244,30 @@ for order_id in order_ids:
     commit = timed_write(f"DELETE FROM dbo.orders WHERE order_id = {order_id};")
     row_ops += 1
     latencies.append(wait_pg(f"orders delete {order_id}", f"SELECT count(*)::text FROM bench.orders WHERE order_id = {order_id}", "0", commit))
+
+run(["archs/x3/control.sh", "pause"])
+wait_task({"stopped", "ready"})
+pause_probe_id = base + 9001
+pause_order_id = base + 9101
+timed_write(
+    f"""
+    INSERT INTO dbo.probe (probe_id, run_id, op_seq, client_sent_utc, db_commit_utc, payload)
+    VALUES ({pause_probe_id}, {sql_quote(RUN_ID)}, 0, SYSUTCDATETIME(), SYSUTCDATETIME(), 'pause-insert');
+    UPDATE dbo.probe SET op_seq = 1, payload = 'pause-update' WHERE probe_id = {pause_probe_id};
+    DELETE FROM dbo.probe WHERE probe_id = {pause_probe_id};
+    INSERT INTO dbo.orders (order_id, customer_id, status, amount, note, version, updated_utc)
+    VALUES ({pause_order_id}, 9999, 'NEW', 99.00, 'pause-insert', 1, SYSUTCDATETIME());
+    UPDATE dbo.orders SET status = 'PAID', version = 2, updated_utc = SYSUTCDATETIME() WHERE order_id = {pause_order_id};
+    DELETE FROM dbo.orders WHERE order_id = {pause_order_id};
+    """
+)
+row_ops += 6
+run(["archs/x3/control.sh", "resume"])
+wait_task({"running"})
+pause_resume = {
+    "probe_deleted_count": int(wait_pg(f"pause probe delete {pause_probe_id}", f"SELECT count(*)::text FROM bench.probe WHERE probe_id = {pause_probe_id}", "0", now_ms())["latency_ms"] >= 0 and pg_scalar(f"SELECT count(*)::text FROM bench.probe WHERE probe_id = {pause_probe_id}")),
+    "orders_deleted_count": int(wait_pg(f"pause orders delete {pause_order_id}", f"SELECT count(*)::text FROM bench.orders WHERE order_id = {pause_order_id}", "0", now_ms())["latency_ms"] >= 0 and pg_scalar(f"SELECT count(*)::text FROM bench.orders WHERE order_id = {pause_order_id}")),
+}
 
 run(["archs/x3/control.sh", "stop"])
 wait_task({"stopped"})
@@ -251,6 +290,7 @@ summary = {
     "lakebase_project": "sqllb-x3",
     "variant": f"x3-{X3_VARIANT}",
     "row_operations": row_ops,
+    "warmup_excluded": True,
     "latency_samples": latencies,
     "latency_summary_ms": {
         key: {
@@ -266,8 +306,10 @@ summary = {
         "probe_deleted_count": int(pg_scalar(f"SELECT count(*)::text FROM bench.probe WHERE probe_id = ANY(ARRAY{probe_ids})")),
         "orders_deleted_count": int(pg_scalar(f"SELECT count(*)::text FROM bench.orders WHERE order_id = ANY(ARRAY{order_ids})")),
     },
+    "pause_resume_verification": pause_resume,
     "dms_apply_exceptions_count": int(pg_scalar("SELECT CASE WHEN to_regclass('bench.awsdms_apply_exceptions') IS NULL THEN '0' ELSE (SELECT count(*)::text FROM bench.awsdms_apply_exceptions) END") or "0"),
     "task_status_after_stop": dms_task_status(),
+    "source_state_removed": not os.path.exists(os.path.join(os.environ.get("SQLLB_STATE_DIR", ""), "archs/X3/source-state.json")),
 }
 
 for directory in [RESULTS_DIR, STATE_RESULTS_DIR]:

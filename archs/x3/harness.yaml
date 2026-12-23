@@ -27,9 +27,9 @@ target:
     key: password
 control:
   outage_start:
-    - stop
+    - pause
   outage_end:
-    - prepare
+    - resume
   start_timeout_s: 1800
   stop_timeout_s: 1200
 variants:
@@ -94,9 +94,9 @@ caveats:
   - "DMS TargetTablePrepMode is DO_NOTHING; target tables are pre-created."
   - "Deletes are expected to apply as physical deletes and must be verified in every run."
   - "control.sh prepare temporarily enables SQL Server publishing/distribution for the selected X3 run."
-  - "control.sh stop stops all X3 tasks, drops DMS publications/unpublishes bench_cdc, recreates the prior CDC capture job polling interval, runs a log backup, and verifies restoration."
+  - "control.sh stop stops all X3 tasks and restores SQL Server only when X3 is prepared or dirty; unprepared stop is a SQL Server no-op so other architecture runs can call it safely."
   - "Initial snapshot behavior: migration_type=cdc and TargetTablePrepMode=DO_NOTHING do not copy rows that existed before the X3 task start; reconciliation should be scoped to the X3 run window unless a separate full-load task is introduced."
   - "DMS reads the T-log through SQL Server MS-Replication for these primary-key tables, so the shared CDC capture-job pollinginterval should not affect X3 latency."
   - "ECS harness roles need dms:StartReplicationTask, dms:StopReplicationTask, dms:DescribeReplicationTasks, dms:DescribeTableStatistics, and CloudWatch metric read permissions for X3."
   - "Schema-change profile: the harness owns the SQL Server dbo_orders_v2 hook and restore; X3 relies on DMS HandleSourceTableAltered plus x3_dms ownership of bench.probe/bench.orders for target ALTER handling."
-  - "The DMS replication instance is instance-based and cannot be stopped; control.sh stop stops replication tasks and restores shared SQL Server capture state."
+  - "The DMS replication instance is instance-based and cannot be stopped; control.sh pause/resume stop and resume only the selected replication task for outage testing."

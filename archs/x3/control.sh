@@ -11,6 +11,7 @@ VARIANT="${X3_VARIANT:-${TUNED_VARIANT:-lowlat}}"
 DMS_HOURLY_USD="${DMS_HOURLY_USD:-0.176}"
 RUN_WINDOW_JSON="$STATE_DIR/archs/X3/run-window.json"
 RESTORE_EVIDENCE_JSON="$STATE_DIR/outputs/onprem-capture-restored.json"
+SOURCE_STATE_JSON="$STATE_DIR/archs/X3/source-state.json"
 
 aws_dms() {
   aws --profile "$AWS_PROFILE_BENCH" --region "$AWS_REGION_BENCH" dms "$@"
@@ -48,6 +49,16 @@ wait_task_not_running() {
     sleep 2
   done
   echo "task $variant did not stop; status=$status" >&2
+  return 1
+}
+
+task_confirmed_stopped() {
+  local variant="$1" status
+  status="$(task_status_for "$variant")"
+  case "$status" in
+    ready|stopped|failed) return 0 ;;
+  esac
+  echo "task $variant is not stopped; status=$status" >&2
   return 1
 }
 
@@ -115,13 +126,23 @@ current_capture_polling_interval() {
     # shellcheck source=../../scripts/lib/mssql.sh
     . scripts/lib/mssql.sh
     mssql_load_secrets
-    sql_val sa master "SELECT ISNULL((SELECT pollinginterval FROM msdb.dbo.cdc_jobs WHERE database_id = DB_ID('bench_cdc') AND job_type = 'capture'), 5);"
+    sql_val sa master "SELECT pollinginterval FROM msdb.dbo.cdc_jobs WHERE database_id = DB_ID('bench_cdc') AND job_type = 'capture';"
   )
 }
 
 prepare_task() {
   local previous_polling_interval status
+  if [ "${X3_BUILD_SMOKE:-0}" != "1" ]; then
+    if [ ! -f "$STATE_DIR/RUN_IN_PROGRESS" ] || ! grep -Eqi '(^|[^[:alnum:]])x3([^[:alnum:]]|$)' "$STATE_DIR/RUN_IN_PROGRESS"; then
+      echo "refusing to prepare X3 outside an X3 run; set X3_BUILD_SMOKE=1 for build smoke" >&2
+      return 1
+    fi
+  fi
   previous_polling_interval="$(current_capture_polling_interval)"
+  if [ -z "$previous_polling_interval" ]; then
+    echo "CDC capture job missing for bench_cdc" >&2
+    return 1
+  fi
   mkdir -p "$(dirname "$RUN_WINDOW_JSON")"
   jq -n \
     --arg started_utc "$(date -u +%FT%TZ)" \
@@ -138,13 +159,17 @@ prepare_task() {
   done
 
   status="$(task_status_for "$VARIANT")"
-  if [ "$status" = "running" ] && [ -f "$STATE_DIR/archs/X3/source-state.json" ]; then
+  if [ "$status" = "running" ] && [ -f "$SOURCE_STATE_JSON" ]; then
     return 0
   fi
 
-  (cd "$REPO_ROOT" && scripts/x3-source.sh enable >/dev/null)
-  start_task "$VARIANT"
-  wait_task_running "$VARIANT"
+  if ! (cd "$REPO_ROOT" && scripts/x3-source.sh enable >/dev/null); then
+    return 1
+  fi
+  if ! start_task "$VARIANT" || ! wait_task_running "$VARIANT"; then
+    stop_and_restore || true
+    return 1
+  fi
 }
 
 restore_capture() {
@@ -168,9 +193,24 @@ stop_and_restore() {
     stop_task "$variant"
   done
   for variant in lowlat batch; do
-    wait_task_not_running "$variant"
+    wait_task_not_running "$variant" || return 1
   done
-  restore_capture
+  if (cd "$REPO_ROOT" && scripts/x3-source.sh is-dirty); then
+    for variant in lowlat batch; do
+      task_confirmed_stopped "$variant" || return 1
+    done
+    restore_capture
+  fi
+}
+
+pause_task() {
+  stop_task "$VARIANT"
+  wait_task_not_running "$VARIANT"
+}
+
+resume_task() {
+  start_task "$VARIANT"
+  wait_task_running "$VARIANT"
 }
 
 status_json() {
@@ -193,8 +233,10 @@ status_json() {
 }
 
 case "${1:-status}" in
-  prepare | start) prepare_task || { jq -cn --arg e "prepare failed" '{arch:"x3",error:$e}'; exit 1; } ;;
-  stop) stop_and_restore || { jq -cn --arg e "stop/restore failed" '{arch:"x3",error:$e}'; exit 1; } ;;
-  status) status_json || { jq -cn --arg e "status failed" '{arch:"x3",error:$e}'; exit 1; } ;;
-  *) echo "usage: $0 {prepare|start|stop|status}" >&2; exit 2 ;;
+  prepare | start) prepare_task ;;
+  pause) pause_task ;;
+  resume) resume_task ;;
+  stop) stop_and_restore ;;
+  status) status_json ;;
+  *) echo "usage: $0 {prepare|start|pause|resume|stop|status}" >&2; exit 2 ;;
 esac

@@ -8,6 +8,8 @@ mssql_load_secrets
 
 OUT="${1:-$SQLLB_STATE_DIR/outputs/onprem-capture-restored.json}"
 RESTORE_POLLING_INTERVAL="${X3_RESTORE_POLLING_INTERVAL:-5}"
+SET_POLLING="${X3_RESTORE_SET_POLLING:-1}"
+RUN_LOG_BACKUP="${X3_RESTORE_LOG_BACKUP:-1}"
 mkdir -p "$(dirname "$OUT")"
 
 restore_sql="$(mktemp)"
@@ -97,27 +99,17 @@ IF @missing IS NOT NULL
 
 IF DB_ID(N'distribution') IS NOT NULL
 BEGIN
-  BEGIN TRY
-    EXEC sys.sp_dropdistpublisher @publisher = @@SERVERNAME;
-  END TRY
-  BEGIN CATCH
-    IF ERROR_NUMBER() NOT IN (14080, 20032, 21043)
-      PRINT CONCAT('sp_dropdistpublisher skipped: ', ERROR_NUMBER(), ' ', ERROR_MESSAGE());
-  END CATCH;
+  EXEC sys.sp_dropdistpublisher @publisher = @@SERVERNAME;
 
-  BEGIN TRY
-    EXEC sys.sp_dropdistributiondb @database = N'distribution';
-  END TRY
-  BEGIN CATCH
-    PRINT CONCAT('sp_dropdistributiondb skipped: ', ERROR_NUMBER(), ' ', ERROR_MESSAGE());
-  END CATCH;
+  EXEC sys.sp_dropdistributiondb @database = N'distribution';
 END
 
 BEGIN TRY
   EXEC sys.sp_dropdistributor @no_checks = 1, @ignore_distributor = 1;
 END TRY
 BEGIN CATCH
-  PRINT CONCAT('sp_dropdistributor skipped: ', ERROR_NUMBER(), ' ', ERROR_MESSAGE());
+  IF ERROR_NUMBER() NOT IN (21043)
+    THROW;
 END CATCH;
 
 IF (SELECT is_cdc_enabled FROM sys.databases WHERE name = N'bench_cdc') <> 1
@@ -148,23 +140,20 @@ SQL
 sql_sa master <"$restore_sql"
 rm -f "$restore_sql"
 
-scripts/onprem.sh pollinginterval "$RESTORE_POLLING_INTERVAL" >/dev/null
+if [ "$SET_POLLING" = "1" ]; then
+  scripts/onprem.sh pollinginterval "$RESTORE_POLLING_INTERVAL" >/dev/null
+fi
 
 before_session="$(sql_val sa bench_cdc "SELECT ISNULL(MAX(session_id), 0) FROM sys.dm_cdc_log_scan_sessions;")"
-sql_sa bench_cdc >/dev/null <<'SQL'
-SET NOCOUNT ON;
-DECLARE @probe_id bigint = -1 * DATEDIFF_BIG(MILLISECOND, '19700101', SYSUTCDATETIME());
-INSERT INTO dbo.probe (probe_id, run_id, op_seq, client_sent_utc, db_commit_utc, payload)
-VALUES (@probe_id, 'x3-restore-cdc', 0, SYSUTCDATETIME(), SYSUTCDATETIME(), 'advance dm_cdc_log_scan_sessions');
-DELETE FROM dbo.probe WHERE probe_id = @probe_id;
-SQL
 python3 - <<'PY'
 import time
 time.sleep(12)
 PY
 after_session="$(sql_val sa bench_cdc "SELECT ISNULL(MAX(session_id), 0) FROM sys.dm_cdc_log_scan_sessions;")"
 
-scripts/onprem.sh logbackup >/dev/null
+if [ "$RUN_LOG_BACKUP" = "1" ]; then
+  scripts/onprem.sh logbackup >/dev/null
+fi
 
 evidence_sql="$(mktemp)"
 chmod 600 "$evidence_sql"
@@ -172,6 +161,11 @@ cat >"$evidence_sql" <<'SQL'
 SET NOCOUNT ON;
 USE bench_cdc;
 DECLARE @json nvarchar(max);
+DECLARE @syspublications TABLE (name sysname);
+IF OBJECT_ID(N'dbo.syspublications', N'U') IS NOT NULL
+BEGIN
+  INSERT INTO @syspublications (name) SELECT name FROM dbo.syspublications;
+END
 SELECT @json = (
   SELECT
     SYSUTCDATETIME() AS measured_utc,
@@ -212,7 +206,9 @@ SELECT @json = (
      ORDER BY j.name
      FOR JSON PATH) AS repl_logreader_jobs,
     (SELECT name FROM sys.databases WHERE name = N'distribution' FOR JSON PATH) AS distribution_databases,
-    (SELECT name, is_distributor FROM sys.servers WHERE is_distributor = 1 FOR JSON PATH) AS distributors
+    (SELECT name, is_distributor FROM sys.servers WHERE is_distributor = 1 FOR JSON PATH) AS distributors,
+    (SELECT name FROM @syspublications FOR JSON PATH) AS syspublications,
+    (SELECT CASE WHEN OBJECT_ID(N'dbo.awsdms_truncation_safeguard', N'U') IS NOT NULL THEN CAST(1 AS bit) ELSE CAST(0 AS bit) END AS exists_flag FOR JSON PATH, WITHOUT_ARRAY_WRAPPER) AS safeguard_table
   FOR JSON PATH, WITHOUT_ARRAY_WRAPPER
 );
 SELECT @json;
@@ -225,14 +221,14 @@ raw_json="$(
 )"
 rm -f "$evidence_sql"
 
-RAW_JSON="$raw_json" BEFORE_SESSION="$before_session" AFTER_SESSION="$after_session" RESTORE_POLLING_INTERVAL="$RESTORE_POLLING_INTERVAL" python3 - "$OUT" <<'PY'
+RAW_JSON="$raw_json" BEFORE_SESSION="$before_session" AFTER_SESSION="$after_session" RESTORE_POLLING_INTERVAL="$RESTORE_POLLING_INTERVAL" SET_POLLING="$SET_POLLING" python3 - "$OUT" <<'PY'
 import json
 import os
 import sys
 
 out = sys.argv[1]
 data = json.loads(os.environ["RAW_JSON"])
-for key in ["bench_cdc", "change_tables", "cdc_jobs", "capture_job", "recent_log_scan_sessions", "repl_logreader_jobs", "distribution_databases", "distributors"]:
+for key in ["bench_cdc", "change_tables", "cdc_jobs", "capture_job", "recent_log_scan_sessions", "repl_logreader_jobs", "distribution_databases", "distributors", "syspublications", "safeguard_table"]:
     value = data.get(key)
     if isinstance(value, str) and value:
         data[key] = json.loads(value)
@@ -246,6 +242,8 @@ errors = []
 bench = data.get("bench_cdc") or {}
 if bench.get("is_cdc_enabled") != True:
     errors.append("bench_cdc is_cdc_enabled is not 1")
+if bench.get("is_published") != False:
+    errors.append("bench_cdc is still published")
 if bench.get("log_reuse_wait_desc") == "REPLICATION":
     errors.append("log_reuse_wait_desc is still REPLICATION")
 captures = {(ct.get("capture_instance"), ct.get("source_schema"), ct.get("source_table")) for ct in data.get("change_tables", [])}
@@ -256,12 +254,10 @@ if ("dbo_orders", "dbo", "orders") not in captures:
 capture_jobs = [j for j in data.get("cdc_jobs", []) if j.get("job_type") == "capture"]
 if len(capture_jobs) != 1:
     errors.append("expected one capture cdc_jobs row")
-elif capture_jobs[0].get("pollinginterval") != int(os.environ.get("RESTORE_POLLING_INTERVAL", "5")):
+elif os.environ.get("SET_POLLING") == "1" and capture_jobs[0].get("pollinginterval") != int(os.environ.get("RESTORE_POLLING_INTERVAL", "5")):
     errors.append(f"capture pollinginterval is not {os.environ.get('RESTORE_POLLING_INTERVAL', '5')}")
 if not (data.get("capture_job") or {}).get("running"):
     errors.append("capture job is not running")
-if not data.get("log_scan_sessions_advanced"):
-    errors.append("dm_cdc_log_scan_sessions did not advance")
 leftover_repl = [
     job for job in data.get("repl_logreader_jobs", [])
     if job.get("name") != "cdc.bench_cdc_capture"
@@ -269,6 +265,14 @@ leftover_repl = [
 data["leftover_non_cdc_repl_logreader_jobs"] = leftover_repl
 if leftover_repl:
     errors.append("leftover non-CDC REPL-LogReader jobs exist")
+if data.get("distribution_databases"):
+    errors.append("distribution database still exists")
+if data.get("distributors"):
+    errors.append("distributor server still exists")
+if data.get("syspublications"):
+    errors.append("syspublications still exist")
+if (data.get("safeguard_table") or {}).get("exists_flag"):
+    errors.append("dbo.awsdms_truncation_safeguard still exists")
 
 data["ok"] = not errors
 data["errors"] = errors

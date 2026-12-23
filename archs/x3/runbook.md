@@ -27,23 +27,26 @@ Select the variant with `X3_VARIANT=lowlat` or `X3_VARIANT=batch`. The harness e
 
 ```bash
 X3_VARIANT=lowlat archs/x3/control.sh prepare
+X3_VARIANT=lowlat archs/x3/control.sh pause
+X3_VARIANT=lowlat archs/x3/control.sh resume
 X3_VARIANT=lowlat archs/x3/control.sh stop
 archs/x3/control.sh status
 ```
 
-`prepare` records the current shared CDC capture-job polling interval, configures local SQL Server distribution/publishing for `bench_cdc`, starts the selected DMS task, and waits until it is running. `stop` stops all X3 DMS tasks, drops DMS publications/unpublishes `bench_cdc`, removes the distributor if clean, recreates the CDC capture job at the previously recorded polling interval, runs a log backup, and writes restore evidence to `/Users/alex.feng/Documents/db-projects/sqllb-bench-state/outputs/onprem-capture-restored.json`.
+`prepare` records the current shared CDC capture-job settings, configures local SQL Server distribution/publishing for `bench_cdc`, starts the selected DMS task, and waits until it is running. It only runs inside an X3 orchestrated run or with `X3_BUILD_SMOKE=1` for build smoke. `pause`/`resume` are DMS-only for the outage profile: they stop and resume the selected replication task without touching SQL Server publishing or CDC. `stop` stops all X3 DMS tasks, then restores SQL Server only if X3 is actually prepared or dirty (saved state file, published DB, distributor, DMS publication, or safeguard table). If X3 is unprepared, `stop` is a strict no-op on SQL Server.
+
+When restore is needed, `stop` drops DMS publications/unpublishes `bench_cdc`, removes the distributor, recreates the CDC capture job at the saved polling interval, runs a log backup, verifies the end-state assertions, removes the saved source-state file, and writes restore evidence to `/Users/alex.feng/Documents/db-projects/sqllb-bench-state/outputs/onprem-capture-restored.json`. It refuses to restore unless both X3 DMS tasks are confirmed stopped.
 
 AWS DMS instance-based replication instances cannot be stopped, so the `dms.r5.large` instance remains billable while idle. The local estimate used by `control.sh status` is `$0.176/hr`; verify with Cost Explorer for final benchmark accounting.
 
 Source-only controls:
 
 ```bash
-scripts/x3-source.sh enable
 scripts/x3-source.sh disable
 scripts/x3-source.sh status
 ```
 
-`enable` saves the exact current CDC capture-job settings to `/Users/alex.feng/Documents/db-projects/sqllb-bench-state/archs/X3/source-state.json`. `disable` restores those settings, drops `dbo.awsdms_truncation_safeguard`, removes X3 publications/distribution, runs a log backup, and verifies the shared source state.
+`scripts/x3-source.sh enable` is intentionally not a runbook entry point; use `control.sh prepare` so failed starts roll back. `disable` restores saved settings when a run-window state file exists. Without a saved state file it will not set the capture-job polling interval or run a log backup; if there are no X3 source artifacts, it is a read-only no-op.
 
 ## SQL Server Source Notes
 
@@ -141,25 +144,25 @@ The source endpoint test was run after `/Users/alex.feng/Documents/db-projects/s
 - source SQL Server endpoint: `successful`
 - target Lakebase endpoint: `successful`
 
-Scoped run-window smoke `x3-smoke-20261223T045322Z` ran `prepare -> smoke -> stop` with 12 source row operations total and left shared SQL Server restored. Artifacts:
+Scoped run-window smoke `x3-smoke-20261223T052930Z` ran `prepare -> smoke -> pause -> write I/U/D -> resume -> verify -> stop` with 38 source row operations total and left shared SQL Server restored. The smoke records `kind=smoke`, excludes a warm-up from latency stats, collects five samples for each I/U/D group, and includes a DMS-only pause/resume check. Artifacts:
 
-- repo: `results/X3/smoke/x3-smoke-20261223T045322Z/summary.json`
-- state: `/Users/alex.feng/Documents/db-projects/sqllb-bench-state/results/X3/smoke/x3-smoke-20261223T045322Z/summary.json`
+- repo: `results/X3/smoke/x3-smoke-20261223T052930Z/summary.json`
+- state: `/Users/alex.feng/Documents/db-projects/sqllb-bench-state/results/X3/smoke/x3-smoke-20261223T052930Z/summary.json`
 
 Latency summary:
 
 | group | n | p50 ms | p95/max ms |
 |---|---:|---:|---:|
-| probe insert | 2 | 71224 | 139547 |
-| probe update | 2 | 1398 | 1469 |
-| probe delete | 2 | 1368.5 | 1380 |
-| orders insert | 2 | 1356.5 | 1362 |
-| orders update | 2 | 1507 | 1629 |
-| orders delete | 2 | 2210 | 3089 |
+| probe insert | 5 | 1360 | 1622 |
+| probe update | 5 | 1385 | 1429 |
+| probe delete | 5 | 1377 | 2869 |
+| orders insert | 5 | 1374 | 4370 |
+| orders update | 5 | 1363 | 2941 |
+| orders delete | 5 | 1371 | 1442 |
 
-The first probe insert includes DMS startup and SQL Server publishing setup overhead inside the run window. Subsequent samples were about 1.3-3.1 s.
+Warm-up includes DMS startup and SQL Server publishing setup overhead and is excluded from these stats.
 
-Delete verification: `probe_deleted_count=0`, `orders_deleted_count=0`.
+Delete verification: `probe_deleted_count=0`, `orders_deleted_count=0`. Pause/resume verification: `probe_deleted_count=0`, `orders_deleted_count=0`.
 
 Restore evidence after cleanup is written to `/Users/alex.feng/Documents/db-projects/sqllb-bench-state/outputs/onprem-capture-restored.json` and must show:
 

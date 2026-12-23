@@ -9,8 +9,61 @@ mssql_load_secrets
 STATE_FILE="$SQLLB_STATE_DIR/archs/X3/source-state.json"
 RESTORE_EVIDENCE="$SQLLB_STATE_DIR/outputs/onprem-capture-restored.json"
 
+source_status_json() {
+  SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" docker exec -i -e SQLCMDPASSWORD "$MSSQL_CONTAINER" \
+    "$SQLCMD" -C -S localhost -U sa -d master -b -I -y 0 -Y 0 <<'SQL' |
+SET NOCOUNT ON;
+DECLARE @json nvarchar(max);
+SELECT @json = (
+  SELECT
+    CASE WHEN EXISTS (SELECT 1 FROM sys.databases WHERE name = N'bench_cdc' AND is_published = 1) THEN CAST(1 AS bit) ELSE CAST(0 AS bit) END AS is_published,
+    CASE WHEN DB_ID(N'distribution') IS NOT NULL THEN CAST(1 AS bit) ELSE CAST(0 AS bit) END AS distribution_db_exists,
+    CASE WHEN EXISTS (SELECT 1 FROM sys.servers WHERE is_distributor = 1) THEN CAST(1 AS bit) ELSE CAST(0 AS bit) END AS distributor_exists,
+    CASE WHEN EXISTS (
+      SELECT 1
+      FROM bench_cdc.sys.objects o
+      JOIN bench_cdc.sys.schemas s ON s.schema_id = o.schema_id
+      WHERE s.name = N'dbo' AND o.name = N'awsdms_truncation_safeguard' AND o.type = N'U'
+    ) THEN CAST(1 AS bit) ELSE CAST(0 AS bit) END AS safeguard_exists,
+    CASE WHEN EXISTS (
+      SELECT 1
+      FROM bench_cdc.sys.objects o
+      JOIN bench_cdc.sys.schemas s ON s.schema_id = o.schema_id
+      WHERE s.name = N'dbo' AND o.name = N'syspublications' AND o.type = N'U'
+    ) THEN CAST(1 AS bit) ELSE CAST(0 AS bit) END AS dms_publication_exists
+  FOR JSON PATH, WITHOUT_ARRAY_WRAPPER
+);
+SELECT @json;
+SQL
+    python3 -c 'import sys; print("".join(line.strip() for line in sys.stdin if line.strip().startswith("{")))'
+}
+
+source_dirty() {
+  local live
+  live="$(source_status_json)"
+  LIVE_JSON="$live" STATE_FILE="$STATE_FILE" python3 - <<'PY'
+import json
+import os
+import sys
+
+live = json.loads(os.environ["LIVE_JSON"])
+dirty = os.path.exists(os.environ["STATE_FILE"]) or any(bool(live.get(k)) for k in [
+    "is_published",
+    "distribution_db_exists",
+    "distributor_exists",
+    "safeguard_exists",
+    "dms_publication_exists",
+])
+sys.exit(0 if dirty else 1)
+PY
+}
+
 save_capture_settings() {
   mkdir -p "$(dirname "$STATE_FILE")"
+  if [ -f "$STATE_FILE" ]; then
+    echo "source state already exists: $STATE_FILE" >&2
+    return 0
+  fi
   local raw
   raw="$(
     SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" docker exec -i -e SQLCMDPASSWORD "$MSSQL_CONTAINER" \
@@ -40,8 +93,8 @@ enable_source() {
 }
 
 disable_source() {
-  local polling maxtrans maxscans continuous has_saved_state saved_utc new_cdc_errors
-  polling="${X3_RESTORE_POLLING_INTERVAL:-5}"
+  local polling maxtrans maxscans continuous has_saved_state saved_utc restore_started_utc new_cdc_errors
+  polling=""
   maxtrans=500
   maxscans=10
   continuous=1
@@ -56,14 +109,17 @@ disable_source() {
     continuous="$(jq -r 'if .continuous == false then 0 else 1 end' "$STATE_FILE")"
   fi
 
-  X3_RESTORE_POLLING_INTERVAL="$polling" scripts/x3-restore-cdc.sh "$RESTORE_EVIDENCE"
-
-  if [ "$has_saved_state" -eq 0 ]; then
+  if ! source_dirty; then
+    jq -cn '{source:"x3", noop:true, reason:"not prepared and no X3 source artifacts present"}'
     return 0
   fi
 
-  SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" docker exec -i -e SQLCMDPASSWORD "$MSSQL_CONTAINER" \
-    "$SQLCMD" -C -S localhost -U sa -d bench_cdc -b -I <<SQL >/dev/null
+  restore_started_utc="$(date -u +%FT%TZ)"
+
+  if [ "$has_saved_state" -eq 1 ]; then
+    X3_RESTORE_POLLING_INTERVAL="$polling" X3_RESTORE_SET_POLLING=1 X3_RESTORE_LOG_BACKUP=1 scripts/x3-restore-cdc.sh "$RESTORE_EVIDENCE" >/dev/null
+    SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" docker exec -i -e SQLCMDPASSWORD "$MSSQL_CONTAINER" \
+      "$SQLCMD" -C -S localhost -U sa -d bench_cdc -b -I <<SQL >/dev/null
 SET NOCOUNT ON;
 EXEC sys.sp_cdc_change_job
   @job_type = N'capture',
@@ -75,15 +131,22 @@ BEGIN TRY EXEC sys.sp_cdc_stop_job @job_type = N'capture'; END TRY BEGIN CATCH E
 WAITFOR DELAY '00:00:03';
 EXEC sys.sp_cdc_start_job @job_type = N'capture';
 SQL
-
-  X3_RESTORE_POLLING_INTERVAL="$polling" scripts/x3-restore-cdc.sh "$RESTORE_EVIDENCE" >/dev/null
+    X3_RESTORE_SET_POLLING=0 X3_RESTORE_LOG_BACKUP=0 scripts/x3-restore-cdc.sh "$RESTORE_EVIDENCE" >/dev/null
+  else
+    X3_RESTORE_SET_POLLING=0 X3_RESTORE_LOG_BACKUP=0 scripts/x3-restore-cdc.sh "$RESTORE_EVIDENCE" >/dev/null
+  fi
   if [ -n "$saved_utc" ]; then
     new_cdc_errors="$(
       SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" docker exec -i -e SQLCMDPASSWORD "$MSSQL_CONTAINER" \
         "$SQLCMD" -C -S localhost -U sa -d bench_cdc -b -I -W -h -1 <<SQL | tr -d '[:space:]'
 SET NOCOUNT ON;
 DECLARE @saved_utc datetime2(7) = CONVERT(datetime2(7), N'$saved_utc', 127);
-SELECT COUNT(*) FROM sys.dm_cdc_errors WHERE entry_time >= @saved_utc;
+DECLARE @restore_started_utc datetime2(7) = CONVERT(datetime2(7), N'$restore_started_utc', 127);
+SELECT COUNT(*)
+FROM sys.dm_cdc_errors
+WHERE entry_time >= @saved_utc
+  AND entry_time < @restore_started_utc
+  AND error_number <> 18752;
 SQL
     )"
     if [ "$new_cdc_errors" != "0" ]; then
@@ -95,16 +158,21 @@ SQL
 }
 
 status_source() {
+  local live
+  live="$(source_status_json)"
   if [ -f "$RESTORE_EVIDENCE" ]; then
-    jq -c '{source:"x3", restored_ok:.ok, bench_cdc, cdc_jobs, capture_job, log_scan_sessions_advanced, leftover_non_cdc_repl_logreader_jobs}' "$RESTORE_EVIDENCE"
+    jq -c --argjson live "$live" --argjson state_exists "$([ -f "$STATE_FILE" ] && echo true || echo false)" \
+      '{source:"x3", source_state_exists:$state_exists, live:$live, restored_ok:.ok, bench_cdc, cdc_jobs, capture_job, log_scan_sessions_advanced, leftover_non_cdc_repl_logreader_jobs}' "$RESTORE_EVIDENCE"
   else
-    jq -cn '{source:"x3", restored_ok:null, error:"restore evidence not found"}'
+    jq -cn --argjson live "$live" --argjson state_exists "$([ -f "$STATE_FILE" ] && echo true || echo false)" \
+      '{source:"x3", source_state_exists:$state_exists, live:$live, restored_ok:null, error:"restore evidence not found"}'
   fi
 }
 
 case "${1:-status}" in
   enable) enable_source ;;
   disable) disable_source ;;
+  is-dirty) source_dirty ;;
   status) status_source ;;
-  *) echo "usage: $0 {enable|disable|status}" >&2; exit 2 ;;
+  *) echo "usage: $0 {enable|disable|is-dirty|status}" >&2; exit 2 ;;
 esac
