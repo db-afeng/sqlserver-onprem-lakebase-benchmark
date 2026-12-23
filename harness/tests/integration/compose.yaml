@@ -1,0 +1,21 @@
+# Throwaway stack for the harness integration test. Separate compose project (sqllb-harness-test) and ports,
+# so it never touches the real on-prem stack (project sqllb-onprem, 172.28.0.10). No bind mounts; `down -v`
+# removes everything. Passwords come from the environment (generated per test session, never committed).
+name: sqllb-harness-test
+services:
+  mssql:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    platform: linux/amd64
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_PID: Developer
+      MSSQL_AGENT_ENABLED: "true"
+      MSSQL_SA_PASSWORD: ${SQLLB_TEST_SA_PASSWORD:?set by the test}
+    ports:
+      - "127.0.0.1:${SQLLB_TEST_MSSQL_PORT:-14339}:1433"
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_PASSWORD: ${SQLLB_TEST_PG_PASSWORD:?set by the test}
+    ports:
+      - "127.0.0.1:${SQLLB_TEST_PG_PORT:-15439}:5432"
