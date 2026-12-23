@@ -167,7 +167,7 @@ prepare_task() {
     return 1
   fi
   if ! start_task "$VARIANT" || ! wait_task_running "$VARIANT"; then
-    stop_and_restore || true
+    stop_and_restore
     return 1
   fi
 }

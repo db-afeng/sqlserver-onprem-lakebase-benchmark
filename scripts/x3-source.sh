@@ -183,7 +183,7 @@ PY
   restore_started_utc="$(date -u +%FT%TZ)"
 
   if [ "$has_saved_state" -eq 1 ]; then
-    X3_RESTORE_POLLING_INTERVAL="$polling" X3_RESTORE_SET_POLLING=1 X3_RESTORE_LOG_BACKUP=1 scripts/x3-restore-cdc.sh "$RESTORE_EVIDENCE" >/dev/null
+    X3_RESTORE_LOG_BACKUP=1 scripts/x3-restore-cdc.sh "$RESTORE_EVIDENCE" >/dev/null
     SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" docker exec -i -e SQLCMDPASSWORD "$MSSQL_CONTAINER" \
       "$SQLCMD" -C -S localhost -U sa -d bench_cdc -b -I <<SQL >/dev/null
 SET NOCOUNT ON;
@@ -197,7 +197,7 @@ BEGIN TRY EXEC sys.sp_cdc_stop_job @job_type = N'capture'; END TRY BEGIN CATCH E
 WAITFOR DELAY '00:00:03';
 EXEC sys.sp_cdc_start_job @job_type = N'capture';
 SQL
-    X3_RESTORE_SET_POLLING=0 X3_RESTORE_LOG_BACKUP=0 scripts/x3-restore-cdc.sh "$RESTORE_EVIDENCE" >/dev/null
+    X3_RESTORE_LOG_BACKUP=0 scripts/x3-restore-cdc.sh "$RESTORE_EVIDENCE" >/dev/null
     current_settings="$(capture_settings_json)"
     CURRENT_SETTINGS="$current_settings" STATE_FILE="$STATE_FILE" python3 - <<'PY'
 import json
@@ -216,7 +216,7 @@ PY
       return 1
     fi
   else
-    X3_RESTORE_SET_POLLING=0 X3_RESTORE_LOG_BACKUP=0 scripts/x3-restore-cdc.sh "$RESTORE_EVIDENCE" >/dev/null
+    X3_RESTORE_LOG_BACKUP=0 scripts/x3-restore-cdc.sh "$RESTORE_EVIDENCE" >/dev/null
   fi
   if [ -n "$saved_utc" ]; then
     new_cdc_errors="$(

@@ -7,8 +7,6 @@ set -euo pipefail
 mssql_load_secrets
 
 OUT="${1:-$SQLLB_STATE_DIR/outputs/onprem-capture-restored.json}"
-RESTORE_POLLING_INTERVAL="${X3_RESTORE_POLLING_INTERVAL:-5}"
-SET_POLLING="${X3_RESTORE_SET_POLLING:-1}"
 RUN_LOG_BACKUP="${X3_RESTORE_LOG_BACKUP:-1}"
 mkdir -p "$(dirname "$OUT")"
 
@@ -140,10 +138,6 @@ SQL
 sql_sa master <"$restore_sql"
 rm -f "$restore_sql"
 
-if [ "$SET_POLLING" = "1" ]; then
-  scripts/onprem.sh pollinginterval "$RESTORE_POLLING_INTERVAL" >/dev/null
-fi
-
 before_session="$(sql_val sa bench_cdc "SELECT ISNULL(MAX(session_id), 0) FROM sys.dm_cdc_log_scan_sessions;")"
 for _ in $(seq 1 12); do
   python3 - <<'PY'
@@ -227,7 +221,7 @@ raw_json="$(
 )"
 rm -f "$evidence_sql"
 
-RAW_JSON="$raw_json" BEFORE_SESSION="$before_session" AFTER_SESSION="$after_session" RESTORE_POLLING_INTERVAL="$RESTORE_POLLING_INTERVAL" SET_POLLING="$SET_POLLING" python3 - "$OUT" <<'PY'
+RAW_JSON="$raw_json" BEFORE_SESSION="$before_session" AFTER_SESSION="$after_session" python3 - "$OUT" <<'PY'
 import json
 import os
 import sys
@@ -260,8 +254,6 @@ if ("dbo_orders", "dbo", "orders") not in captures:
 capture_jobs = [j for j in data.get("cdc_jobs", []) if j.get("job_type") == "capture"]
 if len(capture_jobs) != 1:
     errors.append("expected one capture cdc_jobs row")
-elif os.environ.get("SET_POLLING") == "1" and capture_jobs[0].get("pollinginterval") != int(os.environ.get("RESTORE_POLLING_INTERVAL", "5")):
-    errors.append(f"capture pollinginterval is not {os.environ.get('RESTORE_POLLING_INTERVAL', '5')}")
 if not (data.get("capture_job") or {}).get("running"):
     errors.append("capture job is not running")
 leftover_repl = [
