@@ -1,0 +1,169 @@
+# Arch D2 config in the probe harness's schema (harness/src/sqllb_bench/config.py, ArchConfig).
+# Contract §9: must load with <state>/tools/validate-harness-config.sh. Installed as
+# <state>/archs/D2/harness.yaml (the harness's default config path) by `archs/d2/setup.sh install-state`.
+# Credentials are references only ({value} literal, {env} .env, {secret,key} Secrets Manager).
+arch: d2
+capture: ct
+capture_agent: change_tracking
+description: >-
+  LFC integrated CDC (serverless, continuous Beta, channel PREVIEW) reading SQL Server Change Tracking on bench_ct
+  over an NCC private endpoint -> Delta streaming tables -> Continuous synced tables -> Lakebase sqllb-d2 bench.*
+databricks_profile: sqlserver-lakebase
+aws_profile: aws-sandbox-field-eng_databricks-sandbox-admin
+region: us-west-2
+check_nlb_health: true # LFC reaches SQL Server through the NCC private endpoint and the shared NLB
+
+# Tuned knob: the LFC continuous run mode. The suite runs once per variant, in this order.
+variants:
+  default:
+    description: LFC continuous, scale-optimized run mode (no runMode key)
+    commands:
+      - [runmode, default]
+  speed:
+    description: LFC continuous, speed-optimized run mode (pipelines.managedIngestion.continuous.runMode=SPEED, Beta)
+    commands:
+      - [runmode, speed]
+    reset_commands:
+      - [runmode, default]
+
+pre_run:
+  - control: [preflight]
+    timeout_s: 300
+    description: NCC rule ESTABLISHED, NLB target healthy, Change Tracking intact on bench_ct (read-only)
+post_run:
+  - control: [runmode, default]
+    timeout_s: 1800
+    check: false
+    description: leave the LFC pipeline in the default run mode, also after a failed run
+
+metrics:
+  cloudwatch:
+    - namespace: AWS/NetworkELB
+      name: ActiveFlowCount
+      dimensions: {LoadBalancer: net/sqllb-bench-sqlserver/d44e8e33e16ed5c3}
+      stat: Average
+      label: nlb_active_flows
+      unit_note: TCP flows on the D2 path (NCC private endpoint -> NLB -> Mesh -> SQL Server)
+    - namespace: AWS/NetworkELB
+      name: ProcessedBytes
+      dimensions: {LoadBalancer: net/sqllb-bench-sqlserver/d44e8e33e16ed5c3}
+      stat: Sum
+      label: nlb_processed_bytes
+      unit_note: bytes on the D2 PrivateLink path (Databricks bills private connectivity at $0.01/GB)
+
+caveats:
+  - >-
+    Capture is SQL Server Change Tracking on bench_ct, read by the Lakeflow Connect integrated CDC pipeline
+    sqllb-bench-d2-lfc (login lfc_ingest). pollinginterval does not apply (no CDC capture job involved).
+  - >-
+    Deletes: LFC applies SCD type 1, so a source delete becomes a CDF delete in Delta and then a row delete in
+    Postgres. Delete probes wait for the row to disappear.
+  - >-
+    Updates: Change Tracking reports net changes and LFC re-reads the current row, so versions written between two
+    LFC reads collapse into one (hot-row profile: only the final state is guaranteed).
+  - >-
+    Target tables bench.probe / bench.orders are synced tables owned by the identity that created them
+    (alex.feng@databricks.com), which is also the identity the sync pipeline (the apply engine) runs as, so contract
+    §9 target ownership already holds. Never ALTER OWNER or write to them: the reader role sqllb_d2_reader is SELECT
+    only.
+  - >-
+    Profile 7 ADD COLUMN (loyalty_tier VARCHAR(16) NULL, no DEFAULT): per the docs this propagates without manual
+    steps. LFC ingests new source columns automatically and integrated CDC pipelines always ingest all columns
+    (docs.databricks.com/aws/en/ingestion/lakeflow-connect/sql-server-limits#schema-evolution). With utility script
+    v1.7, Change Tracking needs no DDL support objects for automatic schema evolution
+    (.../lakeflow-connect/sql-server-utility-reference, v1.7 notes). Continuous mode applies schema changes with a
+    cancel-and-restart of the update (.../lakeflow-connect/continuous-integrated-cdc#limitations), so expect a
+    latency spike of about 1.5-2 min. Synced tables support additive schema changes in Continuous mode
+    (docs.databricks.com/aws/en/oltp/projects/sync-tables, "Schema evolution"); the new Postgres column is text,
+    because type_overrides can't be added later. Not tested at build time; the harness owns the ALTER. It runs in
+    the last variant (speed), as its last profile.
+  - >-
+    Profile 7 must not add a column WITH a DEFAULT, computed or identity column: LFC then stops applying changes to
+    the table until a full refresh (sql-server-limits#schema-evolution).
+  - >-
+    Profile 7 revert (ALTER TABLE ... DROP COLUMN after D2's last run): LFC does not drop the column, it marks it
+    inactive in Delta, and the synced table keeps it. Re-adding a column named loyalty_tier later fails the LFC
+    pipeline until a full refresh of orders (start-update with full_refresh_selection [orders], refresh_selection
+    ["*"]) or a manual drop of the inactive column (sql-server-limits#schema-evolution).
+  - >-
+    Cold start: `databricks postgres get-synced-table` wakes a suspended Lakebase endpoint (IDLE -> ACTIVE within
+    3-10 s). No control.sh command the harness runs (start, stop, status, outage-*, runmode, preflight) calls it;
+    only `status --tables`, `setup.sh synced`, teardown, restart-proof.sh and the synced-table UI do.
+    Unverified: whether Lakebase can suspend while the Continuous sync pipeline runs. With D2 stopped it suspends
+    300 s after the sync pipeline stops.
+  - >-
+    Outage profile: outage_start/end = stop-apply / start-apply stop only the synced-table pipeline (the only Lakebase
+    writer). LFC keeps landing changes in Delta, so catch-up measures the sync restart plus backlog. The alternative,
+    stop-capture / start-capture, lets the CT backlog grow on SQL Server: keep it well under the 2-day CT retention or
+    LFC needs a full refresh.
+  - >-
+    control.sh start returns once both pipelines' probe and orders flows are RUNNING, about 1.5-2 min after the call
+    (serverless start, extractor TLS connect, flow setup). The first change after that still takes about 30 s.
+  - >-
+    Variant speed (runMode SPEED) is Beta and limited to 50 tables. Editing the LFC spec auto-starts an update;
+    control.sh runmode handles that and keeps the previous run state. Neither direction re-snapshots.
+  - >-
+    Build-time smoke tests (results/D2/smoke/, 1-5 samples per op, kind smoke) saw end-to-end 25-45 s. The split is
+    approximate (+-1 s; Delta _commit_timestamp has whole-second precision against Mac-clock times): LFC about 21-42 s,
+    sync about 2.5-6 s. The speed smoke (n=1-3) is not a performance comparison.
+  - >-
+    Postgres types are owned by the sync pipeline: varchar(n) via type_overrides, decimal(12,2) -> numeric without
+    typmod (format amount with 2 decimals when hashing), datetime2(7) -> timestamp with time zone at microsecond
+    precision (reconcile.timestamp_precision 6). Only primary keys are NOT NULL.
+  - >-
+    Serverless usage carries no budget-policy tags (the principal lacks CreateBudgetPolicyPermission); cost uses
+    the dlt_pipeline_id filters below plus the Lakebase project. The NLB, endpoint service and Mesh relay belong to
+    the shared-network stack; D2 is the only consumer of the NLB / endpoint service.
+
+source:
+  ct_database: bench_ct
+  schema: dbo
+  probe_table: probe
+  orders_table: orders
+
+target:
+  kind: lakebase
+  lakebase_project: sqllb-d2
+  branch: production
+  endpoint: primary
+  host: null # resolved from the Lakebase API (ep-sweet-bread-d1wknjw1.database.us-west-2.cloud.databricks.com)
+  port: 5432
+  database: databricks_postgres
+  schema: bench # synced tables sqllb_d2_lakebase.bench.{probe,orders} -> Postgres bench.{probe,orders}
+  probe_table: probe
+  orders_table: orders
+  user: {value: sqllb_d2_reader}
+  password: {env: LAKEBASE_D2_READER_PASSWORD, secret: sqllb-bench/lakebase/d2, key: password}
+  sslmode: require
+
+control:
+  script: null # <state>/archs/D2/control.sh
+  outage_start: [stop-apply]
+  outage_end: [start-apply]
+  schema_change_hook: null # additive change propagates on its own (caveats)
+  schema_revert_hook: null
+  start_timeout_s: 1800 # control.sh start waits up to 900 s per pipeline
+  stop_timeout_s: 900
+
+profiles:
+  schema_change:
+    rate: 100
+    pre_s: 60
+    post_s: 900 # LFC cancel-and-restart on schema change + normal ~35 s latency
+    column: loyalty_tier
+    revert: true
+
+reconcile:
+  settle_timeout_s: 900
+  settle_poll_s: 10
+  timestamp_precision: 6
+
+cost:
+  enabled: true
+  warehouse_id: 6aeda13d215a8cce
+  databricks_filters:
+    - u.usage_metadata.dlt_pipeline_id IN ('0ac910ba-3d8b-418d-9bec-daa500f23618', '88b915ee-b75f-4df4-9ab3-51ee5c13e634')
+  use_cost_explorer: true
+  aws_resources:
+    - {name: shared-nlb-sqlserver (D2 PrivateLink path), hourly_usd: 0.0225, share: 1.0}
+    - {name: shared-mesh-node-c7i.xlarge, hourly_usd: 0.1785, share: 1.0}

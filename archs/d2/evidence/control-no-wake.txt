@@ -1,0 +1,29 @@
+# archs/d2/tests/test-control-no-wake.sh, 2026-12-23T11:13Z (offline: fake stateful databricks CLI, no network, no source writes)
+
+PASS  static: control.sh calls get-synced-table only inside status --tables (lines 159-164; calls at 160 162)
+PASS  static: lib.sh and d2ctl.py never call get-synced-table
+PASS  status from stopped: exit 3, Lakebase IDLE via get-endpoint
+PASS  start from stopped: exit 0, one start-update per pipeline, waited on flow events
+PASS  start: event reads are bounded (--filter timestamp >= update creation, --limit)
+PASS  start again (young update): exit 0, no start-update, checked flow events
+PASS  start, already running for 2 h with no flow events left: exit 0 from latest_updates, no event read
+PASS  start-capture, UNHEALTHY old update with no RUNNING flows: falls back to events and fails (rc=1)
+PASS  outage-start: exit 0
+PASS  outage-end: exit 0
+PASS  stop-apply: exit 0
+PASS  start-apply: exit 0
+PASS  stop-capture: exit 0
+PASS  start-capture: exit 0
+PASS  runmode: exit 0
+PASS  runmode default: exit 0
+PASS  stop: exit 0, both IDLE
+PASS  runmode speed from stopped: exit 0, LFC left IDLE
+PASS  runmode default from stopped: exit 0
+PASS  preflight: ran (exit 1; aws/docker are stubbed to fail)
+PASS  status after stop: exit 3
+PASS  no command above called get-synced-table
+PASS  no Postgres credential or psql
+PASS  no unhandled CLI call
+PASS  control: status --tables does call get-synced-table
+fake CLI calls: 111, get-synced-table outside --tables: 0
+ALL PASS
