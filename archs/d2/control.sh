@@ -3,7 +3,8 @@
 #
 #   control.sh start           start the LFC pipeline and the synced-table pipeline (incremental, never a full refresh)
 #   control.sh stop            stop both pipelines (Lakebase then suspends on its own after 300 s idle)
-#   control.sh status          one JSON line
+#   control.sh status          one JSON line (pipeline + endpoint APIs only; never wakes Lakebase)
+#   control.sh status --tables also synced-table states (get-synced-table WAKES a suspended Lakebase)
 #   control.sh stop-apply      stop only the synced-table pipeline (the Lakebase writer; LFC keeps landing Delta)
 #   control.sh start-apply     start only the synced-table pipeline
 #   control.sh stop-capture    stop only the LFC pipeline (SQL Server CT backlog accumulates)
@@ -97,10 +98,15 @@ cmd_status() {
   if [ -n "$SYNC_ID" ]; then
     sync="$(dbx pipelines get "$SYNC_ID" -o json | jq -c '{pipeline_id, state, update: ((.latest_updates // [])[0] // {} | {update_id, state})}')"
   fi
-  probe="$(dbx postgres get-synced-table "synced_tables/$LB_CATALOG.$LB_SCHEMA.probe" -o json 2>/dev/null |
-    jq -c '{state: .status.detailed_state, last_sync_time: .status.last_sync_time, version: .status.last_processed_commit_version}' || echo null)"
-  orders="$(dbx postgres get-synced-table "synced_tables/$LB_CATALOG.$LB_SCHEMA.orders" -o json 2>/dev/null |
-    jq -c '{state: .status.detailed_state, last_sync_time: .status.last_sync_time, version: .status.last_processed_commit_version}' || echo null)"
+  # get-synced-table wakes a suspended Lakebase endpoint (IDLE -> ACTIVE within
+  # 10 s, seen 2026-12-23), so table states are only read with --tables.
+  probe=null orders=null
+  if [ "${1:-}" = --tables ]; then
+    probe="$(dbx postgres get-synced-table "synced_tables/$LB_CATALOG.$LB_SCHEMA.probe" -o json 2>/dev/null |
+      jq -c '{state: .status.detailed_state, last_sync_time: .status.last_sync_time, version: .status.last_processed_commit_version}' || echo null)"
+    orders="$(dbx postgres get-synced-table "synced_tables/$LB_CATALOG.$LB_SCHEMA.orders" -o json 2>/dev/null |
+      jq -c '{state: .status.detailed_state, last_sync_time: .status.last_sync_time, version: .status.last_processed_commit_version}' || echo null)"
+  fi
   ep="$(lb_endpoint_name)"
   lbj="$(dbx postgres get-endpoint "$ep" -o json 2>/dev/null | jq -c '{endpoint: .name, state: .status.current_state,
     min_cu: .status.autoscaling_limit_min_cu, max_cu: .status.autoscaling_limit_max_cu, suspend: .status.suspend_timeout_duration}' || echo null)"
@@ -131,11 +137,11 @@ cmd_runmode() {
 case "${1:-}" in
   start) resolve_ids; start_pipeline "$LFC_ID" "LFC"; start_pipeline "$SYNC_ID" "sync"; cmd_status ;;
   stop) resolve_ids; stop_pipeline "$SYNC_ID" "sync"; stop_pipeline "$LFC_ID" "LFC"; cmd_status ;;
-  status) cmd_status ;;
+  status) cmd_status "${2:-}" ;;
   stop-apply) resolve_ids; stop_pipeline "$SYNC_ID" "sync" ;;
   start-apply) resolve_ids; start_pipeline "$SYNC_ID" "sync" ;;
   stop-capture) resolve_ids; stop_pipeline "$LFC_ID" "LFC" ;;
   start-capture) resolve_ids; start_pipeline "$LFC_ID" "LFC" ;;
   runmode) cmd_runmode "${2:-}" ;;
-  *) sed -n '2,15p' "$0" >&2; exit 2 ;;
+  *) sed -n '2,16p' "$0" >&2; exit 2 ;;
 esac

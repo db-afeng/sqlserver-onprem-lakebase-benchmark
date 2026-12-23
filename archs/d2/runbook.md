@@ -57,7 +57,8 @@ refuses a different file unless `LFC_UTILITY_ALLOW_NEW=1`.
 # <state>/archs/D2/control.sh works the same (it finds the repo via <state>/archs/D2/repo or D2_REPO)
 archs/d2/control.sh start         # both pipelines, start-update full_refresh=false; waits until the updates are RUNNING
 archs/d2/control.sh stop          # sync pipeline then LFC; waits for IDLE
-archs/d2/control.sh status        # one JSON line
+archs/d2/control.sh status        # one JSON line; doesn't touch Lakebase
+archs/d2/control.sh status --tables   # + synced-table states: WAKES a suspended Lakebase endpoint
 archs/d2/control.sh stop-apply    # outage profile: stop only the Lakebase writer (sync pipeline)
 archs/d2/control.sh start-apply
 archs/d2/control.sh stop-capture  # alternative: stop LFC; CT changes back up on SQL Server (2-day retention)
@@ -145,6 +146,7 @@ belong to the shared stack.
   `lakeflowSetupChangeTracking @User` grants (VIEW DEFINITION, VIEW CHANGE TRACKING on the two tables).
   `VIEW SERVER STATE` is not granted, because the page recommends it only for SCD type 2 on CT. EXECUTE on
   `lakeflowDetectPlatform`/`lakeflowUtilityVersion` (which `lakeflowFixPermissions` would add) was not needed.
+- **`databricks postgres get-synced-table` wakes a suspended Lakebase endpoint** (IDLE → ACTIVE within 10 s, 04:52:36Z on 2026-12-23). `control.sh status` therefore skips it unless you pass `--tables`. During cold-start profiles, don't call `status --tables`, `setup.sh synced` or the synced-table UI/API.
 - **Editing a continuous pipeline's spec starts an update by itself**, even when it is IDLE. `control.sh runmode` stops it again if it was stopped before the change. Run-mode changes in either direction were incremental (update `full_refresh=false`, no new snapshot directory).
 - **`control.sh start` returns when the update is RUNNING, but data flows about 1.5 min later** (serverless start, extractor TLS connect, flow setup). `harness.yaml` sets `start_settle_s: 180`.
 - **`DATABRICKS_WORKSPACE_ID` in the environment** overrides the profile and breaks the Terraform workspace provider;
