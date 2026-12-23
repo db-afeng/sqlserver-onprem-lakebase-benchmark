@@ -19,16 +19,35 @@ terraform {
   }
 }
 
+# Contract tags (docs/02-execution-contract.md §2). "Owner" (capitalised) is also set because the account's Cloud
+# Custodian policy marks S3 buckets (and more) without it for deletion within the hour.
+locals {
+  tags = {
+    project      = "sqllb-bench"
+    owner        = var.owner
+    Owner        = var.owner
+    architecture = "harness"
+    managed_by   = "terraform"
+  }
+  # IAM tag keys are case-insensitive, so "owner" and "Owner" collide there; keep only "Owner" for IAM.
+  tags_iam = { for k, v in local.tags : k => v if k != "owner" }
+}
+
 provider "aws" {
   region  = var.region
   profile = var.aws_profile
 
   default_tags {
-    tags = {
-      project      = "sqllb-bench"
-      owner        = var.owner
-      architecture = "harness"
-      managed_by   = "terraform"
-    }
+    tags = local.tags
+  }
+}
+
+provider "aws" {
+  alias   = "iam"
+  region  = var.region
+  profile = var.aws_profile
+
+  default_tags {
+    tags = local.tags_iam
   }
 }

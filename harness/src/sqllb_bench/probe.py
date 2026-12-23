@@ -7,8 +7,7 @@ rows whose previous op has been observed, so "row gone" can never be satisfied b
 Commit time = midpoint(send, commit-ack) on the harness clock. ``db_commit_utc`` (SYSUTCDATETIME() in the
 same statement) is recorded next to it as a cross-check. It is stored rounded to microseconds, so every source
 datetime is microsecond-clean and apply engines that truncate or round to timestamp(6) produce the same value.
-Visible time = midpoint of the poll query that
-first saw the change (poll RTT to Lakebase is ~1-2 ms in-region).
+Visible time = midpoint of the poll query that first saw the change (poll RTT to Lakebase is ~1-2 ms in-region).
 """
 
 from __future__ import annotations

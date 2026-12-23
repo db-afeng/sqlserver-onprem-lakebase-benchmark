@@ -10,6 +10,10 @@ uv sync --frozen
 uv run sqllb-bench --help
 ```
 
+`uv.lock` pins public PyPI. On a network that blocks `pypi.org`, leave the lock alone and give the build backend a
+mirror: `UV_INDEX=<mirror simple URL> uv sync --frozen` (and `UV_FROZEN=1` for `uv run`). The container image
+installs dependencies straight from the lock's pinned URLs and needs no index.
+
 ## 1. How the harness is laid out
 
 ```
@@ -225,7 +229,10 @@ uv run ruff check . && uv run ruff format --check . && uv run mypy      # lint, 
 uv run pytest tests/unit                                               # pure logic, no I/O
 uv run pytest tests/integration    # throwaway SQL Server 2022 (Agent, CDC, CT) + postgres:16, compose project
                                    # sqllb-harness-test on 127.0.0.1:14339/15439; torn down afterwards
-uv run pytest -m live tests/live -s  # creates and purges the throwaway Lakebase project sqllb-harness-test
+uv run pytest -m live tests/live -s  # creates and purges the throwaway Lakebase project sqllb-harness-test:
+                                     #  - manager: create/enforce/roles/secrets/timeline/suspend/delete
+                                     #  - ECS: RunTask + S3 session + task-role secrets, Lakebase watch and raw
+                                     #    cold start measured from AWS (probing off: no writes to SQL Server)
 ```
 
 The integration test uses a tiny local "apply engine" that mirrors source to target and can be paused through a

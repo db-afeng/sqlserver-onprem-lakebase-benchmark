@@ -427,6 +427,7 @@ def store_secret(name: str, value: dict[str, Any], *, arch: str, aws_profile: st
         {"Key": "project", "Value": TAG_PROJECT},
         {"Key": "architecture", "Value": arch.lower()},
         {"Key": "owner", "Value": "alex.feng@databricks.com"},
+        {"Key": "Owner", "Value": "alex.feng@databricks.com"},  # Cloud Custodian checks the capitalised key
         {"Key": "managed_by", "Value": "script"},
     ]
     try:

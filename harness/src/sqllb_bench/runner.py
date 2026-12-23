@@ -149,6 +149,7 @@ class EcsProbeRunner(ProbeRunner):
                 {"key": "bench_arch", "value": self.arch},
                 {"key": "run_id", "value": self.run_id[:250]},
                 {"key": "owner", "value": "alex.feng@databricks.com"},
+                {"key": "Owner", "value": "alex.feng@databricks.com"},  # Cloud Custodian checks the capitalised key
                 {"key": "managed_by", "value": "script"},
             ],
             enableExecuteCommand=False,
