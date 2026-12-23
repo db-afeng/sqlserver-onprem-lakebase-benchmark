@@ -1,0 +1,63 @@
+#!/bin/bash
+# Cloudflare Mesh node bootstrap (Ubuntu 24.04). Steps follow
+# https://developers.cloudflare.com/mesh/get-started/ and /mesh/best-practices/
+set -euo pipefail
+exec > >(tee -a /var/log/mesh-bootstrap.log) 2>&1
+export DEBIAN_FRONTEND=noninteractive
+
+apt-get update -qq
+apt-get install -y -qq curl gpg jq iptables
+snap install aws-cli --classic || true
+
+# 1. IP forwarding (needed because this node forwards a CIDR for other VPC hosts)
+printf 'net.ipv4.ip_forward = 1\nnet.ipv6.conf.all.forwarding = 1\nnet.ipv6.conf.all.accept_ra = 2\n' \
+  > /etc/sysctl.d/99-zzz-cloudflare-warp-connector.conf
+sysctl --system
+
+# 2. MSS clamp for forwarded TCP (Cloudflare guidance: MTU 1280 -> MSS 1240)
+cat > /etc/systemd/system/mesh-mss-clamp.service <<'UNIT'
+[Unit]
+Description=Clamp TCP MSS for traffic forwarded through Cloudflare Mesh
+After=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/iptables -t mangle -A FORWARD -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --set-mss 1240
+ExecStop=/usr/sbin/iptables -t mangle -D FORWARD -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --set-mss 1240
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+systemctl daemon-reload
+systemctl enable --now mesh-mss-clamp.service
+
+# 3. Install the headless Mesh package
+curl -fsSL https://pkg.cloudflareclient.com/pubkey.gpg \
+  | gpg --yes --dearmor -o /usr/share/keyrings/cloudflare-warp-archive-keyring.gpg
+echo "deb [signed-by=/usr/share/keyrings/cloudflare-warp-archive-keyring.gpg] https://pkg.cloudflareclient.com/ $(. /etc/os-release && echo $VERSION_CODENAME) main" \
+  > /etc/apt/sources.list.d/cloudflare-client.list
+apt-get update -qq
+apt-get install -y -qq cloudflare-mesh
+
+# 4. Wait for the enrollment token in SSM (put there by scripts/put-mesh-token.sh)
+echo "waiting for SSM parameter ${token_param}"
+for i in $(seq 1 480); do
+  if TOKEN=$(/snap/bin/aws ssm get-parameter --region "${region}" --name "${token_param}" \
+      --with-decryption --query Parameter.Value --output text 2>/dev/null); then
+    break
+  fi
+  sleep 30
+done
+if [ -z "$${TOKEN:-}" ]; then
+  echo "mesh token not found after 4h; enroll manually: sudo warp-cli --accept-tos connector new <TOKEN>"
+  exit 1
+fi
+
+# 5. Enroll and connect (token never written to disk or logs)
+warp-cli --accept-tos connector new "$TOKEN" >/dev/null
+unset TOKEN
+warp-cli --accept-tos connect
+sleep 10
+warp-cli --accept-tos status || true
+echo "mesh bootstrap complete"

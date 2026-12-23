@@ -1,0 +1,39 @@
+# Secrets: never commit
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+.cloudflared/
+**/cloudflared/*.json
+
+# Terraform state (may contain secrets)
+*.tfstate
+*.tfstate.*
+.terraform/
+*.tfvars
+!*.tfvars.example
+
+# Local data / volumes
+data/
+*.mdf
+*.ldf
+*.bak
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+
+# Databricks bundles
+.databricks/
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/
+
+# Terraform plan files (can contain sensitive values)
+tfplan
+*.tfplan
