@@ -241,10 +241,15 @@ for item in latencies:
 
 summary = {
     "arch": "x3",
+    "kind": "smoke",
     "run_id": RUN_ID,
     "started_utc": started,
     "ended_utc": ended,
-    "variant": X3_VARIANT,
+    "capture": "cdc",
+    "capture_agent": "log_reader_agent",
+    "pollinginterval_s": 5,
+    "lakebase_project": "sqllb-x3",
+    "variant": f"x3-{X3_VARIANT}",
     "row_operations": row_ops,
     "latency_samples": latencies,
     "latency_summary_ms": {

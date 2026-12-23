@@ -1,9 +1,14 @@
 {
   "arch": "x3",
+  "kind": "smoke",
   "run_id": "x3-smoke-20261223T045322Z",
   "started_utc": "2026-12-23T04:54:39.991846Z",
   "ended_utc": "2026-12-23T04:59:50.894509Z",
-  "variant": "lowlat",
+  "capture": "cdc",
+  "capture_agent": "log_reader_agent",
+  "pollinginterval_s": 5,
+  "lakebase_project": "sqllb-x3",
+  "variant": "x3-lowlat",
   "row_operations": 12,
   "latency_samples": [
     {

@@ -1,52 +1,94 @@
 arch: x3
-name: "AWS DMS instance CDC to Lakebase"
-capture:
-  type: cdc
-  mechanism: "AWS DMS self-managed SQL Server uses MS-Replication/Log Reader Agent for primary-key tables during X3's run window"
-  run_window_setup: "archs/x3/control.sh prepare"
-  run_window_teardown: "archs/x3/control.sh stop"
-  pre_run_command: "archs/x3/control.sh prepare"
-  post_run_command: "archs/x3/control.sh stop"
-  pollinginterval_variant_applies: false
-  polling_note: "The shared CDC capture-job 5s/1s pollinginterval experiment does not apply to X3; DMS uses the SQL Server Log Reader Agent while prepared."
-  source_engine: sqlserver
-  source_database: bench_cdc
-  source_schema: dbo
-  source_tables:
-    probe: dbo.probe
-    orders: dbo.orders
-  source_secret_ref: aws-secretsmanager:us-west-2:sqllb-bench/sqlserver/dms-x3
-apply:
-  engine: aws-dms
-  mode: cdc-only
-  replication_instance_id: sqllb-bench-x3
-  variants:
-    knob: X3_VARIANT
-    default: lowlat
-    allowed:
-      - lowlat
-      - batch
-    tasks:
-      lowlat: x3-lowlat
-      batch: x3-batch
-  start_command: "X3_VARIANT=${X3_VARIANT:-lowlat} archs/x3/control.sh prepare"
-  stop_command: "X3_VARIANT=${X3_VARIANT:-lowlat} archs/x3/control.sh stop"
-lakebase:
-  project: sqllb-x3
+description: "AWS DMS instance CDC to Lakebase"
+capture: cdc
+capture_agent: log_reader_agent
+databricks_profile: sqlserver-lakebase
+aws_profile: aws-sandbox-field-eng_databricks-sandbox-admin
+region: us-west-2
+source:
+  cdc_database: bench_cdc
+  schema: dbo
+  probe_table: probe
+  orders_table: orders
+target:
+  kind: lakebase
+  lakebase_project: sqllb-x3
   branch: production
   endpoint: primary
-  host_env: LAKEBASE_X3_HOST
   database: databricks_postgres
-  role: x3_dms
-  role_secret_ref: aws-secretsmanager:us-west-2:sqllb-bench/lakebase/x3
-target_tables:
-  probe: bench.probe
-  orders: bench.orders
-table_mapping:
-  schema: dbo -> bench
-  tables:
-    dbo.probe: bench.probe
-    dbo.orders: bench.orders
+  schema: bench
+  probe_table: probe
+  orders_table: orders
+  user:
+    value: x3_dms
+  password:
+    env: LAKEBASE_X3_PASSWORD
+    secret: sqllb-bench/lakebase/x3
+    key: password
+control:
+  outage_start:
+    - stop
+  outage_end:
+    - prepare
+  start_timeout_s: 1800
+  stop_timeout_s: 1200
+variants:
+  x3-lowlat:
+    description: "DMS low-latency task: BatchApplyEnabled=false, MinTransactionSize=1, CommitTimeout=1"
+    env:
+      X3_VARIANT: lowlat
+  x3-batch:
+    description: "DMS batch task: BatchApplyEnabled=true, BatchApplyTimeoutMin=1, BatchApplyTimeoutMax=5, BatchSplitSize=1000"
+    env:
+      X3_VARIANT: batch
+    commands:
+      - - stop
+      - - prepare
+      - - start
+pre_run:
+  - control:
+      - prepare
+    timeout_s: 1800
+    description: "Enable the X3 SQL Server replication run window and start the selected DMS task."
+post_run:
+  - control:
+      - stop
+    timeout_s: 1200
+    description: "Stop all X3 DMS tasks and verify shared SQL Server CDC restoration."
+metrics:
+  cloudwatch:
+    - namespace: AWS/DMS
+      name: CDCLatencySource
+      label: CDCLatencySourceLowlat
+      dimensions:
+        ReplicationInstanceIdentifier: sqllb-bench-x3
+        ReplicationTaskIdentifier: YK3T3BQ76FHKJLFTJZNPQU5MVM
+      stat: Average
+      period_s: 60
+    - namespace: AWS/DMS
+      name: CDCLatencyTarget
+      label: CDCLatencyTargetLowlat
+      dimensions:
+        ReplicationInstanceIdentifier: sqllb-bench-x3
+        ReplicationTaskIdentifier: YK3T3BQ76FHKJLFTJZNPQU5MVM
+      stat: Average
+      period_s: 60
+    - namespace: AWS/DMS
+      name: CDCLatencySource
+      label: CDCLatencySourceBatch
+      dimensions:
+        ReplicationInstanceIdentifier: sqllb-bench-x3
+        ReplicationTaskIdentifier: U5O4C4WVZJEYTDZ5UKMRUGQ6SE
+      stat: Average
+      period_s: 60
+    - namespace: AWS/DMS
+      name: CDCLatencyTarget
+      label: CDCLatencyTargetBatch
+      dimensions:
+        ReplicationInstanceIdentifier: sqllb-bench-x3
+        ReplicationTaskIdentifier: U5O4C4WVZJEYTDZ5UKMRUGQ6SE
+      stat: Average
+      period_s: 60
 caveats:
   - "Only one DMS task variant should run at a time."
   - "DMS TargetTablePrepMode is DO_NOTHING; target tables are pre-created."
@@ -56,15 +98,5 @@ caveats:
   - "Initial snapshot behavior: migration_type=cdc and TargetTablePrepMode=DO_NOTHING do not copy rows that existed before the X3 task start; reconciliation should be scoped to the X3 run window unless a separate full-load task is introduced."
   - "DMS reads the T-log through SQL Server MS-Replication for these primary-key tables, so the shared CDC capture-job pollinginterval should not affect X3 latency."
   - "ECS harness roles need dms:StartReplicationTask, dms:StopReplicationTask, dms:DescribeReplicationTasks, dms:DescribeTableStatistics, and CloudWatch metric read permissions for X3."
-  - "Schema-change profile: x3_dms does not own bench.orders, so ALTER propagation is expected to fail/suspend unless ownership is transferred before the profile."
+  - "Schema-change profile: the harness owns the SQL Server dbo_orders_v2 hook and restore; X3 relies on DMS HandleSourceTableAltered plus x3_dms ownership of bench.probe/bench.orders for target ALTER handling."
   - "The DMS replication instance is instance-based and cannot be stopped; control.sh stop stops replication tasks and restores shared SQL Server capture state."
-metrics:
-  cloudwatch_namespace: AWS/DMS
-  dimensions:
-    replication_instance_identifier: sqllb-bench-x3
-    replication_task_identifier_suffix:
-      lowlat: YK3T3BQ76FHKJLFTJZNPQU5MVM
-      batch: U5O4C4WVZJEYTDZ5UKMRUGQ6SE
-  latency_metrics:
-    - CDCLatencySource
-    - CDCLatencyTarget

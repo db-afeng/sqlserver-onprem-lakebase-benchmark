@@ -61,7 +61,7 @@ Initial snapshot behavior: the tasks use `migration_type=cdc` and `TargetTablePr
 
 DMS apply exceptions: DMS can write `bench.awsdms_apply_exceptions`; check it after each profile. The smoke helper records row counts separately, but the ECS harness should include the exceptions table in profile notes.
 
-Schema changes: `x3_dms` has DML plus schema `CREATE`, but it does not own `bench.orders`. An `ALTER TABLE` propagated by DMS is expected to fail or suspend the table unless ownership is transferred for the schema-change profile.
+Schema changes: the harness owns the SQL Server profile 7 hook (`dbo_orders_v2`) and restore. X3 relies on DMS `HandleSourceTableAltered` behavior and the Lakebase apply role `x3_dms` owning `bench.probe` and `bench.orders`, so a propagated target `ALTER TABLE` can run under the apply role.
 
 Smoke latency caveat: the local smoke script opens a new `psql` process per poll from the Mac, so the measurements include client/TLS/SCRAM overhead and are not benchmark-quality latency. The ECS probe harness should keep connections open and poll from AWS.
 
@@ -75,6 +75,7 @@ Smoke latency caveat: the local smoke script opens a new `psql` process per poll
 - tags: `project=sqllb-bench`, `architecture=x3`
 - native login enabled for role `x3_dms`
 - `x3_dms` has `USAGE, CREATE` on schema `bench` because DMS creates its `awsdms_apply_exceptions` table even when benchmark target tables are pre-created.
+- `x3_dms` owns `bench.probe` and `bench.orders`, per execution-contract §9, so DMS can apply supported target schema changes.
 
 Schema:
 

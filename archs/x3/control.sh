@@ -120,7 +120,7 @@ current_capture_polling_interval() {
 }
 
 prepare_task() {
-  local previous_polling_interval
+  local previous_polling_interval status
   previous_polling_interval="$(current_capture_polling_interval)"
   mkdir -p "$(dirname "$RUN_WINDOW_JSON")"
   jq -n \
@@ -136,6 +136,11 @@ prepare_task() {
     stop_task "$other"
     wait_task_not_running "$other"
   done
+
+  status="$(task_status_for "$VARIANT")"
+  if [ "$status" = "running" ] && [ -f "$STATE_DIR/archs/X3/source-state.json" ]; then
+    return 0
+  fi
 
   (cd "$REPO_ROOT" && scripts/x3-source.sh enable >/dev/null)
   start_task "$VARIANT"

@@ -62,6 +62,9 @@ END $$;
 
 GRANT USAGE, CREATE ON SCHEMA bench TO x3_dms;
 GRANT SELECT, INSERT, UPDATE, DELETE ON bench.probe, bench.orders TO x3_dms;
+GRANT x3_dms TO "alex.feng@databricks.com";
+ALTER TABLE bench.probe OWNER TO x3_dms;
+ALTER TABLE bench.orders OWNER TO x3_dms;
 """)
 PY
 
