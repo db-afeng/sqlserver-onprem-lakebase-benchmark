@@ -33,6 +33,16 @@ fi
 main="$(cd "$main" && pwd)"
 
 dest="$state/archs/X3"
+if [ -f "$state/RUN_IN_PROGRESS" ]; then
+  echo "refusing to install X3 bundle while $state/RUN_IN_PROGRESS exists" >&2
+  exit 1
+fi
+for window in "$state"/*_WINDOW; do
+  [ -e "$window" ] || continue
+  echo "refusing to install X3 bundle while shared-source window exists: $window" >&2
+  exit 1
+done
+
 mkdir -p "$dest"
 stage="$(mktemp -d "$dest/.install.XXXXXX")"
 trap 'rm -rf "$stage"' EXIT
@@ -88,17 +98,43 @@ fi
 } >"$stage/MANIFEST"
 chmod 644 "$stage/MANIFEST"
 
-if rg -n --fixed-strings 'sqllb-bench-worktrees' "$stage" >/dev/null; then
+if grep -rF 'sqllb-bench-worktrees' "$stage" >/dev/null; then
   echo "refusing to install: bundled files mention sqllb-bench-worktrees" >&2
-  rg -n --fixed-strings 'sqllb-bench-worktrees' "$stage" >&2 || true
+  grep -rFn 'sqllb-bench-worktrees' "$stage" >&2 || true
   exit 1
 fi
 
-rm -rf "$dest/scripts"
+install_file() {
+  local src="$1" rel="$2" target tmp
+  target="$dest/$rel"
+  mkdir -p "$(dirname "$target")"
+  tmp="$(mktemp "$(dirname "$target")/.${rel##*/}.XXXXXX")"
+  cp "$src" "$tmp"
+  chmod --reference="$src" "$tmp" 2>/dev/null || chmod "$(stat -f %Lp "$src" 2>/dev/null || stat -c %a "$src")" "$tmp"
+  mv -f "$tmp" "$target"
+}
+
+install_file "$stage/scripts/lib/env.sh" "scripts/lib/env.sh"
+install_file "$stage/scripts/lib/MAIN_CHECKOUT" "scripts/lib/MAIN_CHECKOUT"
+install_file "$stage/scripts/lib/mssql.sh" "scripts/lib/mssql.sh"
+install_file "$stage/scripts/x3-source.sh" "scripts/x3-source.sh"
+install_file "$stage/scripts/x3-restore-cdc.sh" "scripts/x3-restore-cdc.sh"
+install_file "$stage/scripts/x3-setup-distributor.sh" "scripts/x3-setup-distributor.sh"
+install_file "$stage/scripts/onprem.sh" "scripts/onprem.sh"
+install_file "$stage/harness.yaml" "harness.yaml"
+install_file "$stage/runbook.md" "runbook.md"
+install_file "$stage/MANIFEST" "MANIFEST"
 rm -f "$dest/MAIN_CHECKOUT"
-for f in control.sh harness.yaml runbook.md MANIFEST scripts; do
-  mv -f "$stage/$f" "$dest/$f"
-done
+install_file "$stage/control.sh" "control.sh"
+
+set +e
+(cd /tmp && env -u SQLLB_REPO_ROOT SQLLB_STATE_DIR="$state" ENV_FILE="$main/.env" "$dest/control.sh" status >/dev/null)
+status_rc=$?
+set -e
+if [ "$status_rc" -ne 0 ] && [ "$status_rc" -ne 3 ]; then
+  echo "installed X3 status check failed with rc=$status_rc" >&2
+  exit "$status_rc"
+fi
 
 echo "installed $dest (from $commit; dirty=$dirty; .env: $main/.env)"
 sed 's/^/  /' "$dest/MANIFEST"

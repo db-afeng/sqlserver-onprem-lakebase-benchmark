@@ -4,6 +4,9 @@ set -euo pipefail
 ARCH_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 if [ -f "$ARCH_DIR/scripts/x3-source.sh" ]; then
   REPO_ROOT="$ARCH_DIR"
+elif [ -f "$ARCH_DIR/MANIFEST" ]; then
+  echo "installed X3 bundle is incomplete at $ARCH_DIR; missing scripts/x3-source.sh" >&2
+  exit 127
 else
   REPO_ROOT="$(cd "$ARCH_DIR/../.." && pwd)"
 fi
@@ -156,15 +159,23 @@ acquire_stop_lock() {
       if mv "$LOCK_DIR" "$stale_lock" 2>/dev/null; then
         stale_holder="$(cat "$stale_lock/pid" 2>/dev/null || true)"
         if [ "$stale_holder" != "$holder" ]; then
-          mv "$stale_lock" "$LOCK_DIR" 2>/dev/null || rm -rf "$stale_lock"
+          if [ ! -e "$LOCK_DIR" ] && mv "$stale_lock" "$LOCK_DIR" 2>/dev/null; then
+            if [ -d "$LOCK_DIR/$(basename "$stale_lock")" ]; then
+              rm -rf "$LOCK_DIR/$(basename "$stale_lock")"
+            fi
+          else
+            rm -rf "$stale_lock"
+          fi
           continue
         fi
         if mkdir "$LOCK_DIR" 2>/dev/null; then
           rm -rf "$stale_lock"
           break
         fi
-        if [ ! -e "$LOCK_DIR" ]; then
-          mv "$stale_lock" "$LOCK_DIR"
+        if [ ! -e "$LOCK_DIR" ] && mv "$stale_lock" "$LOCK_DIR" 2>/dev/null; then
+          if [ -d "$LOCK_DIR/$(basename "$stale_lock")" ]; then
+            rm -rf "$LOCK_DIR/$(basename "$stale_lock")"
+          fi
         else
           rm -rf "$stale_lock"
         fi
@@ -246,8 +257,6 @@ start_task() {
 
   case "$status" in
     running|starting)
-      LAST_CDC_START_UTC="$(date -u +%FT%TZ)"
-      LAST_CDC_START_EPOCH_MS="$(epoch_ms_for_utc "$LAST_CDC_START_UTC")"
       return 0
       ;;
     ready)
@@ -280,6 +289,8 @@ start_task_fresh() {
 
   case "$status" in
     running|starting)
+      LAST_CDC_START_UTC="$(date -u +%FT%TZ)"
+      LAST_CDC_START_EPOCH_MS="$(epoch_ms_for_utc "$LAST_CDC_START_UTC")"
       return 0
       ;;
     creating|modifying)
@@ -304,11 +315,6 @@ task_metric_dimension() {
   awk -F: '{print $NF}' <<<"$arn"
 }
 
-utc_minutes_ago() {
-  local minutes="$1"
-  date -u -v-"${minutes}"M +%FT%TZ 2>/dev/null || date -u -d "$minutes minutes ago" +%FT%TZ
-}
-
 epoch_ms_for_utc() {
   python3 - "$1" <<'PY'
 from datetime import datetime, timezone
@@ -325,7 +331,12 @@ require_fresh_aws_credentials() {
 
 run_in_progress_arch() {
   [ -f "$STATE_DIR/RUN_IN_PROGRESS" ] || return 1
-  jq -r '.arch // empty' "$STATE_DIR/RUN_IN_PROGRESS"
+  jq -r '(.arch // "") | ascii_downcase' "$STATE_DIR/RUN_IN_PROGRESS"
+}
+
+run_in_progress_is_x3() {
+  [ -f "$STATE_DIR/RUN_IN_PROGRESS" ] || return 1
+  [ "$(run_in_progress_arch)" = "x3" ]
 }
 
 shared_source_windows_present() {
@@ -383,38 +394,6 @@ release_x3_window_if_present() {
   if [ -z "$holder" ] || [ "$holder" = "$$" ] || ! kill -0 "$holder" 2>/dev/null; then
     rm -f "$X3_WINDOW"
   fi
-}
-
-wait_cdc_catchup() {
-  local variant="$1" arn task_dim instance_id start_time end_time value deadline
-  arn="$(task_arn_for "$variant")"
-  task_dim="$(task_metric_dimension "$arn")"
-  instance_id="$(jq -r '.replication_instance_id.value' "$OUTPUTS_JSON")"
-  deadline=$(($(date +%s) + ${X3_CDC_CATCHUP_DEADLINE_SECONDS:-300}))
-  while true; do
-    end_time="$(date -u +%FT%TZ)"
-    start_time="$(utc_minutes_ago 5)"
-    value="$(
-      aws --profile "$AWS_PROFILE_BENCH" --region "$AWS_REGION_BENCH" cloudwatch get-metric-statistics \
-        --namespace AWS/DMS \
-        --metric-name CDCLatencySource \
-        --dimensions Name=ReplicationInstanceIdentifier,Value="$instance_id" Name=ReplicationTaskIdentifier,Value="$task_dim" \
-        --start-time "$start_time" \
-        --end-time "$end_time" \
-        --period 60 \
-        --statistics Maximum \
-        --query 'Datapoints | sort_by(@,&Timestamp)[-1].Maximum' \
-        --output text
-    )"
-    if [ "$value" != "None" ] && awk "BEGIN {exit !($value <= ${X3_CDC_CATCHUP_MAX_SECONDS:-10})}"; then
-      return 0
-    fi
-    if [ "$(date +%s)" -ge "$deadline" ]; then
-      echo "CDCLatencySource did not catch up for $variant; last=$value" >&2
-      return 1
-    fi
-    sleep 10
-  done
 }
 
 wait_dms_log_ready() {
@@ -614,7 +593,7 @@ resume_task() {
     return 1
   fi
   if [ "${X3_BUILD_SMOKE:-0}" != "1" ]; then
-    if [ ! -f "$STATE_DIR/RUN_IN_PROGRESS" ] || ! grep -Eqi '(^|[^[:alnum:]])x3([^[:alnum:]]|$)' "$STATE_DIR/RUN_IN_PROGRESS"; then
+    if ! run_in_progress_is_x3; then
       echo "refusing to resume X3 outside an X3 run; set X3_BUILD_SMOKE=1 for build smoke" >&2
       return 1
     fi
