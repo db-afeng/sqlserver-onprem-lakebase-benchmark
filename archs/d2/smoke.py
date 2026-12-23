@@ -14,11 +14,25 @@ Timing (all wall clocks NTP-synced; the Mac is the "on-prem" host):
                  recorded when the poll returns; precision ~ poll interval + one RTT
 
 Writes per run: (probes + orders) x 3 statements, one row each.
+
+Results (contract §9 "Smoke results"): <state>/results/D2/smoke/<run_id>/ and, with
+--repo-results, <repo>/results/D2/smoke/<run_id>/ : summary.json ("kind": "smoke", capture
+agent change_tracking read by Lakeflow Connect, LFC run mode in effect, capture state
+before/after), latencies.csv, notes.md.
+
+The per-hop split is APPROXIMATE: it subtracts a Databricks-clock Delta _commit_timestamp
+(whole seconds here) from Mac-clock times, so each hop is good to about +-1 s.
+End-to-end latency uses the Mac clock on both ends. Build-time smoke runs have 1-5
+samples per (table, op): they show the path works and its order of magnitude, nothing more.
+
+    archs/d2/smoke.sh --convert <legacy smoke JSON> --variant default|speed
+re-emits a run recorded before this layout existed (no source writes).
 """
 
 from __future__ import annotations
 
 import argparse
+import csv
 import datetime as dt
 import json
 import os
@@ -230,8 +244,31 @@ def main() -> None:
     ap.add_argument(
         "--timeout", type=float, default=1200, help="per-phase visibility timeout (s)"
     )
-    ap.add_argument("--out", default="")
+    ap.add_argument(
+        "--variant",
+        choices=["default", "speed"],
+        default=None,
+        help="harness variant name (default: the LFC run mode in effect)",
+    )
+    ap.add_argument(
+        "--repo-results", default="", help="also write under <dir>/D2/smoke/<run_id>/"
+    )
+    ap.add_argument(
+        "--convert",
+        default="",
+        help="re-emit a legacy smoke JSON in the §9 layout (no writes)",
+    )
+    ap.add_argument(
+        "--measured-with",
+        default="",
+        help="with --convert: git SHA of smoke.py that took the measurements",
+    )
     args = ap.parse_args()
+    if args.variant is None:
+        args.variant = os.environ.get("D2_RUN_MODE") or "default"
+    if args.convert:
+        convert(args.convert, args.variant, args.repo_results, args.measured_with)
+        return
 
     if args.probes + args.orders > 16:
         sys.exit("smoke: keep smoke writes small (contract: <= 50 rows in total)")
@@ -256,6 +293,7 @@ def main() -> None:
         9_200_000_000_000 + (epoch % 10_000_000) * 100 + i for i in range(args.orders)
     ]
     v0 = {t: delta_version(n) for t, n in delta.items()}
+    capture_before = capture_state()
     print(f"smoke: run {run_id}; delta start versions {v0}", file=sys.stderr)
 
     samples: list[dict] = []
@@ -366,51 +404,268 @@ def main() -> None:
             if s.get(k):
                 s[k] = iso(s[k])
 
-    summary = {}
-    for table in ("probe", "orders"):
-        for op in ("insert", "update", "delete"):
-            rows = [s for s in samples if s["table"] == table and s["op"] == op]
-            if rows:
-                summary[f"{table}.{op}"] = {
-                    "e2e_s": stats([s["e2e_s"] for s in rows if "e2e_s" in s]),
-                    "source_to_delta_s": stats(
-                        [
-                            s["source_to_delta_s"]
-                            for s in rows
-                            if "source_to_delta_s" in s
-                        ]
-                    ),
-                    "delta_to_lakebase_s": stats(
-                        [
-                            s["delta_to_lakebase_s"]
-                            for s in rows
-                            if "delta_to_lakebase_s" in s
-                        ]
-                    ),
-                }
-    result = {
-        "arch": "D2",
-        "label": args.label,
-        "run_id": run_id,
+    capture_after = capture_state()
+    meta = {
+        "run_id": f"d2-smoke-{args.variant}-{dt.datetime.fromtimestamp(started, UTC):%Y%m%dT%H%M%SZ}",
+        "variant": args.variant,
         "started_utc": iso(started),
         "ended_utc": iso(time.time()),
         "run_mode": os.environ.get("D2_RUN_MODE", ""),
-        "source_writes": len(samples),
         "delta_start_versions": v0,
         "lakebase": {
             "endpoint": lb.endpoint,
             "host": lb.host,
             "tables": ["bench.probe", "bench.orders"],
         },
+        "capture_state": {"before": capture_before, "after": capture_after},
+        "legacy_label": run_id,
+    }
+    emit(meta, samples, problems, args.repo_results)
+
+
+# ------------------------------------------------------------------ results ---
+def capture_state() -> dict:
+    """Read-only snapshot of what captures bench_ct (contract §9: record the capture agent)."""
+    sql = (
+        "SET NOCOUNT ON; SELECT CONCAT(ctd.retention_period, ' ', ctd.retention_period_units_desc), "
+        "ctd.is_auto_cleanup_on, (SELECT COUNT(*) FROM sys.change_tracking_tables WHERE object_id IN "
+        "(OBJECT_ID('dbo.probe'), OBJECT_ID('dbo.orders'))), d.is_cdc_enabled, d.is_published, "
+        "d.is_merge_published, dbo.lakeflowUtilityVersion() FROM sys.databases d "
+        "LEFT JOIN sys.change_tracking_databases ctd ON ctd.database_id = d.database_id "
+        "WHERE d.name = DB_NAME();"
+    )
+    cmd = [
+        "docker", "exec", "-i", "-e", "SQLCMDPASSWORD", os.environ.get("MSSQL_CONTAINER", "sqllb-sqlserver"),
+        "/opt/mssql-tools18/bin/sqlcmd", "-C", "-S", "localhost", "-U", "sa", "-d", "bench_ct",
+        "-b", "-I", "-W", "-h", "-1", "-s", "|", "-Q", sql,
+    ]  # fmt: skip
+    child = {
+        **os.environ,
+        "SQLCMDPASSWORD": read_env_file(env("ENV_FILE"), "MSSQL_SA_PASSWORD"),
+    }
+    res = subprocess.run(cmd, check=False, capture_output=True, text=True, env=child)
+    out = {"measured_utc": iso(time.time()), "capture_agent": "change_tracking"}
+    line = (
+        res.stdout.strip().splitlines()[-1]
+        if res.returncode == 0 and res.stdout.strip()
+        else ""
+    )
+    parts = line.split("|")
+    if len(parts) == 7:
+        out.update(
+            ct_retention=parts[0], ct_auto_cleanup=parts[1] == "1", ct_tracked_tables=int(parts[2]),
+            is_cdc_enabled=parts[3] == "1", is_published=parts[4] == "1", is_merge_published=parts[5] == "1",
+            lakeflow_utility_version=parts[6],
+        )  # fmt: skip
+    else:
+        out["error"] = (res.stderr or res.stdout).strip()[-300:]
+    return out
+
+
+def _ms(sample: dict, key: str):
+    return "" if sample.get(key) is None else round(sample[key] * 1000)
+
+
+def git_sha() -> str:
+    res = subprocess.run(
+        ["git", "-C", str(D2_DIR), "rev-parse", "HEAD"],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    return res.stdout.strip()
+
+
+def emit(
+    meta: dict, samples: list[dict], problems: list[str], repo_results: str
+) -> None:
+    """Write summary.json, latencies.csv and notes.md for one smoke run (contract §9)."""
+    for s in samples:  # approximate hop fields carry an _approx suffix
+        for k in ("source_to_delta_s", "delta_to_lakebase_s"):
+            if k in s:
+                s[f"{k}_approx"] = s.pop(k)
+    summary = {}
+    for table in ("probe", "orders"):
+        for op in ("insert", "update", "delete"):
+            rows = [s for s in samples if s["table"] == table and s["op"] == op]
+            if rows:
+                summary[f"{table}.{op}"] = {
+                    k: stats([s[k] for s in rows if k in s])
+                    for k in (
+                        "e2e_s",
+                        "source_to_delta_s_approx",
+                        "delta_to_lakebase_s_approx",
+                    )
+                }
+    rtt = {}
+    try:
+        base = json.loads(
+            Path(env("SQLLB_STATE_DIR"), "outputs", "rtt-baseline.json").read_text()
+        )
+        rtt = {
+            "rtt_ms": base.get("rtt_ms"),
+            "measured_utc": base.get("measured_utc"),
+            "source": "outputs/rtt-baseline.json",
+        }
+    except (OSError, ValueError):
+        pass
+    result = {
+        "kind": "smoke",
+        "arch": "D2",
+        "run_id": meta["run_id"],
+        "variant": meta["variant"],
+        "started_utc": meta["started_utc"],
+        "ended_utc": meta["ended_utc"],
+        "capture": "ct",
+        "capture_agent": "change_tracking",
+        "capture_reader": "lakeflow_connect_integrated_cdc",
+        "pollinginterval_s": None,
+        "pollinginterval_note": "Not applicable: D2 reads Change Tracking on bench_ct; the bench_cdc CDC capture "
+        "job's pollinginterval does not affect it.",
+        "lfc": {
+            "pipeline_id": os.environ.get("D2_LFC_PIPELINE_ID", ""),
+            "run_mode": meta["run_mode"] or meta["variant"],
+            "run_mode_config": "pipelines.managedIngestion.continuous.runMode=SPEED"
+            if (meta["run_mode"] or meta["variant"]) == "speed"
+            else "(unset: scale-optimized)",
+            "continuous": True,
+            "channel": "PREVIEW",
+        },
+        "capture_state": meta["capture_state"],
+        "lakebase_project": "sqllb-d2",
+        "lakebase": meta["lakebase"],
+        "tool": "archs/d2/smoke.py",
+        "tool_version": git_sha(),
+        "rtt_reference": rtt,
+        "source_writes": len(samples),
+        "delta_start_versions": meta["delta_start_versions"],
+        "timing": {
+            "e2e": "visible in Lakebase (Mac clock, 250 ms polls) minus commit_est (midpoint of the sqlcmd send/ack, Mac clock)",
+            "hop_split": "APPROXIMATE (+-1 s): Delta _commit_timestamp (Databricks clock, whole seconds) minus Mac-clock times",
+        },
+        "disclaimer": "Build-time smoke test with 1-5 samples per (table, op). It shows the path works and the order "
+        "of magnitude only. It is not a performance result; the orchestrated run (contract §4-§6) is.",
         "problems": problems,
         "summary": summary,
-        "samples": samples,
     }
-    out = args.out or str(Path(env("D2_STATE_DIR"), f"smoke-{args.label}-{epoch}.json"))
-    Path(out).write_text(json.dumps(result, indent=2) + "\n")
-    print(json.dumps({"out": out, "problems": problems, "summary": summary}, indent=1))
+    if meta.get("legacy_label"):
+        result["legacy_label"] = meta["legacy_label"]
+    if meta.get("converted_from"):
+        result["converted_from"] = meta["converted_from"]
+        result["measured_with_tool_version"] = (
+            meta.get("measured_with_tool_version") or "unknown"
+        )
+        result["tool_version_note"] = (
+            "tool_version is the commit that re-emitted this run in the §9 layout"
+        )
+    out_dirs = [Path(env("SQLLB_STATE_DIR"), "results", "D2", "smoke", meta["run_id"])]
+    if repo_results:
+        out_dirs.append(Path(repo_results, "D2", "smoke", meta["run_id"]))
+    for d in out_dirs:
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "summary.json").write_text(
+            json.dumps(result, indent=2, ensure_ascii=False) + "\n"
+        )
+        with (d / "latencies.csv").open("w", newline="") as fh:
+            w = csv.writer(fh)
+            w.writerow([
+                "probe_id", "profile", "op", "commit_est_utc", "visible_utc", "latency_ms", "table", "key",
+                "db_commit_utc", "delta_commit_utc", "delta_version", "source_to_delta_ms_approx",
+                "delta_to_lakebase_ms_approx",
+            ])  # fmt: skip
+            for s in samples:
+                w.writerow([
+                    s["key"] if s["table"] == "probe" else "", "smoke", s["op"], s.get("commit_est", ""),
+                    s.get("lakebase_ts") or "", _ms(s, "e2e_s"), s["table"], s["key"], s.get("db_commit_utc", ""),
+                    s.get("delta_ts") or "", s.get("delta_version", ""), _ms(s, "source_to_delta_s_approx"),
+                    _ms(s, "delta_to_lakebase_s_approx"),
+                ])  # fmt: skip
+        (d / "notes.md").write_text(notes_md(result))
+    print(
+        json.dumps(
+            {
+                "out": [str(d) for d in out_dirs],
+                "problems": problems,
+                "summary": summary,
+            },
+            indent=1,
+        )
+    )
     if problems:
         sys.exit(1)
+
+
+def notes_md(r: dict) -> str:
+    lines = [
+        f"# {r['run_id']} (kind: smoke)",
+        "",
+        f"- Variant / LFC run mode: **{r['lfc']['run_mode']}** ({r['lfc']['run_mode_config']}), continuous, channel PREVIEW.",
+        (
+            "- Capture: Change Tracking on `bench_ct`, read by the Lakeflow Connect integrated CDC pipeline "
+            "(`capture_agent: change_tracking`). pollinginterval: not applicable."
+        ),
+        f"- Source writes: {r['source_writes']}. {r['disclaimer']}",
+        f"- Hop split: {r['timing']['hop_split']}.",
+        "",
+        "| table.op | n | e2e p50 s [min-max] | source->Delta p50 s (approx) | Delta->Lakebase p50 s (approx) |",
+        "|---|---|---|---|---|",
+    ]
+    for k, v in r["summary"].items():
+        e, a, b = (
+            v["e2e_s"],
+            v["source_to_delta_s_approx"],
+            v["delta_to_lakebase_s_approx"],
+        )
+        lines.append(
+            f"| {k} | {e.get('n', 0)} | {e.get('p50', '-')} [{e.get('min', '-')}-{e.get('max', '-')}] | "
+            f"~{a.get('p50', '-')} | ~{b.get('p50', '-')} |"
+        )
+    if r.get("converted_from"):
+        note = (
+            f"Re-emitted from `{r['converted_from']}` (recorded before the §9 layout); "
+            "capture state is from the build verification and a read-only check at conversion time."
+        )
+        lines += ["", note]
+    if r["problems"]:
+        lines += ["", "Problems:", *[f"- {p}" for p in r["problems"]]]
+    return "\n".join(lines) + "\n"
+
+
+def convert(
+    path: str, variant: str, repo_results: str, measured_with: str = ""
+) -> None:
+    """Re-emit a smoke JSON recorded before the §9 layout (no source writes)."""
+    old = json.loads(Path(path).read_text())
+    samples = old["samples"]
+    for s in samples:  # iso strings -> epoch seconds where emit() expects numbers
+        for k in ("source_to_delta_s", "delta_to_lakebase_s", "e2e_s"):
+            if k in s and s[k] is not None:
+                s[k] = float(s[k])
+    started = dt.datetime.fromisoformat(old["started_utc"])
+    meta = {
+        "run_id": f"d2-smoke-{variant}-{started:%Y%m%dT%H%M%SZ}",
+        "variant": variant,
+        "started_utc": old["started_utc"],
+        "ended_utc": old["ended_utc"],
+        "run_mode": old.get("run_mode") or variant,
+        "delta_start_versions": old.get("delta_start_versions", {}),
+        "lakebase": old.get("lakebase", {}),
+        "capture_state": {
+            "at_build_verification": {
+                "measured_utc": "2026-12-23T03:52:30Z",
+                "source": "archs/d2/evidence/sqlserver-verify.txt",
+                "capture_agent": "change_tracking",
+                "ct_retention": "2 DAYS",
+                "ct_auto_cleanup": True,
+                "ct_tracked_tables": 2,
+            },
+            "at_conversion": capture_state(),
+        },
+        "legacy_label": old.get("run_id"),
+        "converted_from": Path(path).name,
+        "measured_with_tool_version": measured_with,
+    }
+    emit(meta, samples, old.get("problems", []), repo_results)
 
 
 if __name__ == "__main__":

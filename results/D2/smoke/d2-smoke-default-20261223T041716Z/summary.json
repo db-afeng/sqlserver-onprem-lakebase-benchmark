@@ -1,0 +1,216 @@
+{
+  "kind": "smoke",
+  "arch": "D2",
+  "run_id": "d2-smoke-default-20261223T041716Z",
+  "variant": "default",
+  "started_utc": "2026-12-23T04:17:16.196Z",
+  "ended_utc": "2026-12-23T04:20:25.009Z",
+  "capture": "ct",
+  "capture_agent": "change_tracking",
+  "capture_reader": "lakeflow_connect_integrated_cdc",
+  "pollinginterval_s": null,
+  "pollinginterval_note": "Not applicable: D2 reads Change Tracking on bench_ct; the bench_cdc CDC capture job's pollinginterval does not affect it.",
+  "lfc": {
+    "pipeline_id": "0ac910ba-3d8b-418d-9bec-daa500f23618",
+    "run_mode": "default",
+    "run_mode_config": "(unset: scale-optimized)",
+    "continuous": true,
+    "channel": "PREVIEW"
+  },
+  "capture_state": {
+    "at_build_verification": {
+      "measured_utc": "2026-12-23T03:52:30Z",
+      "source": "archs/d2/evidence/sqlserver-verify.txt",
+      "capture_agent": "change_tracking",
+      "ct_retention": "2 DAYS",
+      "ct_auto_cleanup": true,
+      "ct_tracked_tables": 2
+    },
+    "at_conversion": {
+      "measured_utc": "2026-12-23T05:15:04.452Z",
+      "capture_agent": "change_tracking",
+      "ct_retention": "2 DAYS",
+      "ct_auto_cleanup": true,
+      "ct_tracked_tables": 2,
+      "is_cdc_enabled": false,
+      "is_published": false,
+      "is_merge_published": false,
+      "lakeflow_utility_version": "1.7"
+    }
+  },
+  "lakebase_project": "sqllb-d2",
+  "lakebase": {
+    "endpoint": "projects/sqllb-d2/branches/production/endpoints/primary",
+    "host": "ep-sweet-bread-d1wknjw1.database.us-west-2.cloud.databricks.com",
+    "tables": [
+      "bench.probe",
+      "bench.orders"
+    ]
+  },
+  "tool": "archs/d2/smoke.py",
+  "tool_version": "1803a84270add55042f572022746be0ba4e59934",
+  "rtt_reference": {
+    "rtt_ms": {
+      "p50": 169.84,
+      "p95": 185.43,
+      "p99": 209.67
+    },
+    "measured_utc": "2026-12-23T03:40:22Z",
+    "source": "outputs/rtt-baseline.json"
+  },
+  "source_writes": 24,
+  "delta_start_versions": {
+    "probe": 5,
+    "orders": 5
+  },
+  "timing": {
+    "e2e": "visible in Lakebase (Mac clock, 250 ms polls) minus commit_est (midpoint of the sqlcmd send/ack, Mac clock)",
+    "hop_split": "APPROXIMATE (+-1 s): Delta _commit_timestamp (Databricks clock, whole seconds) minus Mac-clock times"
+  },
+  "disclaimer": "Build-time smoke test with 1-5 samples per (table, op). It shows the path works and the order of magnitude only. It is not a performance result; the orchestrated run (contract §4-§6) is.",
+  "problems": [],
+  "summary": {
+    "probe.insert": {
+      "e2e_s": {
+        "n": 5,
+        "min": 27.55,
+        "p50": 33.94,
+        "max": 38.99,
+        "mean": 33.41
+      },
+      "source_to_delta_s_approx": {
+        "n": 5,
+        "min": 22.3,
+        "p50": 28.69,
+        "max": 34.13,
+        "mean": 28.31
+      },
+      "delta_to_lakebase_s_approx": {
+        "n": 5,
+        "min": 4.86,
+        "p50": 5.25,
+        "max": 5.25,
+        "mean": 5.09
+      }
+    },
+    "probe.update": {
+      "e2e_s": {
+        "n": 5,
+        "min": 33.53,
+        "p50": 39.12,
+        "max": 45.48,
+        "mean": 39.43
+      },
+      "source_to_delta_s_approx": {
+        "n": 5,
+        "min": 27.29,
+        "p50": 34.77,
+        "max": 41.12,
+        "mean": 34.32
+      },
+      "delta_to_lakebase_s_approx": {
+        "n": 5,
+        "min": 4.36,
+        "p50": 4.36,
+        "max": 6.25,
+        "mean": 5.11
+      }
+    },
+    "probe.delete": {
+      "e2e_s": {
+        "n": 5,
+        "min": 29.61,
+        "p50": 35.98,
+        "max": 42.18,
+        "mean": 35.92
+      },
+      "source_to_delta_s_approx": {
+        "n": 5,
+        "min": 24.71,
+        "p50": 31.08,
+        "max": 37.53,
+        "mean": 31.12
+      },
+      "delta_to_lakebase_s_approx": {
+        "n": 5,
+        "min": 4.65,
+        "p50": 4.9,
+        "max": 4.9,
+        "mean": 4.8
+      }
+    },
+    "orders.insert": {
+      "e2e_s": {
+        "n": 3,
+        "min": 29.63,
+        "p50": 32.82,
+        "max": 41.54,
+        "mean": 34.66
+      },
+      "source_to_delta_s_approx": {
+        "n": 3,
+        "min": 24.57,
+        "p50": 27.77,
+        "max": 38.37,
+        "mean": 30.24
+      },
+      "delta_to_lakebase_s_approx": {
+        "n": 3,
+        "min": 3.17,
+        "p50": 5.06,
+        "max": 5.06,
+        "mean": 4.43
+      }
+    },
+    "orders.update": {
+      "e2e_s": {
+        "n": 3,
+        "min": 29.76,
+        "p50": 32.95,
+        "max": 36.14,
+        "mean": 32.95
+      },
+      "source_to_delta_s_approx": {
+        "n": 3,
+        "min": 25.2,
+        "p50": 28.39,
+        "max": 31.58,
+        "mean": 28.39
+      },
+      "delta_to_lakebase_s_approx": {
+        "n": 3,
+        "min": 4.56,
+        "p50": 4.56,
+        "max": 4.56,
+        "mean": 4.56
+      }
+    },
+    "orders.delete": {
+      "e2e_s": {
+        "n": 3,
+        "min": 32.19,
+        "p50": 35.38,
+        "max": 44.63,
+        "mean": 37.4
+      },
+      "source_to_delta_s_approx": {
+        "n": 3,
+        "min": 27.98,
+        "p50": 31.18,
+        "max": 41.81,
+        "mean": 33.66
+      },
+      "delta_to_lakebase_s_approx": {
+        "n": 3,
+        "min": 2.82,
+        "p50": 4.2,
+        "max": 4.2,
+        "mean": 3.74
+      }
+    }
+  },
+  "legacy_label": "d2-smoke-default-1797999431",
+  "converted_from": "smoke-default-1797999431.json",
+  "measured_with_tool_version": "43e497d",
+  "tool_version_note": "tool_version is the commit that re-emitted this run in the §9 layout"
+}
