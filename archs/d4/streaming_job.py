@@ -20,6 +20,7 @@ from d4_logic import (
     ORDERS_UPSERT_SQL,
     PROBE_DELETE_SQL,
     PROBE_UPSERT_SQL,
+    bronze_txn_options,
     dedupe_latest,
     order_values,
     parse_event,
@@ -31,7 +32,12 @@ SCHEMA = "sqllb_d4"
 BRONZE_TABLE = f"{CATALOG}.{SCHEMA}.bronze_events"
 CHECKPOINT_DIR = f"/Volumes/{CATALOG}/{SCHEMA}/checkpoints/stream"
 STATUS_DIR = pathlib.Path(f"/Volumes/{CATALOG}/{SCHEMA}/checkpoints/status")
-STATUS_FILE = STATUS_DIR / "status.json"
+HEARTBEAT_FILE = STATUS_DIR / "heartbeat.json"
+LAST_BATCH_FILE = STATUS_DIR / "last_batch.json"
+CONTROL_DIR = pathlib.Path(f"/Volumes/{CATALOG}/{SCHEMA}/checkpoints/control")
+PAUSE_FILE = CONTROL_DIR / "pause"
+BRONZE_TXN_APP_ID = "sqllb-d4-bronze-v1"
+APPLY_STATE: dict[str, Any] = {"in_retry": False, "attempt": 0}
 
 
 def env(name: str, default: str | None = None) -> str:
@@ -67,6 +73,7 @@ def ensure_uc(spark: SparkSession) -> None:
         """
     )
     STATUS_DIR.mkdir(parents=True, exist_ok=True)
+    CONTROL_DIR.mkdir(parents=True, exist_ok=True)
 
 
 def pg_connect(meta: dict[str, Any]) -> psycopg.Connection:
@@ -107,11 +114,16 @@ def apply_events(conn: psycopg.Connection, events) -> dict[str, int]:
 
 def apply_with_retry(meta: dict[str, Any], events, attempts: int = 6) -> dict[str, int]:
     delay = 2.0
+    APPLY_STATE.update({"in_retry": False, "attempt": 0})
     for attempt in range(1, attempts + 1):
         try:
+            APPLY_STATE.update({"in_retry": attempt > 1, "attempt": attempt})
             with pg_connect(meta) as conn:
-                return apply_events(conn, events)
+                result = apply_events(conn, events)
+            APPLY_STATE.update({"in_retry": False, "attempt": 0})
+            return result
         except Exception:
+            APPLY_STATE.update({"in_retry": True, "attempt": attempt})
             if attempt == attempts:
                 raise
             time.sleep(delay)
@@ -120,14 +132,18 @@ def apply_with_retry(meta: dict[str, Any], events, attempts: int = 6) -> dict[st
 
 
 def write_json(path: pathlib.Path, payload: dict[str, Any]) -> None:
-    tmp = path.with_name(f"{path.name}.{uuid.uuid4().hex}.tmp")
-    tmp.write_text(json.dumps(payload, sort_keys=True), encoding="utf-8")
-    tmp.replace(path)
+    try:
+        tmp = path.with_name(f"{path.name}.{uuid.uuid4().hex}.tmp")
+        tmp.write_text(json.dumps(payload, sort_keys=True), encoding="utf-8")
+        tmp.replace(path)
+    except Exception:
+        # Status files are observability/control hints; FUSE hiccups must not kill the stream.
+        pass
 
 
 def write_status(batch_id: int, raw_rows: int, deduped_rows: int, ignored_rows: int, counts: dict[str, int]) -> None:
     write_json(
-        STATUS_FILE,
+        LAST_BATCH_FILE,
         {
             "arch": "d4",
             "batch_id": batch_id,
@@ -143,7 +159,7 @@ def write_status(batch_id: int, raw_rows: int, deduped_rows: int, ignored_rows: 
 def write_heartbeat(query, trigger: str) -> None:
     progress = query.lastProgress or {}
     write_json(
-        STATUS_FILE,
+        HEARTBEAT_FILE,
         {
             "arch": "d4",
             "query_id": str(query.id),
@@ -152,38 +168,39 @@ def write_heartbeat(query, trigger: str) -> None:
             "lastProgress_timestamp": progress.get("timestamp"),
             "heartbeat_epoch_ms": int(time.time() * 1000),
             "trigger": trigger,
+            "paused": PAUSE_FILE.exists(),
+            "apply_retry": dict(APPLY_STATE),
         },
     )
 
 
-def merge_bronze(spark: SparkSession, bronze: DataFrame) -> None:
-    bronze.createOrReplaceGlobalTempView("d4_bronze_batch")
-    spark.sql(
-        f"""
-        MERGE INTO {BRONZE_TABLE} t
-        USING global_temp.d4_bronze_batch s
-        ON t.topic = s.topic AND t.partition = s.partition AND t.offset = s.offset
-        WHEN NOT MATCHED THEN INSERT *
-        """
-    )
+def append_bronze(bronze: DataFrame, batch_id: int) -> None:
+    writer = bronze.write.format("delta").mode("append")
+    for key, value in bronze_txn_options(batch_id, BRONZE_TXN_APP_ID).items():
+        writer = writer.option(key, value)
+    writer.saveAsTable(BRONZE_TABLE)
 
 
 def run_query(records: DataFrame, spark: SparkSession, meta: dict[str, Any], trigger: str):
     def foreach_batch(batch_df: DataFrame, batch_id: int) -> None:
-        rows = batch_df.select("topic", "partition", "offset", "key_json", "value_json").collect()
-        parsed = []
-        ignored = 0
-        for row in rows:
-            event = parse_event(row["value_json"], row["topic"], int(row["partition"]), int(row["offset"]), row["key_json"])
-            if event is None:
-                ignored += 1
-            else:
-                parsed.append(event)
-        latest = dedupe_latest(parsed)
-        counts = apply_with_retry(meta, latest)
-        bronze = batch_df.withColumn("batch_id", F.lit(batch_id)).withColumn("ingested_at", F.current_timestamp())
-        merge_bronze(spark, bronze)
-        write_status(batch_id, len(rows), len(latest), ignored, counts)
+        cached = batch_df.persist()
+        try:
+            rows = cached.select("topic", "partition", "offset", "key_json", "value_json").collect()
+            parsed = []
+            ignored = 0
+            for row in rows:
+                event = parse_event(row["value_json"], row["topic"], int(row["partition"]), int(row["offset"]), row["key_json"])
+                if event is None:
+                    ignored += 1
+                else:
+                    parsed.append(event)
+            latest = dedupe_latest(parsed)
+            counts = apply_with_retry(meta, latest)
+            bronze = cached.withColumn("batch_id", F.lit(batch_id)).withColumn("ingested_at", F.current_timestamp())
+            append_bronze(bronze, batch_id)
+            write_status(batch_id, len(rows), len(latest), ignored, counts)
+        finally:
+            cached.unpersist()
 
     return (
         records.writeStream.foreachBatch(foreach_batch)
@@ -232,21 +249,42 @@ def main() -> None:
     )
 
     restarts = 0
+    last_failure = 0.0
+    query = None
     while True:
-        query = run_query(records, spark, meta, args.trigger)
+        if query is None and not PAUSE_FILE.exists():
+            query = run_query(records, spark, meta, args.trigger)
+        if query is not None and PAUSE_FILE.exists():
+            try:
+                query.stop()
+            finally:
+                query = None
+        if query is None:
+            write_json(HEARTBEAT_FILE, {"arch": "d4", "isActive": False, "paused": True, "heartbeat_epoch_ms": int(time.time() * 1000), "trigger": args.trigger})
+            time.sleep(5)
+            continue
         try:
-            while query.isActive:
+            if query.isActive:
                 write_heartbeat(query, args.trigger)
+                if last_failure and time.time() - last_failure > 600:
+                    restarts = 0
                 time.sleep(5)
+                continue
             exc = query.exception()
             if exc is None:
-                return
+                query = None
+                continue
             raise RuntimeError(str(exc))
         except Exception:
             try:
                 query.stop()
             except Exception:
                 pass
+            query = None
+            now = time.time()
+            if last_failure and now - last_failure > 600:
+                restarts = 0
+            last_failure = now
             restarts += 1
             if restarts > args.max_query_restarts:
                 raise

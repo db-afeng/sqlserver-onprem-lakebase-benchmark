@@ -28,8 +28,7 @@ case "$cmd" in
     ;;
   write)
     out="$out_dir/restart-write-$(date -u +%H%M%SZ).json"
-    "${PYTHON_BIN[@]}" "$HERE/smoke.py" write --out "$out" "$@" | tee "$out.tmp"
-    mv "$out.tmp" "$out.result.json"
+    "${PYTHON_BIN[@]}" "$HERE/smoke.py" write --out "$out" "$@" >/dev/null
     printf '%s\n' "$out"
     ;;
   verify)

@@ -17,7 +17,7 @@ bench_cdc CDC -> CAPTURE-MSK -> MSK sqllb.bench_cdc.dbo.{probe,orders}
 | Secret `sqllb-bench/lakebase/d4` and `.env` `LAKEBASE_D4_*` | AWS Secrets Manager and main checkout `.env` | `lakebase.sh` |
 | Secret scope `sqllb-bench`, key `lakebase-d4` | Databricks workspace secrets | `lakebase.sh`; consumed by Spark |
 | UC schema/volume/table `lakebase_sqlserver_catalog.sqllb_d4` | Unity Catalog | Spark job creates if missing |
-| Streaming run + job cluster | Databricks DBR 18 jobs compute, `m6i.large` driver + one `c6i.xlarge` worker, on-demand, no autoscaling/spot, safety autotermination | `control.sh start` / `outage-end` |
+| Streaming run + job cluster | Databricks DBR 18 jobs compute, `m6i.large` driver + one `c6i.xlarge` worker, on-demand, no autoscaling/spot, run `timeout_seconds` safety net | `control.sh start` |
 
 ## Apply Semantics
 
@@ -33,7 +33,7 @@ Every micro-batch parses Debezium JSON envelopes, ignores null tombstones for ap
 - `c`, `u`, `r`: `INSERT ... ON CONFLICT DO UPDATE`
 - `d`: `DELETE FROM bench.<table> WHERE pk = ?`
 
-After the Lakebase transaction succeeds, the batch MERGEs raw Kafka records to `lakebase_sqlserver_catalog.sqllb_d4.bronze_events` by `topic`, `partition`, and `offset`, including tombstones. Replays therefore re-apply idempotent Lakebase writes and do not duplicate bronze rows.
+After the Lakebase transaction succeeds, the batch idempotently appends raw Kafka records to `lakebase_sqlserver_catalog.sqllb_d4.bronze_events`, including tombstones, with Delta `txnAppId=sqllb-d4-bronze-v1` and `txnVersion=<batch_id>`. Replays therefore re-apply idempotent Lakebase writes and Delta skips duplicate bronze commits for already committed batch IDs.
 
 The target tables are owned by native Postgres role `bench_apply` per contract §9. The role password is stored in AWS Secrets Manager, Databricks secret scope `sqllb-bench`, and the main `.env`; it is not printed. This is a documented deviation from OAuth because OAuth database tokens expire hourly and D4 runs long-lived streams. The native secret can be rotated by rerunning `lakebase.sh setup`.
 
@@ -44,8 +44,8 @@ archs/d4/lakebase.sh setup
 archs/d4/lakebase.sh check
 
 archs/d4/control.sh start          # checks CAPTURE-MSK is already running, submits jobs-compute stream, waits for heartbeat
-archs/d4/control.sh outage-start   # cancels stream/apply; the jobs-compute cluster terminates with the run
-archs/d4/control.sh outage-end     # submits stream again and waits for heartbeat
+archs/d4/control.sh outage-start   # pauses the streaming query via control file; the driver/run/cluster stay active
+archs/d4/control.sh outage-end     # removes the pause file and waits for a fresh active heartbeat
 archs/d4/control.sh status         # one-line JSON
 archs/d4/control.sh stop           # cancels stream; Databricks terminates the job cluster
 ```
@@ -83,7 +83,7 @@ The smoke uses `bench_writer`, sleeps a random 0-5 seconds before each source wr
 
 ## Cost
 
-When stopped, D4 itself is intended to bill `$0/hr`: the Spark run is cancelled, the jobs-compute cluster terminates, and Lakebase can suspend after 300 seconds. Shared G1 MSK continues to bill under CAPTURE-MSK until the orchestrator tears it down. While running, the D4-specific fallback estimate is about `$0.82/hr` for one `m6i.large` driver plus one `c6i.xlarge` worker, plus active Lakebase CU usage; system billing replaces this during benchmark runs.
+When stopped, D4 itself is intended to bill `$0/hr`: the Spark run is cancelled, the jobs-compute cluster terminates, and Lakebase can suspend after 300 seconds. Shared G1 MSK continues to bill under CAPTURE-MSK until the orchestrator tears it down. While running, the D4-specific fallback estimate is `$0.456/hr` for one `m6i.large` driver plus one `c6i.xlarge` worker, using the D3 formula `0.20 * DBU + EC2`, plus active Lakebase CU usage; system billing replaces this during benchmark runs.
 
 ## Known Quirks
 
@@ -91,4 +91,5 @@ When stopped, D4 itself is intended to bill `$0/hr`: the Spark run is cancelled,
 - The micro-batch apply runs on the Spark driver through `psycopg` executemany and preserves one Postgres transaction per batch.
 - `failOnDataLoss=false` is intentional for retained shared topics and restart resilience. Correctness reconciliation catches any source/target divergence.
 - `psycopg[binary]==3.2.13` is installed as a pinned job library. A fully offline wheel in UC/workspace would remove the runtime PyPI dependency, but was not added in this fix round.
+- Review evidence includes two exact failure fixes: run `62512303661351` failed with `TABLE_OR_VIEW_NOT_FOUND d4_bronze_batch`, fixed by replacing the temporary-view bronze `MERGE` with idempotent Delta append; run `691002859338844` failed after three restarts with `FileNotFoundError status.json.tmp`, fixed by splitting driver heartbeat and batch status into separate files with UUID temp names and best-effort writes.
 

@@ -67,7 +67,7 @@ def _key_payload(raw_key: str | bytes | None) -> dict[str, Any]:
         raw_key = raw_key.decode("utf-8")
     try:
         return (json.loads(raw_key).get("payload") or {})
-    except json.JSONDecodeError:
+    except Exception:
         return {}
 
 
@@ -176,3 +176,7 @@ ON CONFLICT (order_id) DO UPDATE SET
 
 PROBE_DELETE_SQL = "DELETE FROM bench.probe WHERE probe_id = %s"
 ORDERS_DELETE_SQL = "DELETE FROM bench.orders WHERE order_id = %s"
+
+
+def bronze_txn_options(batch_id: int, app_id: str = "sqllb-d4-bronze-v1") -> dict[str, str]:
+    return {"txnAppId": app_id, "txnVersion": str(int(batch_id))}

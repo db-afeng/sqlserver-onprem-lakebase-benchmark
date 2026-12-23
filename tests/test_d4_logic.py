@@ -5,7 +5,7 @@ import json
 import unittest
 from decimal import Decimal
 
-from archs.d4.d4_logic import dedupe_latest, debezium_decimal, ns_timestamp, order_values, parse_event
+from archs.d4.d4_logic import bronze_txn_options, dedupe_latest, debezium_decimal, ns_timestamp, order_values, parse_event
 
 
 def decimal_payload(unscaled: int) -> str:
@@ -90,6 +90,12 @@ class D4LogicTest(unittest.TestCase):
         self.assertIsNotNone(event)
         self.assertEqual(event.pk, 99)
         self.assertEqual(event.op, "d")
+
+    def test_bronze_txn_options_use_stable_app_id_and_batch_version(self) -> None:
+        self.assertEqual(
+            bronze_txn_options(42, "test-app"),
+            {"txnAppId": "test-app", "txnVersion": "42"},
+        )
 
 
 if __name__ == "__main__":

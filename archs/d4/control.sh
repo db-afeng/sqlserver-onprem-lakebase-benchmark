@@ -13,7 +13,9 @@ CAPTURE_CONTROL="${CAPTURE_CONTROL:-$STATE_DIR/archs/CAPTURE-MSK/control.sh}"
 DBX_PROFILE="${DBX_PROFILE:-sqlserver-lakebase}"
 DBX=(--profile "$DBX_PROFILE")
 WORKSPACE_DIR="${D4_WORKSPACE_DIR:-/Shared/sqllb-bench/d4}"
-STATUS_DBFS="dbfs:/Volumes/lakebase_sqlserver_catalog/sqllb_d4/checkpoints/status/status.json"
+HEARTBEAT_DBFS="dbfs:/Volumes/lakebase_sqlserver_catalog/sqllb_d4/checkpoints/status/heartbeat.json"
+LAST_BATCH_DBFS="dbfs:/Volumes/lakebase_sqlserver_catalog/sqllb_d4/checkpoints/status/last_batch.json"
+PAUSE_DBFS="dbfs:/Volumes/lakebase_sqlserver_catalog/sqllb_d4/checkpoints/control/pause"
 START_TIMEOUT_S="${START_TIMEOUT_S:-1500}"
 STOP_TIMEOUT_S="${STOP_TIMEOUT_S:-840}"
 CAPTURE_WAIT_S="${D4_CAPTURE_WAIT_S:-120}"
@@ -21,7 +23,7 @@ SPARK_VERSION="${D4_SPARK_VERSION:-18.x-scala2.13}"
 DRIVER_NODE_TYPE="${D4_DRIVER_NODE_TYPE:-m6i.large}"
 WORKER_NODE_TYPE="${D4_WORKER_NODE_TYPE:-c6i.xlarge}"
 NUM_WORKERS="${D4_NUM_WORKERS:-1}"
-RUNNING_USD_H="${D4_RUNNING_USD_H:-0.82}"
+RUNNING_USD_H="${D4_RUNNING_USD_H:-0.456}"
 
 log() { printf '%s d4 control: %s\n' "$(date -u +%FT%TZ)" "$*" >&2; }
 die() { log "$*"; exit 1; }
@@ -75,9 +77,9 @@ run_cluster_id() {
   jq -r '.cluster_instance.cluster_id // .tasks[0].cluster_instance.cluster_id // empty' <<<"$j"
 }
 
-status_file_json() {
-  local raw
-  raw="$(databricks fs cat "$STATUS_DBFS" "${DBX[@]}" 2>/dev/null || true)"
+json_from_dbfs() {
+  local path="$1" raw
+  raw="$(databricks fs cat "$path" "${DBX[@]}" 2>/dev/null || true)"
   if [ -z "$raw" ]; then
     echo '{}'
   elif jq -e . >/dev/null 2>&1 <<<"$raw"; then
@@ -87,12 +89,26 @@ status_file_json() {
   fi
 }
 
+heartbeat_json() { json_from_dbfs "$HEARTBEAT_DBFS"; }
+last_batch_json() { json_from_dbfs "$LAST_BATCH_DBFS"; }
+
 heartbeat_fresh() {
-  local started_ms="$1" st hb active
-  st="$(status_file_json)"
+  local started_ms="$1" max_age_ms="${2:-30000}" st hb active now
+  st="$(heartbeat_json)"
   hb="$(jq -r '.heartbeat_epoch_ms // 0' <<<"$st")"
   active="$(jq -r '.isActive // false' <<<"$st")"
-  [ "$active" = true ] && [ "$hb" -ge "$started_ms" ]
+  now="$(now_ms)"
+  [ "$active" = true ] && [ "$hb" -ge "$started_ms" ] && [ $((now - hb)) -le "$max_age_ms" ]
+}
+
+heartbeat_paused() {
+  local st hb active paused now
+  st="$(heartbeat_json)"
+  hb="$(jq -r '.heartbeat_epoch_ms // 0' <<<"$st")"
+  active="$(jq -r '.isActive // false' <<<"$st")"
+  paused="$(jq -r '.paused // false' <<<"$st")"
+  now="$(now_ms)"
+  [ "$active" = false ] && [ "$paused" = true ] && [ $((now - hb)) -le 30000 ]
 }
 
 upload_code() {
@@ -138,6 +154,7 @@ submit_stream() {
           spark_conf: {"spark.databricks.delta.schema.autoMerge.enabled": "true"}
         },
         spark_python_task: {python_file: $py, source: "WORKSPACE", parameters: ["--trigger", $trig, "--bootstrap", $boot, "--topics", $topics, "--max-query-restarts", "3"]},
+        timeout_seconds: 86400,
         libraries: [{pypi: {package: "psycopg[binary]==3.2.13"}}]
       }]
     }')"
@@ -178,10 +195,22 @@ start_apply() {
   current="$(active_run_id)"
   if [ -n "$current" ]; then
     state="$(run_state "$current" || true)"
-    if [ "$state" = RUNNING ] && heartbeat_fresh 0; then
-      log "stream already running as run $current; no-op start"
-      return 0
-    fi
+    case "$state" in
+      RUNNING)
+        if heartbeat_fresh 0; then
+          log "stream already running as run $current; no-op start"
+          return 0
+        fi
+        log "run $current is RUNNING without fresh heartbeat; waiting instead of submitting a second run"
+        wait_heartbeat "$current" "$(now_ms)"
+        return 0
+        ;;
+      PENDING|QUEUED)
+        log "run $current is $state; waiting instead of submitting a second run"
+        wait_heartbeat "$current" "$(now_ms)"
+        return 0
+        ;;
+    esac
   fi
   ensure_capture
   upload_code
@@ -195,12 +224,55 @@ start_apply() {
   log "stream running as run $run (trigger=$trigger)"
 }
 
+pause_file_put() {
+  local d
+  d="$(umask 077 && mktemp -d)"
+  printf 'pause %s\n' "$(date -u +%FT%TZ)" >"$d/pause"
+  databricks fs cp "$d/pause" "$PAUSE_DBFS" --overwrite "${DBX[@]}" >/dev/null
+  rm -rf "$d"
+}
+
+pause_file_rm() {
+  databricks fs rm "$PAUSE_DBFS" "${DBX[@]}" >/dev/null 2>&1 || true
+}
+
+outage_start_apply() {
+  local run deadline
+  run="$(active_run_id)"
+  [ -n "$run" ] || return 0
+  pause_file_put
+  deadline=$(($(date +%s) + STOP_TIMEOUT_S))
+  while :; do
+    if heartbeat_paused; then
+      log "stream paused for outage; run $run remains active"
+      return 0
+    fi
+    [ "$(date +%s)" -lt "$deadline" ] || die "timeout waiting for stream pause heartbeat"
+    sleep 5
+  done
+}
+
+outage_end_apply() {
+  local run started
+  run="$(active_run_id)"
+  [ -n "$run" ] || die "no active D4 run id for outage-end"
+  started="$(now_ms)"
+  pause_file_rm
+  wait_heartbeat "$run" "$started"
+}
+
 stop_apply() {
   local run deadline state cluster trigger
+  pause_file_rm
   run="$(active_run_id)"
   trigger="$( [ -f "$OUT" ] && jq -r '.trigger.value // empty' "$OUT" 2>/dev/null || true )"
   if [ -n "$run" ]; then
     state="$(run_state "$run" || echo GET_RUN_FAILED)"
+    if [ "$state" = GET_RUN_FAILED ]; then
+      log "warning: get-run failed for $run while stopping; preserving run id to avoid orphaning"
+      record "$run" "" "" "$trigger" apply_stopped
+      return 1
+    fi
     case "$state" in
       RUNNING|PENDING|QUEUED|BLOCKED|TERMINATING|WAITING_FOR_RETRY)
         log "cancelling stream run $run"
@@ -227,20 +299,27 @@ status() {
   trigger="$( [ -f "$OUT" ] && jq -r '.trigger.value // empty' "$OUT" 2>/dev/null || true )"
   state="$(run_state "$run" 2>/dev/null || true)"
   cluster="$(run_cluster_id "$run" 2>/dev/null || true)"
-  st="$(status_file_json)"
+  st="$(heartbeat_json)"
+  last="$(last_batch_json)"
   [ -f "$LB_OUT" ] && lb="$(databricks postgres get-endpoint "projects/sqllb-d4/branches/production/endpoints/primary" "${DBX[@]}" -o json 2>/dev/null | jq -r '.status.current_state // "unknown"' || echo unknown)"
-  if [ "$state" = RUNNING ]; then
+  if heartbeat_paused; then
+    apply=apply_stopped; running="$RUNNING_USD_H"; rc=3
+  elif [ "$state" = PENDING ] || [ "$state" = QUEUED ]; then
+    apply=starting; running="$RUNNING_USD_H"; rc=1
+  elif [ "$state" = RUNNING ] && heartbeat_fresh 0; then
     apply=running; running="$RUNNING_USD_H"; rc=0
+  elif [ "$state" = RUNNING ]; then
+    apply=starting; running="$RUNNING_USD_H"; rc=1
   elif [ -n "$run" ]; then
     apply=apply_stopped; rc=3
   else
     apply=stopped; rc=3
   fi
   jq -nc --arg apply "$apply" --arg run "$run" --arg rstate "$state" --arg cluster "$cluster" --arg lb "$lb" --arg trigger "$trigger" \
-    --argjson st "$st" --argjson usd "$running" '{arch: "D4", component: "Spark Structured Streaming foreachBatch", state: $apply,
+    --argjson st "$st" --argjson last "$last" --argjson usd "$running" '{arch: "D4", component: "Spark Structured Streaming foreachBatch", state: $apply,
       run_id: (if $run == "" then null else $run end), run_state: (if $rstate == "" then null else $rstate end),
       cluster_id: (if $cluster == "" then null else $cluster end), trigger: (if $trigger == "" then null else $trigger end),
-      last_status: $st, lakebase_state: $lb, running_usd_h_estimate: $usd, bills_while_stopped_usd_h: 0,
+      heartbeat: $st, last_batch: $last, lakebase_state: $lb, running_usd_h_estimate: $usd, bills_while_stopped_usd_h: 0,
       note: "D4 uses jobs compute; stop cancels the run and its job cluster terminates"}'
   return "$rc"
 }
@@ -248,8 +327,8 @@ status() {
 case "${1:-}" in
   start) start_apply ;;
   stop) stop_apply ;;
-  outage-start) stop_apply ;;
-  outage-end) start_apply ;;
+  outage-start) outage_start_apply ;;
+  outage-end) outage_end_apply ;;
   status) status ;;
   *) echo "usage: $0 {start|stop|outage-start|outage-end|status}" >&2; exit 64 ;;
 esac

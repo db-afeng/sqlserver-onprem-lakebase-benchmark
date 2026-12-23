@@ -13,7 +13,7 @@ variants:
 
 pre_run:
   - exec: ["/Users/alex.feng/Documents/db-projects/sqllb-bench-state/archs/CAPTURE-MSK/control.sh", "start"]
-    timeout_s: 300
+    timeout_s: 900
     description: Start shared CAPTURE-MSK for standalone D4 trigger sweep
 post_run:
   - exec: ["/Users/alex.feng/Documents/db-projects/sqllb-bench-state/archs/CAPTURE-MSK/control.sh", "stop"]
