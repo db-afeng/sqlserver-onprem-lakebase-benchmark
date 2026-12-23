@@ -1,18 +1,14 @@
 #!/usr/bin/env python3
-"""D4 Spark Structured Streaming job.
-
-Reads the shared Debezium/MSK topics, appends raw records to a Delta bronze
-table, then applies the latest per-key event in each micro-batch to Lakebase in
-one PostgreSQL transaction.
-"""
+"""D4 Spark Structured Streaming job."""
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import pathlib
 import time
-import argparse
+import uuid
 from typing import Any
 
 import psycopg
@@ -20,7 +16,9 @@ from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql import functions as F
 
 from d4_logic import (
+    ORDERS_DELETE_SQL,
     ORDERS_UPSERT_SQL,
+    PROBE_DELETE_SQL,
     PROBE_UPSERT_SQL,
     dedupe_latest,
     order_values,
@@ -28,12 +26,12 @@ from d4_logic import (
     probe_values,
 )
 
-
 CATALOG = "lakebase_sqlserver_catalog"
 SCHEMA = "sqllb_d4"
 BRONZE_TABLE = f"{CATALOG}.{SCHEMA}.bronze_events"
 CHECKPOINT_DIR = f"/Volumes/{CATALOG}/{SCHEMA}/checkpoints/stream"
 STATUS_DIR = pathlib.Path(f"/Volumes/{CATALOG}/{SCHEMA}/checkpoints/status")
+STATUS_FILE = STATUS_DIR / "status.json"
 
 
 def env(name: str, default: str | None = None) -> str:
@@ -86,39 +84,113 @@ def pg_connect(meta: dict[str, Any]) -> psycopg.Connection:
 
 def apply_events(conn: psycopg.Connection, events) -> dict[str, int]:
     counts = {"probe_upserts": 0, "probe_deletes": 0, "orders_upserts": 0, "orders_deletes": 0}
+    probe_upserts = [probe_values(e.after or {}) for e in events if e.table == "probe" and e.op != "d"]
+    order_upserts = [order_values(e.after or {}) for e in events if e.table == "orders" and e.op != "d"]
+    probe_deletes = [(e.pk,) for e in events if e.table == "probe" and e.op == "d"]
+    order_deletes = [(e.pk,) for e in events if e.table == "orders" and e.op == "d"]
     with conn.transaction():
         with conn.cursor() as cur:
-            for event in events:
-                if event.table == "probe":
-                    if event.op == "d":
-                        cur.execute("DELETE FROM bench.probe WHERE probe_id = %s", (event.pk,))
-                        counts["probe_deletes"] += 1
-                    else:
-                        cur.execute(PROBE_UPSERT_SQL, probe_values(event.after or {}))
-                        counts["probe_upserts"] += 1
-                elif event.table == "orders":
-                    if event.op == "d":
-                        cur.execute("DELETE FROM bench.orders WHERE order_id = %s", (event.pk,))
-                        counts["orders_deletes"] += 1
-                    else:
-                        cur.execute(ORDERS_UPSERT_SQL, order_values(event.after or {}))
-                        counts["orders_upserts"] += 1
+            if probe_upserts:
+                cur.executemany(PROBE_UPSERT_SQL, probe_upserts)
+                counts["probe_upserts"] = len(probe_upserts)
+            if order_upserts:
+                cur.executemany(ORDERS_UPSERT_SQL, order_upserts)
+                counts["orders_upserts"] = len(order_upserts)
+            if probe_deletes:
+                cur.executemany(PROBE_DELETE_SQL, probe_deletes)
+                counts["probe_deletes"] = len(probe_deletes)
+            if order_deletes:
+                cur.executemany(ORDERS_DELETE_SQL, order_deletes)
+                counts["orders_deletes"] = len(order_deletes)
     return counts
 
 
-def write_status(batch_id: int, raw_rows: int, deduped_rows: int, counts: dict[str, int]) -> None:
-    payload = {
-        "arch": "d4",
-        "batch_id": batch_id,
-        "raw_rows": raw_rows,
-        "deduped_rows": deduped_rows,
-        "counts": counts,
-        "updated_epoch_ms": int(time.time() * 1000),
-    }
-    tmp = STATUS_DIR / "status.json.tmp"
-    final = STATUS_DIR / "status.json"
+def apply_with_retry(meta: dict[str, Any], events, attempts: int = 6) -> dict[str, int]:
+    delay = 2.0
+    for attempt in range(1, attempts + 1):
+        try:
+            with pg_connect(meta) as conn:
+                return apply_events(conn, events)
+        except Exception:
+            if attempt == attempts:
+                raise
+            time.sleep(delay)
+            delay = min(delay * 2, 30)
+    raise RuntimeError("unreachable")
+
+
+def write_json(path: pathlib.Path, payload: dict[str, Any]) -> None:
+    tmp = path.with_name(f"{path.name}.{uuid.uuid4().hex}.tmp")
     tmp.write_text(json.dumps(payload, sort_keys=True), encoding="utf-8")
-    tmp.replace(final)
+    tmp.replace(path)
+
+
+def write_status(batch_id: int, raw_rows: int, deduped_rows: int, ignored_rows: int, counts: dict[str, int]) -> None:
+    write_json(
+        STATUS_FILE,
+        {
+            "arch": "d4",
+            "batch_id": batch_id,
+            "raw_rows": raw_rows,
+            "deduped_rows": deduped_rows,
+            "ignored_rows": ignored_rows,
+            "counts": counts,
+            "updated_epoch_ms": int(time.time() * 1000),
+        },
+    )
+
+
+def write_heartbeat(query, trigger: str) -> None:
+    progress = query.lastProgress or {}
+    write_json(
+        STATUS_FILE,
+        {
+            "arch": "d4",
+            "query_id": str(query.id),
+            "run_id": str(query.runId),
+            "isActive": bool(query.isActive),
+            "lastProgress_timestamp": progress.get("timestamp"),
+            "heartbeat_epoch_ms": int(time.time() * 1000),
+            "trigger": trigger,
+        },
+    )
+
+
+def merge_bronze(spark: SparkSession, bronze: DataFrame) -> None:
+    bronze.createOrReplaceGlobalTempView("d4_bronze_batch")
+    spark.sql(
+        f"""
+        MERGE INTO {BRONZE_TABLE} t
+        USING global_temp.d4_bronze_batch s
+        ON t.topic = s.topic AND t.partition = s.partition AND t.offset = s.offset
+        WHEN NOT MATCHED THEN INSERT *
+        """
+    )
+
+
+def run_query(records: DataFrame, spark: SparkSession, meta: dict[str, Any], trigger: str):
+    def foreach_batch(batch_df: DataFrame, batch_id: int) -> None:
+        rows = batch_df.select("topic", "partition", "offset", "key_json", "value_json").collect()
+        parsed = []
+        ignored = 0
+        for row in rows:
+            event = parse_event(row["value_json"], row["topic"], int(row["partition"]), int(row["offset"]), row["key_json"])
+            if event is None:
+                ignored += 1
+            else:
+                parsed.append(event)
+        latest = dedupe_latest(parsed)
+        counts = apply_with_retry(meta, latest)
+        bronze = batch_df.withColumn("batch_id", F.lit(batch_id)).withColumn("ingested_at", F.current_timestamp())
+        merge_bronze(spark, bronze)
+        write_status(batch_id, len(rows), len(latest), ignored, counts)
+
+    return (
+        records.writeStream.foreachBatch(foreach_batch)
+        .option("checkpointLocation", CHECKPOINT_DIR)
+        .trigger(processingTime=trigger)
+        .start()
+    )
 
 
 def main() -> None:
@@ -128,10 +200,10 @@ def main() -> None:
     parser.add_argument("--topics", default=os.environ.get("D4_TOPICS"))
     parser.add_argument("--secret-scope", default=env("D4_SECRET_SCOPE", "sqllb-bench"))
     parser.add_argument("--secret-key", default=env("D4_SECRET_KEY", "lakebase-d4"))
+    parser.add_argument("--max-query-restarts", type=int, default=3)
     args = parser.parse_args()
     os.environ["D4_SECRET_SCOPE"] = args.secret_scope
     os.environ["D4_SECRET_KEY"] = args.secret_key
-    trigger = args.trigger
     spark = SparkSession.builder.appName("sqllb-d4-microbatch").getOrCreate()
     ensure_uc(spark)
     meta = secret_json(spark)
@@ -146,17 +218,10 @@ def main() -> None:
         .option("failOnDataLoss", "false")
         .option("kafka.security.protocol", "SASL_SSL")
         .option("kafka.sasl.mechanism", "AWS_MSK_IAM")
-        .option(
-            "kafka.sasl.jaas.config",
-            "shadedmskiam.software.amazon.msk.auth.iam.IAMLoginModule required;",
-        )
-        .option(
-            "kafka.sasl.client.callback.handler.class",
-            "shadedmskiam.software.amazon.msk.auth.iam.IAMClientCallbackHandler",
-        )
+        .option("kafka.sasl.jaas.config", "shadedmskiam.software.amazon.msk.auth.iam.IAMLoginModule required;")
+        .option("kafka.sasl.client.callback.handler.class", "shadedmskiam.software.amazon.msk.auth.iam.IAMClientCallbackHandler")
         .load()
     )
-
     records = kafka_df.select(
         F.col("topic"),
         F.col("partition"),
@@ -166,41 +231,27 @@ def main() -> None:
         F.col("value").cast("string").alias("value_json"),
     )
 
-    def foreach_batch(batch_df: DataFrame, batch_id: int) -> None:
-        bronze = (
-            batch_df.withColumn("batch_id", F.lit(batch_id))
-            .withColumn("ingested_at", F.current_timestamp())
-        )
-        bronze.write.format("delta").mode("append").saveAsTable(BRONZE_TABLE)
-
-        rows = batch_df.select("topic", "partition", "offset", "value_json").collect()
-        parsed = [
-            event
-            for row in rows
-            if (
-                event := parse_event(
-                    row["value_json"],
-                    row["topic"],
-                    int(row["partition"]),
-                    int(row["offset"]),
-                )
-            )
-            is not None
-        ]
-        latest = dedupe_latest(parsed)
-        with pg_connect(meta) as conn:
-            counts = apply_events(conn, latest)
-        write_status(batch_id, len(rows), len(latest), counts)
-
-    query = (
-        records.writeStream.foreachBatch(foreach_batch)
-        .option("checkpointLocation", CHECKPOINT_DIR)
-        .trigger(processingTime=trigger)
-        .start()
-    )
-    query.awaitTermination()
+    restarts = 0
+    while True:
+        query = run_query(records, spark, meta, args.trigger)
+        try:
+            while query.isActive:
+                write_heartbeat(query, args.trigger)
+                time.sleep(5)
+            exc = query.exception()
+            if exc is None:
+                return
+            raise RuntimeError(str(exc))
+        except Exception:
+            try:
+                query.stop()
+            except Exception:
+                pass
+            restarts += 1
+            if restarts > args.max_query_restarts:
+                raise
+            time.sleep(min(10 * restarts, 30))
 
 
 if __name__ == "__main__":
     main()
-

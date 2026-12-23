@@ -13,8 +13,8 @@ group:
   shared: [CAPTURE-MSK]
 
 variants:
-  pi5: {pollinginterval_s: 5, description: CDC capture job pollinginterval 5 s (default)}
-  pi1: {pollinginterval_s: 1, description: CDC capture job pollinginterval 1 s (tuned)}
+  pi5: {pollinginterval_s: 5, env: {D4_TRIGGER: "1 second"}, description: CDC capture job pollinginterval 5 s (default); Spark trigger 1 s}
+  pi1: {pollinginterval_s: 1, env: {D4_TRIGGER: "1 second"}, description: CDC capture job pollinginterval 1 s (tuned); Spark trigger 1 s}
 pre_run: []
 post_run: []
 
@@ -59,11 +59,14 @@ control:
 
 caveats:
   - "D4_TRIGGER controls Spark trigger processingTime for start/outage-end; supported values are '1 second', '5 seconds' and '10 seconds'. Group G1 defaults to 1 second; the orchestrator runs the separate trigger sweep via D4_TRIGGER."
-  - "foreachBatch first appends Kafka records to Delta bronze table lakebase_sqlserver_catalog.sqllb_d4.bronze_events, then applies the deduped latest event per primary key to Lakebase in one Postgres transaction."
+  - "foreachBatch applies the deduped latest event per primary key to Lakebase first, then MERGEs Kafka records to Delta bronze table lakebase_sqlserver_catalog.sqllb_d4.bronze_events by topic/partition/offset so replay does not duplicate bronze rows."
   - "Lakebase auth choice: native Postgres role bench_apply; password is stored in AWS Secrets Manager sqllb-bench/lakebase/d4, Databricks secret scope sqllb-bench key lakebase-d4, and the main .env only. Secrets are never printed."
   - "Deletes are handled from Debezium op=d records and tombstones are ignored. Upserts use INSERT ... ON CONFLICT DO UPDATE; replayed micro-batches are idempotent."
   - "Checkpoints live in UC volume lakebase_sqlserver_catalog.sqllb_d4.checkpoints. Stopping only the apply engine cancels the streaming run but keeps the cluster; full stop also terminates the cluster."
   - "The Spark cluster reuses the D3-created instance profile from outputs/spark-msk-access.json for MSK IAM; D4 does not create a second profile."
+  - "D4 control.sh only checks CAPTURE-MSK status; the G1 harness starts/stops shared capture. D4 never starts or stops CAPTURE-MSK itself."
+  - "Profile 7 schema change: loyalty_tier is retained in bronze raw events but is not automatically added to the Lakebase target by D4; target schema evolution is manual/G1-owned."
+  - "Kafka failOnDataLoss=false is retained for retained shared topics and restart resilience; data loss would be surfaced by correctness reconciliation."
 
 probe:
   rate_per_s: 1.0
@@ -77,8 +80,7 @@ cost:
   enabled: true
   warehouse_id: 6aeda13d215a8cce
   lakebase_cu_hour_usd: 0.092
-  databricks_filters:
-    - "u.usage_metadata.cluster_id = '${D4_CLUSTER_ID}'"
+  databricks_filters: []
   use_cost_explorer: true
   aws_resources:
     - {name: ecs-fargate-arm-capture-source-1vcpu-4gb, hourly_usd: 0.0466, share: 0.3333}

@@ -1,8 +1,4 @@
-"""Pure helpers for D4's Debezium JSON -> Lakebase apply path.
-
-The Spark driver imports this module inside foreachBatch. Unit tests exercise the
-ordering, decimal decoding and SQL parameter shaping without needing Spark.
-"""
+"""Pure helpers for D4's Debezium JSON -> Lakebase apply path."""
 
 from __future__ import annotations
 
@@ -12,7 +8,6 @@ import json
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, Iterable
-
 
 UTC = dt.UTC
 
@@ -43,17 +38,12 @@ class ChangeEvent:
 
 
 def parse_lsn(value: str | None) -> tuple[int, ...]:
-    """Return a comparable tuple for SQL Server LSN strings like 0000002e:..."""
     if not value:
         return (0,)
-    out: list[int] = []
-    for part in value.split(":"):
-        out.append(int(part, 16))
-    return tuple(out)
+    return tuple(int(part, 16) for part in value.split(":"))
 
 
 def debezium_decimal(value: str | None, scale: int = 2) -> Decimal | None:
-    """Decode Kafka Connect JSON Decimal: base64 signed big-endian unscaled int."""
     if value is None:
         return None
     raw = base64.b64decode(value)
@@ -62,17 +52,36 @@ def debezium_decimal(value: str | None, scale: int = 2) -> Decimal | None:
 
 
 def ns_timestamp(value: int | None) -> dt.datetime | None:
-    """Convert Debezium NanoTimestamp (ns since epoch) to naive UTC timestamp(6)."""
+    """Convert Debezium NanoTimestamp to naive UTC timestamp(6)."""
     if value is None:
         return None
-    return dt.datetime.fromtimestamp(value / 1_000_000_000, UTC).replace(tzinfo=None)
+    seconds, ns_remainder = divmod(int(value), 1_000_000_000)
+    micros = ns_remainder // 1_000
+    return dt.datetime.fromtimestamp(seconds, UTC).replace(tzinfo=None, microsecond=micros)
 
 
-def parse_event(raw_value: str | bytes | None, topic: str, partition: int, offset: int) -> ChangeEvent | None:
-    """Parse one Kafka record.
+def _key_payload(raw_key: str | bytes | None) -> dict[str, Any]:
+    if raw_key is None:
+        return {}
+    if isinstance(raw_key, bytes):
+        raw_key = raw_key.decode("utf-8")
+    try:
+        return (json.loads(raw_key).get("payload") or {})
+    except json.JSONDecodeError:
+        return {}
 
-    Tombstones have a null value and are intentionally ignored. Deletes are the
-    preceding op=d envelope, whose `before` image carries the primary key.
+
+def parse_event(
+    raw_value: str | bytes | None,
+    topic: str,
+    partition: int,
+    offset: int,
+    raw_key: str | bytes | None = None,
+) -> ChangeEvent | None:
+    """Parse one Kafka record; tombstones return None.
+
+    Deletes normally carry the PK in `before`; if a source emits a delete with a
+    null before-image, fall back to the Kafka key payload.
     """
     if raw_value is None:
         return None
@@ -88,9 +97,13 @@ def parse_event(raw_value: str | bytes | None, topic: str, partition: int, offse
     before = payload.get("before")
     after = payload.get("after")
     body = before if op == "d" else after
+    if not body and op == "d":
+        body = _key_payload(raw_key)
     if not body:
         return None
     pk_col = "probe_id" if table == "probe" else "order_id"
+    if pk_col not in body:
+        return None
     return ChangeEvent(
         table=table,
         pk=int(body[pk_col]),
@@ -107,7 +120,6 @@ def parse_event(raw_value: str | bytes | None, topic: str, partition: int, offse
 
 
 def dedupe_latest(events: Iterable[ChangeEvent]) -> list[ChangeEvent]:
-    """Keep the latest event per table + primary key within a micro-batch."""
     latest: dict[tuple[str, int], ChangeEvent] = {}
     for event in events:
         key = (event.table, event.pk)
@@ -162,3 +174,5 @@ ON CONFLICT (order_id) DO UPDATE SET
   updated_utc = EXCLUDED.updated_utc
 """
 
+PROBE_DELETE_SQL = "DELETE FROM bench.probe WHERE probe_id = %s"
+ORDERS_DELETE_SQL = "DELETE FROM bench.orders WHERE order_id = %s"

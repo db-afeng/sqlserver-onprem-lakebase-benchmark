@@ -5,7 +5,7 @@ import json
 import unittest
 from decimal import Decimal
 
-from archs.d4.d4_logic import dedupe_latest, debezium_decimal, order_values, parse_event
+from archs.d4.d4_logic import dedupe_latest, debezium_decimal, ns_timestamp, order_values, parse_event
 
 
 def decimal_payload(unscaled: int) -> str:
@@ -70,6 +70,26 @@ class D4LogicTest(unittest.TestCase):
         values = order_values(row)
         self.assertEqual(values[3], Decimal("9.99"))
         self.assertEqual(values[6].isoformat(), "2021-01-01T00:00:00.123456")
+
+    def test_ns_timestamp_uses_integer_divmod(self) -> None:
+        self.assertEqual(ns_timestamp(1_609_459_200_999_999_999).isoformat(), "2021-01-01T00:00:00.999999")
+
+    def test_delete_with_null_before_falls_back_to_kafka_key(self) -> None:
+        raw_value = json.dumps(
+            {
+                "payload": {
+                    "before": None,
+                    "after": None,
+                    "op": "d",
+                    "source": {"table": "orders", "ts_ms": 1, "commit_lsn": "1:1:1", "change_lsn": "1:1:1"},
+                }
+            }
+        )
+        raw_key = json.dumps({"payload": {"order_id": 99}})
+        event = parse_event(raw_value, "sqllb.bench_cdc.dbo.orders", 2, 10, raw_key)
+        self.assertIsNotNone(event)
+        self.assertEqual(event.pk, 99)
+        self.assertEqual(event.op, "d")
 
 
 if __name__ == "__main__":

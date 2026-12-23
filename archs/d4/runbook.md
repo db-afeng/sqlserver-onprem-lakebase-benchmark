@@ -4,7 +4,7 @@ D4 is the Databricks micro-batch path for group G1. It consumes the shared CAPTU
 
 ```
 bench_cdc CDC -> CAPTURE-MSK -> MSK sqllb.bench_cdc.dbo.{probe,orders}
-                    -> Databricks classic DBR 18 cluster sqllb-bench-d4-microbatch
+                    -> Databricks DBR 18 jobs compute (m6i.large driver + c6i.xlarge worker)
                     -> Delta lakebase_sqlserver_catalog.sqllb_d4.bronze_events
                     -> Lakebase sqllb-d4 bench.probe / bench.orders
 ```
@@ -17,8 +17,7 @@ bench_cdc CDC -> CAPTURE-MSK -> MSK sqllb.bench_cdc.dbo.{probe,orders}
 | Secret `sqllb-bench/lakebase/d4` and `.env` `LAKEBASE_D4_*` | AWS Secrets Manager and main checkout `.env` | `lakebase.sh` |
 | Secret scope `sqllb-bench`, key `lakebase-d4` | Databricks workspace secrets | `lakebase.sh`; consumed by Spark |
 | UC schema/volume/table `lakebase_sqlserver_catalog.sqllb_d4` | Unity Catalog | Spark job creates if missing |
-| Cluster `sqllb-bench-d4-microbatch` | Databricks classic dedicated DBR 18, one worker, on-demand, no autoscaling/spot | `control.sh` |
-| Streaming run | Databricks one-time job on the cluster | `control.sh start` / `outage-end` |
+| Streaming run + job cluster | Databricks DBR 18 jobs compute, `m6i.large` driver + one `c6i.xlarge` worker, on-demand, no autoscaling/spot, safety autotermination | `control.sh start` / `outage-end` |
 
 ## Apply Semantics
 
@@ -29,12 +28,14 @@ The Spark job reads Kafka with MSK IAM:
 - `kafka.sasl.jaas.config=shadedmskiam.software.amazon.msk.auth.iam.IAMLoginModule required;`
 - `kafka.sasl.client.callback.handler.class=shadedmskiam.software.amazon.msk.auth.iam.IAMClientCallbackHandler`
 
-Every micro-batch first appends raw records to `lakebase_sqlserver_catalog.sqllb_d4.bronze_events`, including tombstones. It then parses Debezium JSON envelopes, ignores null tombstones for apply, dedupes to the latest event per table/PK by `source.commit_lsn`, `source.change_lsn`, `source.ts_ms`, partition and offset, and applies:
+Every micro-batch parses Debezium JSON envelopes, ignores null tombstones for apply, dedupes to the latest event per table/PK by `source.commit_lsn`, `source.change_lsn`, `source.ts_ms`, partition and offset, and applies to Lakebase first:
 
 - `c`, `u`, `r`: `INSERT ... ON CONFLICT DO UPDATE`
 - `d`: `DELETE FROM bench.<table> WHERE pk = ?`
 
-The target tables are owned by native Postgres role `bench_apply` per contract §9. The role password is stored in AWS Secrets Manager, Databricks secret scope `sqllb-bench`, and the main `.env`; it is not printed. This build chooses native PG auth rather than OAuth because long-running Spark tasks need a stable credential and the secret can be rotated by rerunning `lakebase.sh setup`.
+After the Lakebase transaction succeeds, the batch MERGEs raw Kafka records to `lakebase_sqlserver_catalog.sqllb_d4.bronze_events` by `topic`, `partition`, and `offset`, including tombstones. Replays therefore re-apply idempotent Lakebase writes and do not duplicate bronze rows.
+
+The target tables are owned by native Postgres role `bench_apply` per contract §9. The role password is stored in AWS Secrets Manager, Databricks secret scope `sqllb-bench`, and the main `.env`; it is not printed. This is a documented deviation from OAuth because OAuth database tokens expire hourly and D4 runs long-lived streams. The native secret can be rotated by rerunning `lakebase.sh setup`.
 
 ## Control
 
@@ -42,16 +43,33 @@ The target tables are owned by native Postgres role `bench_apply` per contract �
 archs/d4/lakebase.sh setup
 archs/d4/lakebase.sh check
 
-archs/d4/control.sh start          # starts CAPTURE-MSK if needed, starts cluster, submits stream, waits for first micro-batch
-archs/d4/control.sh outage-start   # cancels stream only, cluster stays running
-archs/d4/control.sh outage-end     # submits stream again and waits for first micro-batch
+archs/d4/control.sh start          # checks CAPTURE-MSK is already running, submits jobs-compute stream, waits for heartbeat
+archs/d4/control.sh outage-start   # cancels stream/apply; the jobs-compute cluster terminates with the run
+archs/d4/control.sh outage-end     # submits stream again and waits for heartbeat
 archs/d4/control.sh status         # one-line JSON
-archs/d4/control.sh stop           # cancels stream and terminates cluster
+archs/d4/control.sh stop           # cancels stream; Databricks terminates the job cluster
 ```
 
-`D4_TRIGGER` controls Spark `processingTime`. Supported values used by the build smoke and harness are `1 second`, `5 seconds` and `10 seconds`. The default for G1 is `1 second`; the orchestrator runs the trigger sweep by setting `D4_TRIGGER`.
+`D4_TRIGGER` controls Spark `processingTime`. Supported values used by the build smoke and harness are `1 second`, `5 seconds` and `10 seconds`. The G1 harness always sets `D4_TRIGGER="1 second"` for `pi5` and `pi1`.
 
-The cluster reuses the instance profile produced by the parallel D3 task in `<state>/outputs/spark-msk-access.json`; D4 does not create another profile. `control.sh start` records the cluster cold-start time in `<state>/outputs/arch-d4.json`.
+The job cluster reuses the instance profile produced by the D3/shared access task in `<state>/outputs/spark-msk-access.json`; D4 does not create another profile. D4 never starts or stops CAPTURE-MSK itself. The G1 harness owns shared capture startup; D4 `start` only waits up to about 120 s for CAPTURE-MSK to already be running and fails with a clear message otherwise.
+
+`control.sh start` is idempotent: if the recorded Databricks run is `RUNNING` and the driver heartbeat is fresh, it logs a no-op and returns 0. The heartbeat is written by the Spark driver every 5 s and does not depend on new Kafka data.
+
+## Trigger Sweep
+
+The standalone trigger sweep config is `archs/d4/harness-trigger-sweep.yaml` and is also installed as `<state>/archs/D4/harness-trigger-sweep.yaml`.
+
+```sh
+sqllb-bench run --config /Users/alex.feng/Documents/db-projects/sqllb-bench-state/archs/D4/harness-trigger-sweep.yaml --profiles 1-6,8
+```
+
+It has no G1 group, starts/stops CAPTURE-MSK in `pre_run`/`post_run`, and runs two variants at the default SQL Server CDC polling interval 5 s:
+
+- `t5s`: `D4_TRIGGER="5 seconds"`
+- `t10s`: `D4_TRIGGER="10 seconds"`
+
+Profile 7 remains G1-only. D4 does not automatically add `loyalty_tier` to the Lakebase target; bronze keeps the raw field and target schema evolution is manual/G1-owned.
 
 ## Smoke
 
@@ -65,11 +83,12 @@ The smoke uses `bench_writer`, sleeps a random 0-5 seconds before each source wr
 
 ## Cost
 
-When stopped, D4 itself is intended to bill `$0/hr`: the Spark stream is cancelled, the cluster is terminated, and Lakebase can suspend after 300 seconds. Shared G1 MSK continues to bill under CAPTURE-MSK until the orchestrator tears it down. While running, the D4-specific estimate is the classic cluster plus active Lakebase CU usage; the fallback estimate in status is currently `$1.12/hr` for the cluster and is replaced by system billing during benchmark runs.
+When stopped, D4 itself is intended to bill `$0/hr`: the Spark run is cancelled, the jobs-compute cluster terminates, and Lakebase can suspend after 300 seconds. Shared G1 MSK continues to bill under CAPTURE-MSK until the orchestrator tears it down. While running, the D4-specific fallback estimate is about `$0.82/hr` for one `m6i.large` driver plus one `c6i.xlarge` worker, plus active Lakebase CU usage; system billing replaces this during benchmark runs.
 
 ## Known Quirks
 
 - The first start may read old retained topic events from offset 0 if the checkpoint volume is empty, which is expected for a new architecture target.
-- Replaying an uncommitted micro-batch can append duplicate raw records to bronze. Lakebase apply remains idempotent for the replayed batch via upsert/delete by key.
-- The micro-batch apply runs on the Spark driver through `psycopg`; this is intentionally simple and preserves one Postgres transaction per batch.
+- The micro-batch apply runs on the Spark driver through `psycopg` executemany and preserves one Postgres transaction per batch.
+- `failOnDataLoss=false` is intentional for retained shared topics and restart resilience. Correctness reconciliation catches any source/target divergence.
+- `psycopg[binary]==3.2.13` is installed as a pinned job library. A fully offline wheel in UC/workspace would remove the runtime PyPI dependency, but was not added in this fix round.
 
