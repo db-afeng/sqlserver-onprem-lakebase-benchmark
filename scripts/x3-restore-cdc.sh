@@ -11,7 +11,9 @@ RUN_LOG_BACKUP="${X3_RESTORE_LOG_BACKUP:-1}"
 mkdir -p "$(dirname "$OUT")"
 
 restore_sql="$(mktemp)"
+restore_output="$(mktemp)"
 chmod 600 "$restore_sql"
+chmod 600 "$restore_output"
 cat >"$restore_sql" <<'SQL'
 SET NOCOUNT ON;
 
@@ -135,8 +137,20 @@ END
 GO
 SQL
 
-sql_sa master <"$restore_sql"
+restore_ok=0
+for restore_attempt in $(seq 1 6); do
+  if sql_sa master <"$restore_sql" >"$restore_output" 2>&1; then
+    restore_ok=1
+    break
+  fi
+  sleep 10
+done
+cat "$restore_output"
 rm -f "$restore_sql"
+rm -f "$restore_output"
+if [ "$restore_ok" != "1" ]; then
+  exit 1
+fi
 
 before_session="$(sql_val sa bench_cdc "SELECT ISNULL(MAX(session_id), 0) FROM sys.dm_cdc_log_scan_sessions;")"
 before_scan_time="$(sql_val sa bench_cdc "SELECT ISNULL(CONVERT(varchar(33), MAX(COALESCE(end_time, start_time)), 127), '') FROM sys.dm_cdc_log_scan_sessions;")"
