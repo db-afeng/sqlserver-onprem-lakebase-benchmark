@@ -1,0 +1,88 @@
+[project]
+name = "sqllb-bench"
+version = "0.1.0"
+description = "Probe harness, workload generator, reconciliation, Lakebase manager and cost collector for the SQL Server -> Lakebase CDC benchmark"
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "boto3>=1.35",
+    "click>=8.1",
+    "databricks-sdk>=0.81.0",
+    "psycopg[binary]>=3.2",
+    "pydantic>=2.8",
+    "pymssql>=2.3.4",
+    "pyyaml>=6.0",
+]
+
+[project.scripts]
+sqllb-bench = "sqllb_bench.cli:main"
+
+[dependency-groups]
+dev = [
+    "boto3-stubs[ecs,s3,secretsmanager,ce,elbv2]>=1.35",
+    "mypy>=1.13",
+    "pytest>=8.3",
+    "pytest-timeout>=2.3",
+    "ruff>=0.8",
+    "types-protobuf>=5.0",
+    "types-pyyaml>=6.0",
+]
+
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+# The lockfile pins public PyPI. Behind a network that blocks pypi.org, keep the lock untouched and point the
+# build backend at a mirror instead:  UV_INDEX=<mirror-simple-url> uv sync --frozen
+[[tool.uv.index]]
+name = "pypi"
+url = "https://pypi.org/simple"
+default = true
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/sqllb_bench"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "S", "PL"]
+ignore = [
+    "PLR0913", # many-argument functions are fine for config-heavy orchestration code
+    "PLR2004", # magic numbers
+    "PLR0911",
+    "PLR0912",
+    "PLR0915",
+    "S608",    # SQL is built from validated identifiers (see sqlident.py), values are parameterised
+    "S603",    # subprocess calls use argument lists from operator-owned config
+    "RUF001",
+    "RUF003",
+    "S101",    # asserts are used for type narrowing of Optional state
+    "PLR0917", # keyword-heavy constructors
+    "SIM105",  # explicit try/except/pass reads clearer around driver close()
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S105", "S106", "S110", "S311", "S607", "PLC0415", "E501"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+warn_unreachable = true
+mypy_path = "src"
+packages = ["sqllb_bench"]
+
+[[tool.mypy.overrides]]
+module = ["pymssql", "pymssql.*"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "integration: needs Docker; starts throwaway SQL Server 2022 + postgres:16 containers (compose project sqllb-harness-test)",
+    "live: creates and purges the throwaway Lakebase project sqllb-harness-test (needs Databricks + AWS creds)",
+]
+addopts = "-ra -m \"not live\""
+timeout = 900

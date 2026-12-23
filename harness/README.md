@@ -1,0 +1,234 @@
+# sqllb-bench harness
+
+Measures end-to-end change latency, correctness and cost for each SQL Server → Lakebase architecture
+(`docs/01-architecture-options.md` §4, `docs/02-execution-contract.md` §3–§6). Python 3.12, managed with `uv`,
+CLI `sqllb-bench`.
+
+```sh
+cd harness
+uv sync --frozen
+uv run sqllb-bench --help
+```
+
+## 1. How the harness is laid out
+
+```
+             Mac ("on-prem")                                 AWS us-west-2, benchmark VPC (private subnets)
+ ┌──────────────────────────────────────────┐             ┌──────────────────────────────────────────────┐
+ │ sqllb-bench run  (coordinator)            │  ecs:RunTask│ ECS Fargate task "probe" (sqllb-bench agent) │
+ │  ├─ RUN_IN_PROGRESS marker, control.sh    │────────────▶│  ├─ probe writer ──▶ SQL Server dbo.probe     │
+ │  ├─ workload generator ──▶ bench_cdc +    │             │  │    (Mesh route to 172.28.0.10:1433)        │
+ │  │                          bench_ct      │             │  ├─ poller (~10 ms) ──▶ Lakebase bench.probe  │
+ │  ├─ reconcile (SQL Server vs Lakebase)    │   S3 session│  ├─ RTT sampler: SELECT 1 every 1 s           │
+ │  ├─ CU/state timeline (Databricks API)    │◀═══════════▶│  └─ commands: cold start, row-count watches  │
+ │  └─ cost (system.billing, Cost Explorer)  │  prefix     └──────────────────────────────────────────────┘
+ └──────────────────────────────────────────┘
+```
+
+* **The probe agent runs in AWS**, next to Lakebase, so a visibility check is a ~1–2 ms query. It writes probes to
+  SQL Server through the same tunnel the capture agents use and samples that tunnel's RTT continuously.
+* **The workload generator runs on the Mac**, next to SQL Server (like an on-prem app). Every operation is written
+  identically to `bench_cdc` and `bench_ct`.
+* **The Mac never needs inbound access.** It starts the task with `ecs:RunTask` (cluster `sqllb-bench`, task
+  definition `sqllb-bench-harness`, private subnets, no public IP) and overrides the container command to
+  `sqllb-bench agent --session-uri s3://sqllb-bench-harness-<acct>/sessions/<ARCH>/<run_id>/`. Everything else
+  flows through that S3 prefix:
+
+  | Object | Writer | Purpose |
+  |---|---|---|
+  | `spec.json` | Mac, once | run id, probe settings, connection **references** (never secrets) |
+  | `control.json` | Mac, on change | phase label, probing on/off, Lakebase connected, stop, queued commands |
+  | `status.json` | agent, every 5 s | READY / RUNNING / DRAINING / DONE / FAILED, counters, last RTT |
+  | `results/<cmd>.json` | agent | outcome of each command (raw/e2e cold start, row-count watch) |
+  | `latencies.csv`, `rtt.csv`, `events.csv` | agent, every 30 s + at exit | raw measurements |
+
+  The agent resolves credential references itself (task role: Secrets Manager read on `sqllb-bench/*`).
+  `--runner local` runs the same agent on a thread on the Mac (debugging, integration test).
+
+## 2. Measurement method
+
+**Probes** (`dbo.probe` in the arch's source DB, contract §3). One op per probe id is in flight at a time, cycling
+insert → update → delete (`probe.op_cycle`). Updates and deletes are only issued on rows whose previous op has been
+*observed* in the target, so "row gone" can never be satisfied by a row that never arrived.
+
+| Op | Visible when |
+|---|---|
+| insert | the row appears in the target |
+| update | the target row's `op_seq` reaches the new value |
+| delete | the row is gone from the target |
+
+* **Commit time** = midpoint of *send* and *commit-ack* on the agent's clock. Each probe is one autocommit statement
+  (`INSERT … OUTPUT inserted.db_commit_utc`), so the ack arrives after the commit. The error is half the RTT
+  asymmetry. `db_commit_utc` (`SYSUTCDATETIME()` in the same statement) is kept as a cross-check; it runs on the
+  Docker VM's clock, so a constant offset is clock skew, not latency.
+* **Clock**: one wall-clock anchor taken at start, then `time.monotonic_ns()`. Latency maths uses only monotonic
+  differences, so NTP steps cannot distort it.
+* **Visible time** = midpoint of the poll query that first saw the change. The poll runs every `probe.poll_interval_ms`
+  (10 ms) over all pending ids at once.
+* **Latency** = visible − commit estimate. Probes not visible within `probe.timeout_s` (30 min) are recorded as
+  `timeout`.
+* **Robustness**: a lost Lakebase connection (cold start, failover, idle kill) is logged in `events.csv` (`error`,
+  then `reconnect` with the downtime) and re-opened with backoff; pending probes simply wait. A failed SQL Server
+  write is recorded as `write_error`, and that row is never touched again.
+* **Tunnel RTT**: `SELECT 1` on its own connection every `probe.rtt_interval_ms`. p50/p95/p99 go into
+  `summary.json` next to every result.
+* Source timestamps are microsecond-clean (`db_commit_utc` is stored as `CAST(SYSUTCDATETIME() AS datetime2(6))`),
+  so apply engines that truncate and ones that round to `timestamp(6)` produce identical values.
+
+## 3. A run end to end (`sqllb-bench run`)
+
+```sh
+sqllb-bench run --arch x2 --config <state>/archs/X2/arch.yaml [--pollinginterval 5|1] [--profiles 1-8]
+```
+
+1. **Marker.** Refuses to start if `<state>/RUN_IN_PROGRESS` exists. Otherwise it creates the marker atomically
+   (`O_EXCL`) with arch, run_id, start time, agent title, pid and host.
+2. **Isolation.** Runs `control.sh stop` for every other directory in `<state>/archs/*/control.sh`, then
+   `control.sh start` for this arch. The scripts get `SQLLB_ARCH`, `SQLLB_STATE_DIR` and `SQLLB_RUN_ID`.
+3. **Per polling interval.** CDC archs run 5 s, then 1 s, unless `--pollinginterval` is given; CT archs run once.
+   Each pass gets its own result directory, `<run_id>-pi5` / `<run_id>-pi1`.
+   * `sp_cdc_change_job` on `bench_cdc` plus a capture-job restart. The value read back from `msdb.dbo.cdc_jobs`
+     is what `summary.json` records.
+   * Lakebase endpoint check (2–16 CU, 300 s suspend) and the CU/state timeline poller (every 5 s).
+   * Probe agent started and **preflight**: READY needs a successful `SELECT 1` through the Mesh route and a
+     Lakebase query, then ≥3 RTT samples. Arches with `check_nlb_health: true` (D2) also need a healthy NLB target.
+   * The profiles, each followed by **reconcile** (below).
+   * Agent stop, then drain (in-flight probes finish or time out), outputs downloaded, cost collected, then
+     `summary.json`, `notes.md` and `cost_detail.json` written.
+4. **Teardown.** `control.sh stop` for this arch, then the marker is removed.
+5. **On any failure** (including Ctrl-C) the probe task is stopped (`ecs:StopTask` if it doesn't exit), whatever
+   was collected is saved, `summary.json` gets `status: failed`, `FAILED.md` records the stage, cause and
+   traceback, this arch is stopped, and the marker is removed.
+
+### Profiles (`profiles:` in the arch config; defaults are the contract minimums)
+
+| # | Name | What the harness does | Profile-specific result fields |
+|---|---|---|---|
+| 1 | `idle` | 1 probe/s, no workload, 10 min | |
+| 2 | `steady` | 100 rows/s for 10 min, then 1,000 rows/s for 10 min, I/U/D 60/30/10, probes throughout | `phases[]` with per-rate latency and achieved rate |
+| 3 | `burst` | 50k-row insert in **one** transaction per DB. The agent watches `count(*)` over the id range (posted before the commit) | `burst.time_to_first_visible_s`, `time_to_last_visible_s` |
+| 4 | `hot_row` | 200 updates/s spread over 10 rows for 5 min | correctness (final state) |
+| 5 | `deletes` | seeds 10k rows (waits until visible), then deletes them in 1k-row txns; the agent watches for count = 0 | `deletes.time_to_last_delete_s` |
+| 6 | `outage` | 100 rows/s; after 60 s `control.sh outage_start` (default `stop`), 10 min later `outage_end` (default `start`), then 5 min more | `outage.catchup_s` (last pre-restore probe visible − restore time), `data_lost` |
+| 7 | `schema_change` | under 100 rows/s: `ALTER TABLE orders ADD loyalty_tier VARCHAR(16) NULL` on both DBs, optional `schema_change_hook`, then rows that use it; polls the target's columns | `schema_change.outcome`: `propagated_automatically` / `propagated_with_manual_steps` / `column_added_no_values_yet` / `not_propagated_pipeline_ok` / `pipeline_broken`. The column is dropped afterwards (`revert: true`) |
+| 8 | `coldstart` | 01 §4 items 1–5: (1) agent disconnects and the harness waits for `IDLE` with the apply engine running; (2) ≥3 raw cold starts (fresh connection + `SELECT 1` on suspended compute, from AWS); (3) end-to-end: a probe written while suspended, polled only after the commit; (4) scale up/down from the timeline in the steady and burst windows; (5) N/A if it never suspends. If it never suspends with the apply engine running, the apply path is stopped so (2) can still be measured; this is labelled | `coldstart.suspendability`, `raw_cold_start_ms[]`, `e2e_cold_start[]`, `scale_up_down` |
+
+**Reconcile** after every profile: wait until the cheap fingerprint (row count + `sum(op_seq|version)`) matches
+or `settle_timeout_s` passes, then compare per-row MD5 over a canonical string:
+
+* values joined with U+001F; NULL → `n`, otherwise `v` + text
+* integers as digits; decimals as `CAST(x AS decimal(38,2))`
+* datetimes `YYYY-MM-DD HH:MM:SS.ffffff`, rounded to `timestamp_precision` on both sides
+* strings (varchar and nvarchar) hashed as UTF-8: SQL Server uses
+  `HASHBYTES('MD5', CAST(… COLLATE Latin1_General_100_BIN2_UTF8 AS varchar(max)))`, Postgres uses
+  `md5(convert_to(…, 'UTF8'))`
+
+Mismatches are reported as missing, extra and different, with the differing columns for a sample. Columns only on
+one side (e.g. `loyalty_tier` that an engine did not propagate) are reported separately, and rows are compared
+over the common columns.
+
+**Cost** (`sqllb-bench cost --arch <id> --config … --run <run_id>` re-collects later; billing lags by hours):
+
+* **Databricks**: `system.billing.usage` × `list_prices` on sku + cloud + unit within the price window
+  (`pricing.effective_list.default`). Limited to this workspace (the table is account-wide), to rows tagged
+  `project`/`architecture`, or to the arch's Lakebase project (`billing_origin_product='LAKEBASE'`,
+  `usage_metadata.project_id`), plus any `cost.databricks_filters`. Hourly rows are prorated to the window. The
+  query runs on the existing *Serverless Starter Warehouse*.
+* **AWS**: Cost Explorer filtered by `project=sqllb-bench` + `architecture=<id>` (HOURLY if enabled, else DAILY
+  prorated). When there's no data yet, it falls back to `cost.aws_resources` price × hours × share, and the method
+  is labelled `estimate`.
+* **Normalization**:
+  * `per_hour_idle_usd` = always-on AWS $/h + non-Lakebase Databricks $/h + Lakebase idle $/h (0 if the compute
+    suspended, else min CU × CU price)
+  * `per_month_steady_usd` = the steady-state hourly rate × 730
+  * `per_million_changes_usd` = window total ÷ changes (workload rows + probes) × 10⁶
+
+## 4. Arch config (`templates/arch.example.yaml`)
+
+One YAML per architecture, kept in `<state>/archs/<ARCH>/arch.yaml` with a copy committed to the arch's PR.
+Credentials are **references** (`{value}` literal, `{env}` process env or main-checkout `.env`, `{secret, key}`
+AWS Secrets Manager). They are resolved in that order, so one ref works on the Mac (.env) and in ECS (Secrets
+Manager).
+
+| Key | Meaning |
+|---|---|
+| `arch`, `capture` | lowercase id; `cdc` → source DB `bench_cdc`, `ct` → `bench_ct` |
+| `source.host/port` | SQL Server as seen by the ECS agent (`172.28.0.10:1433`) |
+| `source.local_host/local_port` | SQL Server as seen by the Mac (workload, reconcile, polling interval) |
+| `source.user/password` | writer login refs (default `bench_writer`, `MSSQL_BENCH_WRITER_PASSWORD` / `sqllb-bench/sqlserver/bench-writer#password`) |
+| `source.admin_user/admin_password` | only for `sp_cdc_change_job` (default `sa` / `MSSQL_SA_PASSWORD`) |
+| `target.kind` | `lakebase` (default) or `postgres` (plain PG; integration test) |
+| `target.lakebase_project/branch/endpoint` | `sqllb-<id>` / `production` / `primary`; host resolved from the API if `target.host` is null |
+| `target.schema/probe_table/orders_table` | real target names (synced-table archs put their UC-derived names here) |
+| `target.user/password` | reader refs (default: the `bench_probe` role from `sqllb-bench/lakebase/<id>`) |
+| `control.script` | default `<state>/archs/<ARCH>/control.sh` |
+| `control.outage_start/outage_end` | control.sh args that cut/restore the apply path (default `stop`/`start`) |
+| `control.schema_change_hook/schema_revert_hook` | optional control.sh args for manual schema steps |
+| `probe.*` | rate (1/s), op cycle (`IUD`), poll interval (10 ms), timeouts, RTT interval |
+| `workload.*` | tick (50 ms → one txn per DB per tick), RNG seed, unicode notes |
+| `profiles.*` | durations / rates / sizes per profile (defaults = contract minimums) |
+| `reconcile.*` | settle timeout, poll, timestamp precision |
+| `cost.*` | warehouse id, estimate prices, extra billing filters, AWS resources for the estimate |
+| `runner.kind` | `ecs` (default) or `local` |
+
+`templates/control.sh` is the template for arch tasks: `start|stop|status` (required) and
+`outage-start|outage-end|schema-change` (optional).
+
+## 5. Result format (`<state>/results/<ARCH>/<run_id>/`, contract §6)
+
+| File | Content |
+|---|---|
+| `summary.json` | `arch, run_id, started_utc, ended_utc, capture, pollinginterval_s` (value in effect), `lakebase_project, harness_version` (git SHA), `rtt_ms{p50,p95,p99}`, `host` (Mac + Docker), `profiles[]`, `cost{window_hours, databricks_usd, aws_usd, method, per_hour_idle_usd, per_million_changes_usd, per_month_steady_usd}`. Also `status`, `preflight`, `lakebase_config`, `changes` |
+| `profiles[]` entries | `name, n, latency_ms{p50,p95,p99,max}, throughput_rows_s, correctness{source_rows, target_rows, missing, extra, different, settled, settle_s, tables[]}, notes`, `latency_by_op`, `timeouts`, `cu{cu_min, cu_max, states, suspended_s}`, plus the profile-specific fields above |
+| `latencies.csv` | `probe_id, profile, op, commit_est_utc, visible_utc, latency_ms` (contract columns first), then `op_seq, send_utc, ack_utc, db_commit_utc, write_rtt_ms, detect_poll_ms, status, cold` |
+| `rtt.csv` | `ts_utc, rtt_ms, ok, phase, error` |
+| `cu_timeline.csv` | `ts_utc, current_state` (ACTIVE / IDLE = suspended / INIT / DEGRADED), `pending_state, min_cu, max_cu, suspend_timeout_s, last_active_time, cu_fields, error` |
+| `workload.log` | per-second achieved rate, `phase-end` lines with `rate_accuracy_pct`, burst/delete/schema events |
+| `notes.md` | anomalies and caveats in plain language |
+| also | `events.csv` (connection errors/reconnects), `agent_status.json`, `agent_commands.json`, `cost_detail.json`, `run.log`, `FAILED.md` on failure |
+
+Latency stats include `status=ok` probes only. Timeouts and write errors are counted separately. Percentiles use
+linear interpolation (numpy's default).
+
+**Lakebase CU caveat:** the API exposes compute state and the configured CU limits, but no instantaneous CU. So
+`cu_min`/`cu_max` are the configured limits, any CU-like status field is kept verbatim in `cu_fields`, and
+CU-hours (billed as DBU) come from `system.billing.usage`.
+
+## 6. Other commands
+
+| Command | Purpose |
+|---|---|
+| `sqllb-bench set-polling-interval <s>` | `sys.sp_cdc_change_job` on `bench_cdc`, restarts the capture job, prints before/after |
+| `sqllb-bench lakebase create --arch <id> [--suffix s]` | project `sqllb-<id>[-s]` (2–16 CU, scale-to-zero, 300 s), native login, enforced and read back; bench schema + tables; roles `bench_apply` (owns the schema) and `bench_probe` (read-only); passwords to Secrets Manager `sqllb-bench/lakebase/<id>` and the main `.env` (`LAKEBASE_<ID>_*`), never printed |
+| `sqllb-bench lakebase delete --project … [--purge] --yes` | soft delete keeps the id reserved for 7 days; `--purge` frees it now |
+| `sqllb-bench lakebase status|timeline --project …` | endpoint check / CU-state timeline to CSV |
+| `sqllb-bench agent --session-uri …` | the ECS entrypoint |
+| `sqllb-bench smoke` / `ecs-smoke` | TCP + optional `SELECT 1` to SQL Server, locally or as a one-off ECS task through the Mesh route |
+| `sqllb-bench rtt`, `workload`, `reconcile` | standalone tools (the workload refuses to run while another run's marker exists) |
+
+## 7. Deploy (stack `infra/stacks/harness`)
+
+```sh
+cd infra/stacks/harness && export TF_VAR_owner=alex.feng@databricks.com
+terraform init && terraform apply
+terraform output -json > <state>/outputs/harness.json
+harness/scripts/build-push.sh        # linux/arm64 image → ECR :<sha> and :latest
+uv run --directory harness sqllb-bench ecs-smoke
+```
+
+See `infra/stacks/harness/README.md`. Nothing runs between runs; the task exists only during a run.
+
+## 8. Tests and gates
+
+```sh
+uv run ruff check . && uv run ruff format --check . && uv run mypy      # lint, format, strict types
+uv run pytest tests/unit                                               # pure logic, no I/O
+uv run pytest tests/integration    # throwaway SQL Server 2022 (Agent, CDC, CT) + postgres:16, compose project
+                                   # sqllb-harness-test on 127.0.0.1:14339/15439; torn down afterwards
+uv run pytest -m live tests/live -s  # creates and purges the throwaway Lakebase project sqllb-harness-test
+```
+
+The integration test uses a tiny local "apply engine" that mirrors source to target and can be paused through a
+flag file. It covers probes and RTT, a forced reconnect, cross-engine hash equality (NULL / empty / unicode /
+decimals / 7-digit `datetime2`), matched and mismatched reconcile, `set-polling-interval` against a real CDC
+capture job, and a short end-to-end `run` of all eight profiles with a fake `control.sh`.
