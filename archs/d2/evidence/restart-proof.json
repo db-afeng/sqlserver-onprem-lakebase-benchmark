@@ -1,0 +1,141 @@
+{
+  "stopped_utc": "2026-12-23T04:30:37Z",
+  "writes_while_stopped_utc": "2026-12-23T04:30:37Z",
+  "writes": [
+    "insert probe 9000800023799",
+    "update orders 9100000002"
+  ],
+  "visible_while_stopped": 0,
+  "arrived_after_start_utc": "2026-12-23T04:33:14Z",
+  "start_to_visible_s": 125,
+  "lfc_start_update": {
+    "update_id": "564c63e1-6ebe-4aca-b4fc-352f470d03cb",
+    "state": "RUNNING",
+    "cause": "API_CALL",
+    "full_refresh": false,
+    "full_refresh_selection": null,
+    "refresh_selection": null
+  },
+  "sync_start_update": {
+    "update_id": "3898a0bf-7f90-4de4-aa2b-225fa4d4eaf6",
+    "state": "RUNNING",
+    "cause": "API_CALL",
+    "full_refresh": false,
+    "full_refresh_selection": null,
+    "refresh_selection": null
+  },
+  "extractor_snapshot_flow_events_in_start_update": 0,
+  "extractor_messages": [
+    "CDC extraction is IN_PROGRESS, running for 0 minutes. Zero snapshots are pending."
+  ],
+  "delta_commits_after_stop": {
+    "probe": [
+      {
+        "v": 20,
+        "op": "MERGE",
+        "ts": "2026-12-23T04:33:04.000Z",
+        "metrics": {
+          "numTargetRowsCopied": "0",
+          "numTargetRowsDeleted": "0",
+          "numTargetFilesAdded": "1",
+          "numTargetBytesAdded": "6476",
+          "numTargetBytesRemoved": "0",
+          "numTargetDeletionVectorsAdded": "0",
+          "numTargetRowsMatchedUpdated": "0",
+          "numTargetRowsInserted": "1",
+          "numTargetRowsMatchedDeleted": "0",
+          "numTargetDeletionVectorsUpdated": "0",
+          "numTargetRowsUpdated": "0",
+          "numOutputRows": "1",
+          "numTargetDeletionVectorsRemoved": "0",
+          "numTargetRowsNotMatchedBySourceUpdated": "0",
+          "numTargetChangeFilesAdded": "0",
+          "numSourceRows": "1",
+          "numTargetFilesRemoved": "0",
+          "numTargetRowsNotMatchedBySourceDeleted": "0"
+        }
+      }
+    ],
+    "orders": [
+      {
+        "v": 17,
+        "op": "MERGE",
+        "ts": "2026-12-23T04:33:06.000Z",
+        "metrics": {
+          "numTargetRowsCopied": "0",
+          "numTargetRowsDeleted": "0",
+          "numTargetFilesAdded": "1",
+          "numTargetBytesAdded": "7830",
+          "numTargetBytesRemoved": "0",
+          "numTargetDeletionVectorsAdded": "1",
+          "numTargetRowsMatchedUpdated": "1",
+          "numTargetRowsInserted": "0",
+          "numTargetRowsMatchedDeleted": "0",
+          "numTargetDeletionVectorsUpdated": "0",
+          "numTargetRowsUpdated": "1",
+          "numOutputRows": "1",
+          "numTargetDeletionVectorsRemoved": "0",
+          "numTargetRowsNotMatchedBySourceUpdated": "0",
+          "numTargetChangeFilesAdded": "1",
+          "numSourceRows": "1",
+          "numTargetFilesRemoved": "0",
+          "numTargetRowsNotMatchedBySourceDeleted": "0"
+        }
+      },
+      {
+        "v": 18,
+        "op": "OPTIMIZE",
+        "ts": "2026-12-23T04:33:09.000Z",
+        "metrics": {}
+      }
+    ]
+  },
+  "before": {
+    "recorded_utc": "2026-12-23T04:30:07Z",
+    "partitions": [
+      "orders:24749:__db_user_362710629191602.partition_24744",
+      "orders_pkey:24754:__db_user_362710629191602.__db_tmp_a71547c9-73cd-497b-9f91-b6caa6817268_pkey",
+      "probe:24722:__db_user_362710629191602.partition_24717",
+      "probe_pkey:24725:__db_user_362710629191602.__db_tmp_5de46d5f-72a2-47b8-8be9-276d558e97e2_pkey"
+    ],
+    "lfc_snapshot_dirs": [
+      "T_IbvKTTMQYi4_1_901578250/1797998066820",
+      "T_IbvKTTMQYi4_1_965578478/1797998066820"
+    ],
+    "delta_version": {
+      "probe": 19,
+      "orders": 16
+    },
+    "sync_processed_version": {
+      "probe": 19,
+      "orders": 15
+    }
+  },
+  "after": {
+    "recorded_utc": "2026-12-23T04:33:43Z",
+    "partitions": [
+      "orders:24749:__db_user_362710629191602.partition_24744",
+      "orders_pkey:24754:__db_user_362710629191602.__db_tmp_a71547c9-73cd-497b-9f91-b6caa6817268_pkey",
+      "probe:24722:__db_user_362710629191602.partition_24717",
+      "probe_pkey:24725:__db_user_362710629191602.__db_tmp_5de46d5f-72a2-47b8-8be9-276d558e97e2_pkey"
+    ],
+    "lfc_snapshot_dirs": [
+      "T_IbvKTTMQYi4_1_901578250/1797998066820",
+      "T_IbvKTTMQYi4_1_965578478/1797998066820"
+    ],
+    "sync_processed_version": {
+      "probe": 20,
+      "orders": 17
+    }
+  },
+  "verdict": {
+    "lfc_start_not_full_refresh": true,
+    "no_new_lfc_snapshot": true,
+    "delta_incremental_only": true,
+    "sync_not_full_refresh": true,
+    "postgres_partitions_same": true,
+    "sync_version_advanced": true,
+    "stopped_window_arrived": true,
+    "pass": true
+  }
+}

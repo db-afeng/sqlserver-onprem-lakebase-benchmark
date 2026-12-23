@@ -6,7 +6,10 @@ name: sqllb-onprem
 
 services:
   sqlserver:
-    image: mcr.microsoft.com/mssql/server:2022-latest
+    # Pinned to the digest of the image the running container uses (2022 CU28,
+    # 16.0.4335.5) so every rebuild gets the same bytes. To upgrade, change the
+    # tag and digest together, outside a run window.
+    image: mcr.microsoft.com/mssql/server:2022-latest@sha256:aa8b3d8c1fcfbc2613c30c9f47df4cdb83cca7d1af3793809be23d9268dc8aff
     platform: linux/amd64 # amd64-only image; runs under Rosetta on Apple Silicon
     container_name: sqllb-sqlserver
     hostname: sqllb-sqlserver
@@ -38,7 +41,7 @@ services:
     # Remote-managed tunnel "onprem-sqlserver"; its private network route is
     # 172.28.0.0/24 (scripts/cloudflare/setup.sh). The token arrives as a compose
     # secret sourced from the environment, so it isn't in `docker inspect` env.
-    image: cloudflare/cloudflared:2026.12.2
+    image: cloudflare/cloudflared:2026.12.2@sha256:1984c699f48667554b8249e4f4953bf3d217ec20a9f6974a3770fb79712087e4
     container_name: sqllb-cloudflared
     # --protocol http2: QUIC (UDP 7844) times out through Docker Desktop's NAT
     # (cloudflared precheck: "QUIC connection failed", suggested_protocol=http2).

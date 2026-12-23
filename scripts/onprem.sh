@@ -2,8 +2,12 @@
 # Control helper for the "on-prem" SQL Server + cloudflared on the Mac
 # (compose project sqllb-onprem, onprem/compose.yaml).
 #
-#   scripts/onprem.sh up                  start containers (generates missing passwords
-#                                         into .env on first run), init DBs, keep-awake on
+#   scripts/onprem.sh up                  preflight, then start containers (generates missing
+#                                         passwords into .env on first run), init DBs, keep-awake on
+#   scripts/onprem.sh preflight           refuse (exit 1) if a native macOS cloudflared is attached
+#                                         to the tunnel or installed as a launchd service, more than
+#                                         one connector serves it, or the Cloudflare account fails
+#                                         the Free-plan check (status.sh plan --pre-start)
 #   scripts/onprem.sh down                stop and remove containers (named volume kept),
 #                                         keep-awake off
 #   scripts/onprem.sh status              containers, SQL Server/Agent, capture job, tunnel
@@ -20,7 +24,8 @@
 #   scripts/onprem.sh reset --yes         DROP both databases and re-init (destructive)
 #
 # Secrets are read from the main checkout's .env at runtime (scripts/lib/env.sh),
-# passed to containers via the environment (never argv) and never printed.
+# passed to containers and tools via the environment or files (never argv) and
+# never printed.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -116,7 +121,31 @@ cmd_keepawake() {
   esac
 }
 
+# Two read-only checks, both run before anything starts (so --pre-start: the
+# Docker cloudflared and the relay may not be running yet):
+# 1. The Docker cloudflared must be the tunnel's only connector (docs/02 §8). A
+#    native macOS one can't reach 172.28.0.10 and blackholes part of the
+#    traffic, so refuse while one is attached or its launchd service is installed.
+# 2. The Cloudflare account must still be within the Free plan
+#    (status.sh plan; scripts/cloudflare/README.md, "Staying on the Free plan").
+cmd_preflight() {
+  if ! "$HERE/cloudflare/status.sh" connectors --pre-start; then
+    log "REFUSING to start: the tunnel connector check failed (above). For a native macOS cloudflared, see"
+    log "  scripts/cloudflare/README.md, section C (sudo cloudflared service uninstall), then check with"
+    log "  scripts/cloudflare/status.sh connectors."
+    return 1
+  fi
+  log "preflight ok: no native cloudflared connector or launchd service, at most one connector"
+  if ! "$HERE/cloudflare/status.sh" plan --pre-start; then
+    log "REFUSING to start: the Cloudflare account failed the Free-plan check (above)."
+    log "  Fix each FAIL (scripts/cloudflare/README.md, \"Staying on the Free plan\"), then re-run."
+    return 1
+  fi
+  log "preflight ok: Cloudflare account within the Free plan"
+}
+
 cmd_up() {
+  cmd_preflight || exit 1
   ensure_passwords
   log "docker compose up (project sqllb-onprem)"
   compose up -d
@@ -248,36 +277,41 @@ cmd_record() {
 
 # Mirror the credentials cloud-side capture/harness components need. JSON shape
 # follows the AWS DMS / RDS secret convention (username, password, host, port).
+# jq reads the password from the environment (env[$pwvar]; env_load exported it)
+# and the request reaches the AWS CLI as a 0600 input file (aws_json), so no
+# secret value is ever on a process's argv.
 cmd_secrets() {
   load_secrets
   env_require MSSQL_BENCH_READER_PASSWORD MSSQL_BENCH_WRITER_PASSWORD
-  local name user pw desc
+  local name user pwvar desc
+  # shellcheck disable=SC2016 # jq program text; $u/$pwvar are jq variables
+  local def_secret='def secret: {engine: "sqlserver", host: "172.28.0.10", port: 1433, username: $u,
+    password: env[$pwvar], dbname_cdc: "bench_cdc", dbname_ct: "bench_ct",
+    jdbc_options: "encrypt=true;trustServerCertificate=true"} | tojson;'
   for user in bench_reader bench_writer; do
     name="sqllb-bench/sqlserver/${user//_/-}"
-    if [ "$user" = bench_reader ]; then pw="$MSSQL_BENCH_READER_PASSWORD"; desc="SQL Server capture login (Debezium, DMS, LFC)"
-    else pw="$MSSQL_BENCH_WRITER_PASSWORD"; desc="SQL Server writer login (probe harness, workload)"; fi
-    local secret
-    secret="$(jq -nc --arg u "$user" --arg p "$pw" '{engine: "sqlserver", host: "172.28.0.10", port: 1433,
-      username: $u, password: $p, dbname_cdc: "bench_cdc", dbname_ct: "bench_ct",
-      jdbc_options: "encrypt=true;trustServerCertificate=true"}')"
+    if [ "$user" = bench_reader ]; then pwvar=MSSQL_BENCH_READER_PASSWORD; desc="SQL Server capture login (Debezium, DMS, LFC)"
+    else pwvar=MSSQL_BENCH_WRITER_PASSWORD; desc="SQL Server writer login (probe harness, workload)"; fi
     if aws secretsmanager describe-secret --profile "$AWS_PROFILE_BENCH" --region "$AWS_REGION_BENCH" --secret-id "$name" >/dev/null 2>&1; then
-      jq -nc --arg id "$name" --arg s "$secret" '{SecretId: $id, SecretString: $s}' \
+      jq -nc --arg id "$name" --arg u "$user" --arg pwvar "$pwvar" "$def_secret"'
+          {SecretId: $id, SecretString: secret}' \
         | aws_json secretsmanager put-secret-value >/dev/null
       log "updated $name"
     else
-      jq -nc --arg n "$name" --arg s "$secret" --arg d "$desc" '{Name: $n, Description: $d, SecretString: $s,
-        Tags: [{Key: "project", Value: "sqllb-bench"}, {Key: "owner", Value: "alex.feng@databricks.com"},
-               {Key: "Owner", Value: "alex.feng@databricks.com"}, {Key: "architecture", Value: "shared"},
-               {Key: "managed_by", Value: "script"}]}' \
+      jq -nc --arg n "$name" --arg d "$desc" --arg u "$user" --arg pwvar "$pwvar" "$def_secret"'
+          {Name: $n, Description: $d, SecretString: secret,
+           Tags: [{Key: "project", Value: "sqllb-bench"}, {Key: "owner", Value: "alex.feng@databricks.com"},
+                  {Key: "Owner", Value: "alex.feng@databricks.com"}, {Key: "architecture", Value: "shared"},
+                  {Key: "managed_by", Value: "script"}]}' \
         | aws_json secretsmanager create-secret >/dev/null
       log "created $name"
     fi
   done
-  unset pw secret
 }
 
 case "${1:-}" in
   up) cmd_up ;;
+  preflight) cmd_preflight ;;
   down) cmd_down ;;
   status) cmd_status ;;
   init) cmd_init ;;
@@ -289,5 +323,5 @@ case "${1:-}" in
   logbackup) cmd_logbackup ;;
   record) cmd_record ;;
   reset) cmd_reset "${2:-}" ;;
-  *) sed -n '2,23p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 1 ;;
+  *) sed -n '2,28p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac

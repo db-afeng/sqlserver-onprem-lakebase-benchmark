@@ -1,0 +1,29 @@
+== start 2026-12-23T04:37:07Z
+2026-12-23T04:37:07Z control.sh d5: start
+2026-12-23T04:37:09Z control.sh d5: starting SDP pipeline sqllb-bench-d5-auto-cdc (0ebcb411-addf-41e3-85b2-46cc3954b380)
+2026-12-23T04:37:44Z control.sh d5: SDP pipeline sqllb-bench-d5-auto-cdc RUNNING
+2026-12-23T04:37:48Z control.sh d5: starting synced-table pipeline (771f9d92-b8ef-4703-abb7-261c8dfc23ac)
+2026-12-23T04:38:23Z control.sh d5: synced-table pipeline RUNNING
+2026-12-23T04:38:24Z control.sh d5: ECS sqllb-bench-d5-debezium desired 1
+2026-12-23T04:39:51Z control.sh d5: Debezium Server streaming
+start rc=0 took 164s
+{"arch":"d5","state":"running","ecs":{"desired":1,"running":1,"pending":0,"cluster":"sqllb-bench-d5","service":"sqllb-bench-d5-debezium"},"sdp_pipeline":{"id":"0ebcb411-addf-41e3-85b2-46cc3954b380","state":"RUNNING"},"synced_pipeline":{"id":"771f9d92-b8ef-4703-abb7-261c8dfc23ac","state":"RUNNING","orders_table":"SYNCED_TABLE_ONLINE_CONTINUOUS_UPDATE"},"lakebase_endpoint":{"project":"sqllb-d5","state":"ACTIVE"}}
+status exit=0
+== reconcile before smoke (catch-up across the capture restore)
+{"probe": {"source_rows": 5, "target_rows": 6, "missing": [], "extra": [1798000723001], "different": []}, "orders": {"source_rows": 5, "target_rows": 3, "missing": [1798000723101, 1798000723102], "extra": [], "different": []}}
+reconcile exit=1
+== smoke 2026-12-23T04:40:46Z
+{"phase": "insert", "visible": 10, "of": 10}
+{"phase": "update", "visible": 10, "of": 10}
+{"phase": "delete", "visible": 10, "of": 10}
+smoke exit=0
+== reconcile after smoke
+{"probe": {"source_rows": 5, "target_rows": 5, "missing": [], "extra": [], "different": []}, "orders": {"source_rows": 3, "target_rows": 3, "missing": [], "extra": [], "different": []}}
+reconcile exit=0
+== stop 2026-12-23T04:42:56Z
+2026-12-23T04:42:56Z control.sh d5: stop
+2026-12-23T04:42:56Z control.sh d5: ECS sqllb-bench-d5-debezium desired 0
+2026-12-23T04:43:17Z control.sh d5: stopping SDP pipeline sqllb-bench-d5-auto-cdc (0ebcb411-addf-41e3-85b2-46cc3954b380)
+2026-12-23T04:43:24Z control.sh d5: stopping synced-table pipeline (771f9d92-b8ef-4703-abb7-261c8dfc23ac)
+{"arch":"d5","state":"stopped","ecs":{"desired":0,"running":0,"pending":0,"cluster":"sqllb-bench-d5","service":"sqllb-bench-d5-debezium"},"sdp_pipeline":{"id":"0ebcb411-addf-41e3-85b2-46cc3954b380","state":"IDLE"},"synced_pipeline":{"id":"771f9d92-b8ef-4703-abb7-261c8dfc23ac","state":"IDLE","orders_table":"SYNCED_TABLE_ONLINE_PIPELINE_FAILED"},"lakebase_endpoint":{"project":"sqllb-d5","state":"ACTIVE"}}
+status exit=3

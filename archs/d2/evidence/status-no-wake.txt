@@ -1,0 +1,42 @@
+# archs/d2/tests/test-status-no-wake.sh, 2026-12-23 (review item B1)
+
+sc-ok
+lakebase before: IDLE 05:09:39Z
+PASS  empty cache: status exits 0 or 3 (rc=3)
+PASS  empty cache: no get-synced-table call
+PASS  empty cache: no Postgres credential / psql
+PASS  empty cache: sync pipeline id resolved from the pipeline list
+PASS  empty cache: status JSON has no synced-table states
+PASS  outputs only: no get-synced-table call
+PASS  outputs only: sync id taken from outputs (no synced-table list lookup)
+PASS  control: status --tables is the only path that calls get-synced-table
+databricks/psql calls made by plain status with an empty cache (case 1):
+  --profile sqlserver-lakebase pipelines list-pipelines --filter name LIKE 'sqllb-bench-d2-lfc' -o json
+  --profile sqlserver-lakebase pipelines list-pipelines --filter name LIKE 'Synced table: sqllb_d2_lakebase.bench.%' -o json
+  --profile sqlserver-lakebase pipelines get 0ac910ba-3d8b-418d-9bec-daa500f23618 -o json
+  --profile sqlserver-lakebase pipelines get 88b915ee-b75f-4df4-9ab3-51ee5c13e634 -o json
+  --profile sqlserver-lakebase postgres list-endpoints projects/sqllb-d2/branches/production -o json
+  --profile sqlserver-lakebase postgres get-endpoint projects/sqllb-d2/branches/production/endpoints/primary -o json
+ALL PASS
+lakebase after (+20 s): IDLE 05:10:15Z
+
+lakebase re-checked 05:10:53Z: IDLE
+
+# PR #6 polish, 2026-12-23T11:12Z: from stopped, plain status keeps Lakebase IDLE (head before commit: 538991d + working tree)
+pipelines: LFC IDLE, sync IDLE
+lakebase before: IDLE 11:12:37Z (postgres get-endpoint)
+$ <state>/archs/D2/control.sh status
+{"arch":"D2","ts":"2026-12-23T11:12:41Z","running":false,"applying":false,"lfc":{"pipeline_id":"0ac910ba-3d8b-418d-9bec-daa500f23618","state":"IDLE","health":null,"run_mode":"default","update":{"update_id":"8020abbf-f288-4a70-93cb-a0482b4a5021","state":"CANCELED"}},"sync":{"pipeline_id":"88b915ee-b75f-4df4-9ab3-51ee5c13e634","state":"IDLE","update":{"update_id":"a111d9c7-0e9f-4aeb-924b-741b7d0d2095","state":"CANCELED"},"tables":{"probe":null,"orders":null}},"lakebase":{"endpoint":"projects/sqllb-d2/branches/production/endpoints/primary","state":"IDLE","min_cu":2,"max_cu":16,"suspend":"300s"}}
+exit=3
+lakebase after (+0 s): IDLE 11:12:42Z (postgres get-endpoint)
+$ archs/d2/tests/test-status-no-wake.sh   (live read-only, logging CLI shim, empty cache)
+PASS  empty cache: status exits 0 or 3 (rc=3)
+PASS  empty cache: no get-synced-table call
+PASS  empty cache: no Postgres credential / psql
+PASS  empty cache: sync pipeline id resolved from the pipeline list
+PASS  empty cache: status JSON has no synced-table states
+PASS  outputs only: no get-synced-table call
+PASS  outputs only: sync id taken from outputs (no synced-table list lookup)
+PASS  control: status --tables is the only path that calls get-synced-table
+ALL PASS
+lakebase after (+30 s more): IDLE 11:13:26Z (postgres get-endpoint)

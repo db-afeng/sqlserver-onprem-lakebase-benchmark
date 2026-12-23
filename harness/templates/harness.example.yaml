@@ -1,0 +1,143 @@
+# sqllb-bench harness config template. Install as <state>/archs/<ARCH>/harness.yaml (commit a copy in the arch's PR)
+# and check it with: <state>/tools/validate-harness-config.sh <state>/archs/<ARCH>/harness.yaml
+# Schema + field reference: <state>/tools/harness-config-schema.md. Unknown keys are errors (typos fail).
+# Every credential is a *reference* ({value|env|secret,key}); never put a secret value in this file.
+# Resolution order: value -> process env / main checkout .env (Mac) -> AWS Secrets Manager (ECS probe task).
+arch: x2                      # d2 | d3 | d4 | d5 | x1 | x2 | x3 (lowercase id)
+capture: cdc                  # cdc -> source DB bench_cdc ; ct -> bench_ct (D2)
+capture_agent: null           # null = from capture (cdc -> cdc_capture_job, ct -> change_tracking); X3: log_reader_agent
+description: Debezium Server (ECS, JDBC sink) -> Lakebase
+databricks_profile: sqlserver-lakebase
+aws_profile: aws-sandbox-field-eng_databricks-sandbox-admin
+region: us-west-2
+check_nlb_health: false       # true for D2 (LFC reaches SQL Server through the NLB)
+
+caveats:                      # plain-language caveats; copied into summary.json and the results page
+  - Debezium Server JDBC sink has weaker delivery semantics than Kafka Connect; target writes are idempotent upserts.
+
+# The tuned knob: the whole suite runs once per variant, in this order; results go to <run_id>-<variant>/.
+# Omit for the default: CDC capture job -> {pi5: {pollinginterval_s: 5}, pi1: {pollinginterval_s: 1}} (set by the
+# harness itself); CT / Log Reader Agent -> {default: {}}. Profile 7 runs only in the LAST variant.
+variants:
+  pi5: {pollinginterval_s: 5, description: CDC capture job pollinginterval 5 s (default)}
+  pi1: {pollinginterval_s: 1, description: CDC capture job pollinginterval 1 s (tuned)}
+  # Examples: X3   x3-lowlat: {env: {X3_VARIANT: lowlat}}
+  #                x3-batch:  {env: {X3_VARIANT: batch}, commands: [[stop], [prepare], [start]]}
+  #           D2   default: {commands: [[runmode, default]]}
+  #                speed:   {commands: [[runmode, speed]], reset_commands: [[runmode, default]]}
+
+pre_run: []                   # hooks before control.sh start, e.g. X3: [[prepare]]; a list = control.sh args,
+post_run: []                  # or {exec: [script, args...], timeout_s, check}. post_run runs after stop, also on failure
+
+# group:                      # only G1 members (D3, D4, X1): measured together against one capture
+#   name: G1
+#   members: [d3, d4, x1]
+#   shared: [CAPTURE-MSK]     # started before the members, never stopped as "another architecture"
+
+metrics:                      # optional CloudWatch metrics summarised per profile (avg/max/min) into summary.json
+  cloudwatch: []
+  # - {namespace: AWS/DMS, name: CDCLatencyTarget, stat: Average, period_s: 60,
+  #    dimensions: {ReplicationInstanceIdentifier: sqllb-bench-x3, ReplicationTaskIdentifier: "${X3_TASK_ID}"}}
+
+source:
+  host: 172.28.0.10           # as seen by the ECS probe agent (Mesh route)
+  port: 1433
+  local_host: localhost       # as seen by the Mac (workload, reconcile, polling interval)
+  local_port: 1433
+  user: {value: bench_writer}
+  password: {env: MSSQL_BENCH_WRITER_PASSWORD, secret: sqllb-bench/sqlserver/bench-writer, key: password}
+  admin_user: {value: sa}     # only for sp_cdc_change_job (set-polling-interval)
+  admin_password: {env: MSSQL_SA_PASSWORD}
+  cdc_database: bench_cdc
+  ct_database: bench_ct
+  schema: dbo
+  probe_table: probe
+  orders_table: orders
+
+target:
+  kind: lakebase              # lakebase | postgres (postgres = plain PG, used by the integration test)
+  lakebase_project: sqllb-x2
+  branch: production
+  endpoint: primary
+  host: null                  # null -> resolved from the Lakebase API (status.hosts.host)
+  port: 5432
+  database: databricks_postgres
+  schema: bench               # synced-table archs: put the real UC-derived names here
+  probe_table: probe
+  orders_table: orders
+  user: {env: LAKEBASE_X2_PROBE_USER, secret: sqllb-bench/lakebase/x2, key: probe_username}
+  password: {env: LAKEBASE_X2_PROBE_PASSWORD, secret: sqllb-bench/lakebase/x2, key: probe_password}
+  sslmode: require
+
+control:
+  script: null                # null -> <state>/archs/<ARCH>/control.sh
+  outage_start: [stop]        # args for control.sh that cut the apply path (profile 6, cold-start fallback)
+  outage_end: [start]
+  schema_change_hook: null    # arch-specific steps AFTER the harness hook (ADD COLUMN + capture instance dbo_orders_v2)
+  schema_revert_hook: null    # arch-specific steps after the harness restore (runs in the teardown)
+  start_timeout_s: 1800
+  stop_timeout_s: 900
+
+probe:
+  rate_per_s: 1.0
+  op_cycle: IUD               # round-robin insert/update/delete probes
+  poll_interval_ms: 10
+  timeout_s: 1800
+  drain_timeout_s: 900
+  rtt_interval_ms: 1000
+
+# Warm-up, once per variant after control.sh start (and the variant's commands), before the first measured profile:
+# the probe agent writes `rows` probe inserts, each `interval_s` after the previous one and only once that one is
+# visible in the target. Absorbs a one-off first-change cost (DMS table mapping, a cold first micro-batch). The
+# rows are flagged warmup=1 in latencies.csv and excluded from all stats and `changes`; summary.json `warmup`
+# records first_visible_ms (the first change after start). Not visible within timeout_s -> FAILED.md stage warmup.
+warmup:
+  enabled: true
+  rows: 3
+  interval_s: 5
+  timeout_s: 600
+
+workload:
+  batch_interval_ms: 50       # one transaction per DB per 50 ms tick
+  seed: 20261223
+
+profiles:                     # contract §4 minimums are the defaults; shorten only for smoke runs
+  idle: {duration_s: 600}
+  steady:
+    phases: [{rate: 100, duration_s: 600}, {rate: 1000, duration_s: 600}]
+    mix: {insert: 60, update: 30, delete: 10}
+  burst: {rows: 50000, drain_timeout_s: 1800, post_s: 30}
+  hot_row: {rate: 200, rows: 10, duration_s: 300}
+  deletes: {rows: 10000, batch: 1000}
+  outage: {rate: 100, warmup_s: 60, outage_s: 600, post_restore_s: 300}
+  schema_change: {rate: 100, pre_s: 60, post_s: 300, column: loyalty_tier, revert: true}   # last variant only
+  coldstart: {max_idle_wait_s: 1200, raw_samples: 3, e2e_samples: 1, stop_apply_if_never_suspends: true}
+
+reconcile:
+  settle_timeout_s: 900
+  settle_poll_s: 10
+  timestamp_precision: 6
+
+cost:
+  enabled: true
+  warehouse_id: 6aeda13d215a8cce   # Serverless Starter Warehouse (reused)
+  lakebase_cu_hour_usd: 0.092      # estimate fallback only [unverified]
+  databricks_filters: []           # e.g. ["u.usage_metadata.dlt_pipeline_id = '<id>'"]
+  use_cost_explorer: true
+  aws_resources:                   # price x resource-hours fallback (published on-demand prices, us-west-2)
+    - {name: ecs-fargate-debezium-server-1vcpu-2gb, hourly_usd: 0.0494, share: 1.0}
+    - {name: shared-mesh-node-c7i.xlarge, hourly_usd: 0.1785, share: 1.0}
+    - {name: shared-nat-gateway, hourly_usd: 0.045, share: 1.0}
+
+runner:
+  kind: ecs                   # ecs (production) | local (debug / tests)
+  harness_outputs: null       # null -> <state>/outputs/harness.json
+  task_start_timeout_s: 600
+
+# Free-plan preflight: `<script> plan --json` before the run and again at the end (recorded only). It refuses
+# only on ok: false or a timeout. A missing script, or one without `plan`, is a WARNING + caveat and the run goes
+# ahead; --skip-cloudflare-check skips it (a caveat). Install: scripts/cloudflare/install-tools.sh (Cloudflare
+# plan-check branch). Billing reads as "unknown" with this token (subscriptions: HTTP 403), also a caveat.
+cloudflare:
+  script: null                # null -> <state>/tools/cloudflare/status.sh
+  timeout_s: 60

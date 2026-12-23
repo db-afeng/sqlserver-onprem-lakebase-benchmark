@@ -1,6 +1,6 @@
 # SQL Server → Lakebase benchmark: execution contract
 
-Status: rev 1 (2026-12-23). It turns the design in `01-architecture-options.md` into rules that every agent building or running part of the benchmark must follow. If this doc and `01` disagree on a fact about the architectures, `01` wins. On process, paths, naming and formats, this doc wins.
+Status: rev 5 (2026-12-24). It turns the design in `01-architecture-options.md` into rules that every agent building or running part of the benchmark must follow. If this doc and `01` disagree on a fact about the architectures, `01` wins. On process, paths, naming and formats, this doc wins.
 
 ## 0. Plan-gate decisions (2026-12-23)
 
@@ -133,3 +133,51 @@ The orchestrator dispatches one run at a time. A run agent:
 - Stop always-on, expensive resources when you're not using them (clusters, DMS, ECS services, MSK Connect connectors). MSK Provisioned can't be stopped, only deleted, so leave it to the orchestrator's teardown.
 - Every PR includes: IaC/code, a README or runbook, how to start/stop/destroy, and smoke-test evidence. No secrets.
 - Finish with a structured report: what was built, PR URL, branch head SHA, gate results, smoke and latency evidence, cost-relevant resources left running, and open issues.
+
+## 8. Addendum (rev 2, 2026-12-23): conventions from the verification explores
+
+Research notes for every agent are in `<main checkout>/.polly/research/` (gitignored): `capture-compat.md`, `databricks-paths.md`, `cloudflare-api.md`.
+
+| Topic | Convention |
+|---|---|
+| UC catalog | `lakebase_sqlserver_catalog`, an isolated managed catalog where the user has ALL_PRIVILEGES + MANAGE. One schema per architecture, `sqllb_<id>`, plus `sqllb_<id>_staging` where needed. Checkpoints go in a UC volume `sqllb_<id>.checkpoints` |
+| Lakebase CLI | `databricks postgres ...` (autoscaling projects), never `databricks database`. Set the endpoint's 2–16 CU and 300 s suspend explicitly, then read them back and check them, because the production branch defaults to a 24 h suspend. Delete with `--purge`, since soft-deleted IDs stay reserved for 7 days |
+| Lakebase auth for external writers | A native PG role created over an OAuth session (`CREATE ROLE … LOGIN PASSWORD`), with the password stored in Secrets Manager `sqllb-bench/lakebase/<id>` and appended to `.env`. Spark writers use OAuth (the running identity) |
+| Debezium | **3.8.0.Final** everywhere. MSK Connect workers on Kafka Connect **3.9.x**. Debezium Server image `quay.io/debezium/server:3.8.0.Final` (it has both `jdbc` and Databricks `zerobus` sinks) |
+| AWS DMS | Engine **3.6.1**. Measure both the low-latency settings (`BatchApplyEnabled=false`) and the batch-apply settings |
+| Databricks service principal | One shared SP, `sqllb-bench-sp` (OAuth M2M), for Zerobus and any job that needs one. Its secret goes in Secrets Manager `sqllb-bench/databricks/sp` and `.env`. Whichever task needs it first creates it. Creation must be idempotent |
+| NCC | One account-level NCC, `sqllb-bench-ncc`, owned by the D2 task. Domain `sqlserver.onprem.sqllb-bench.internal` |
+| cloudflared | The Docker cloudflared must be the **only** connector for `onprem-sqlserver`. A native launchd connector on the Mac blackholes traffic to 172.28.0.10 |
+| Waiting on prerequisites | If `<state>/outputs/shared-network.json` or `<state>/outputs/rtt-baseline.json` doesn't exist yet, write and validate your IaC/code first. Then poll for the file every 3–5 min, for up to 4 h, before applying or smoke-testing |
+
+## 9. Addendum (rev 3, 2026-12-23): orchestrator decisions from the first reviews
+
+| Topic | Decision |
+|---|---|
+| Capture-mechanism changes | No task may enable replication, distributors, publications or Log Reader Agents, enable/disable CDC or CT, or change the recovery model on the shared SQL Server, except X3 inside its own run window via `archs/x3/control.sh prepare` / `stop`. Those must restore the exact prior capture-job settings. (Incident: X3's DMS publication replaced `cdc.bench_cdc_capture` with a Log Reader Agent between 04:06 and 04:47Z.) |
+| X3 and pollinginterval | DMS on self-managed SQL Server needs MS-Replication for PK tables, so X3 is captured by the Log Reader Agent (5 s profile), not by the CDC capture job. X3 does not take part in the 5 s / 1 s pollinginterval experiment. Its tuned knob is `x3-lowlat` vs `x3-batch` |
+| Profile 7 (schema change), CDC sources | Standard SQL Server procedure: `ALTER TABLE dbo.orders ADD loyalty_tier VARCHAR(16) NULL`, then create a second capture instance `dbo_orders_v2` (same role/filegroup/net-changes as `dbo_orders`), then write rows that use the column. Restore afterwards: disable capture instance `dbo_orders_v2`, `ALTER TABLE dbo.orders DROP COLUMN loyalty_tier`, then check that `dbo_orders` and the capture job are intact. Profile 7 runs **only as the last profile of an architecture's last variant run** (once for the whole G1 group), because the architecture under test switches to `_v2`. Stopped architectures stay on `dbo_orders` throughout. The harness owns the hook and the restore |
+| Profile 7, CT source (D2) | `ALTER TABLE … ADD`, write, then `ALTER TABLE … DROP COLUMN` after D2's last run |
+| Lakebase target ownership | The apply engine's role owns the target tables (`ALTER TABLE … OWNER TO <apply role>`), so schema evolution can `ALTER` them |
+| Debezium snapshot | `snapshot.isolation.mode=read_committed` for every Debezium reader, so a snapshot never locks shared source tables |
+| Tombstones | Debezium Server sinks (X2, D5): `tombstones.on.delete=false`, since there is no Kafka compaction and deletes are applied from `op=d`. Kafka (MSK capture): keep `true` |
+| Images | Every container image is pinned **by digest** in ECR. No downloads at task start (drivers/config baked in or injected through env/secrets). Build in AWS or push from the Mac, whichever works |
+| ECS cost attribution | `propagate_tags = "SERVICE"` and `enable_ecs_managed_tags = true` on every ECS service, so Fargate tasks carry the `architecture` tag |
+| harness.yaml | Must load with the probe harness's own config loader. Use the validator the harness publishes at `<state>/tools/validate-harness-config.sh <file>`. Caveats go in the `caveats:` list |
+| Smoke results | Build-time smoke results go under `results/<ARCH>/smoke/...` with `"kind": "smoke"` and record the capture agent and pollinginterval in effect. Only orchestrated runs write §6 results under `results/<ARCH>/<run_id>/` |
+
+## 10. Addendum (rev 4, 2026-12-23): decisions from the build reviews
+
+| Topic | Decision |
+|---|---|
+| Shared-source lock | Any file matching `<state>/*_WINDOW` (for example `X3_PROOF_WINDOW`, `D4_SMOKE_WINDOW`, `CAPTURE_PROOF_WINDOW`) means a build is writing to, or changing, the shared SQL Server or the shared capture. Create it atomically (noclobber or mkdir) and only when no other `*_WINDOW` file and no `RUN_IN_PROGRESS` exists. Remove it in a trap. Never hold it while idle. The harness waits up to 45 min for these files to clear before it takes `RUN_IN_PROGRESS`. Inside a harness run, `RUN_IN_PROGRESS` is the lock, and X3's `prepare` does not create a window |
+| Capture gate | The harness refuses to start a run, or to start the next profile, for any architecture other than X3 unless the CDC capture job exists and is running, `bench_cdc` is not published, and no distributor, `distribution` DB or publication exists |
+| Warm-up | After `start`, and after each variant's `commands`, the harness writes a few warm-up probe rows and waits until they are visible, then begins profile 1. Warm-up rows are excluded from stats and change counts. The first-visible warm-up latency is reported separately per variant as "first change after start". Reason: DMS takes about 70 s after a fresh start to map tables, D4's first micro-batch takes about 35 s on a cold cluster, and both would otherwise land in profile 1 |
+| Lakebase wake-ups | `databricks postgres get-synced-table` connects to the Lakebase compute and wakes it. Control and status paths read Lakebase state only through `postgres get-endpoint`, and use `get-synced-table` only in setup, teardown and explicit diagnostics |
+| Spark writer auth (D3, D4) | Deviation from §8: Spark writers use a native PG role whose password sits in the Databricks secret scope and Secrets Manager. OAuth tokens expire hourly on long-running streams |
+| D4 trigger sweep | The G1 run uses `D4_TRIGGER=1 second`. A separate D4-only run, `archs/d4/harness-trigger-sweep.yaml`, covers `5 seconds` and `10 seconds` at pollinginterval 5, with profiles 1–6 and 8; profile 7 is G1 only. That file's pre/post hooks start and stop CAPTURE-MSK |
+| D4 compute | Jobs compute with the same spec as D3 (m6i.large driver + 1× c6i.xlarge), so costs are comparable |
+| Billing | `system.billing` filters use workspace id `7474653045314606` (checked: the SDK's id has no billing rows) |
+| Stop resilience | Every architecture's `stop` is called with `check=True` at the start of every other architecture's run. It must stay within the lead's `stop_timeout_s` (about 870 s or less), retry transient describe errors, and succeed when compute reaches zero whatever the rollout state |
+| AWS credentials | Before publishing or starting anything that can't be stopped without AWS, check that the SSO session has at least 2 h left. An expired SSO token once left `bench_cdc` published from 09:09 to 10:54Z |
+| Installed control bundles | The harness runs `<state>/archs/<ARCH>/control.sh` with cwd `<state>/archs/<ARCH>` and calls every other architecture's `stop` at the start of each run, so each install must be a self-contained bundle. It may read only the bundle itself, `<state>/**`, the main checkout's `.env` (through a `MAIN_CHECKOUT` file next to a bundled, unmodified `scripts/lib/env.sh`), and CLIs on PATH. No `git` calls, no paths into `sqllb-bench-worktrees/`, no `../..` from its own location. The install step stages the files, runs `bash -n`, refuses if any file mentions `sqllb-bench-worktrees`, writes a `MANIFEST` (source commit, dirty flag, sha256 per file) and swaps the bundle in atomically, then runs `status` from `/tmp`. Install CAPTURE-MSK and X1 only from `feat/capture-msk-x1` or main, because the D3 and D4 worktrees carry older copies. Reason: X3's installed `control.sh` couldn't find its helpers (every `stop` would have aborted other runs), and D2's ran code from a git worktree |

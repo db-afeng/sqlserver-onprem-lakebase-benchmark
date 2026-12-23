@@ -1,5 +1,6 @@
 # Copy to terraform.tfvars (gitignored) and fill in.
 owner = "you@example.com"
 
-# Flip to true when building D3/D4 (adds a route to the workspace VPC route table).
-enable_workspace_peering = false
+# Workspace VPC peering for D3/D4 is on by default (variables.tf). Set false only
+# to tear it down (also removes the route from the workspace route table).
+# enable_workspace_peering = true

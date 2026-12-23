@@ -1,0 +1,30 @@
+Changed database context to 'bench_ct'.
+utility_version|1.7
+platform|ON_PREMISES
+ct_db|2|DAYS|1
+ct_table|dbo.orders|1
+ct_table|dbo.probe|1
+lakeflow_object|lakeflowDetectPlatform|SQL_SCALAR_FUNCTION
+lakeflow_object|lakeflowFixPermissions|SQL_STORED_PROCEDURE
+lakeflow_object|lakeflowSetupChangeDataCapture|SQL_STORED_PROCEDURE
+lakeflow_object|lakeflowSetupChangeTracking|SQL_STORED_PROCEDURE
+lakeflow_object|lakeflowUtilityVersion|SQL_SCALAR_FUNCTION
+lakeflow_object|lakeflowVersionComponent|SQL_SCALAR_FUNCTION
+perm_db|CONNECT
+perm_db|VIEW ANY COLUMN ENCRYPTION KEY DEFINITION
+perm_db|VIEW ANY COLUMN MASTER KEY DEFINITION
+perm_db|VIEW DATABASE PERFORMANCE STATE
+perm_db|VIEW DATABASE SECURITY STATE
+perm_db|VIEW DATABASE STATE
+perm_db|VIEW DEFINITION
+perm_db|VIEW PERFORMANCE DEFINITION
+perm_db|VIEW SECURITY DEFINITION
+perm_probe|SELECT
+perm_probe|VIEW CHANGE TRACKING
+perm_probe|VIEW DEFINITION
+perm_orders|SELECT
+perm_orders|VIEW CHANGE TRACKING
+perm_orders|VIEW DEFINITION
+ct_read_probe|20
+perm_server|CONNECT SQL
+perm_server|VIEW ANY DATABASE

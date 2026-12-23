@@ -2,6 +2,8 @@
 # Idempotent Cloudflare Zero Trust setup for the sqllb-bench network path
 # (docs/01 §1). Free plan only. Safe to re-run; each step checks current state.
 #
+#   0. Free-plan guard: status.sh plan --bootstrap (read-only). Refuses before
+#      any write if the account fails it.
 #   1. Tunnel onprem-sqlserver: warp-routing on (private network proxying)
 #   2. Route 172.28.0.0/24 -> tunnel onprem-sqlserver
 #   3. Mesh node (formerly WARP Connector) for the AWS relay; token -> .env
@@ -27,6 +29,21 @@ SKIP_SSM=0
 
 cf_init
 echo "account=$CLOUDFLARE_ACCOUNT_ID tunnel=$CLOUDFLARE_TUNNEL_ID"
+
+# ------------------------------------------------------- Free-plan guard ---
+# Read-only, before the first write (README "Staying on the Free plan"). In
+# --bootstrap mode, any resource this script creates that doesn't exist yet
+# (Mesh node, either route, the Mesh device profile) may be missing, and nothing
+# needs to be running yet. Everything else is strict: subscriptions, seats,
+# extra tunnels/nodes/routes/profiles, non-Mesh devices, paid features. Once
+# all of them exist (an existing account), every check is strict, so any
+# violation stops this script before it writes anything.
+echo "[0] Free-plan guard (status.sh plan --bootstrap, read-only)"
+if ! "$HERE/status.sh" plan --bootstrap; then
+  echo "REFUSING to change the Cloudflare account: it failed the Free-plan check above." >&2
+  echo "Fix each FAIL (scripts/cloudflare/README.md, \"Staying on the Free plan\"), then re-run setup.sh." >&2
+  exit 1
+fi
 
 FAILED=()
 fail() { # step-name response

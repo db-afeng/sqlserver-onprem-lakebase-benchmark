@@ -81,9 +81,9 @@ variable "databricks_privatelink_principal" {
 # ------------------------------------------------- workspace VPC peering ---
 
 variable "enable_workspace_peering" {
-  description = "Peer with the Databricks workspace VPC (needed for D3/D4 Spark -> MSK). Adds a route to the workspace VPC's route table, which is managed by another Terraform stack."
+  description = "Peer with the Databricks workspace VPC (needed for D3/D4 Spark -> MSK). Adds a route to the workspace VPC's route table, which is managed by another Terraform stack (see README, 'Workspace peering')."
   type        = bool
-  default     = false
+  default     = true # enabled 2026-12-23 for D3/D4; a tracked default so no apply silently removes it
 }
 
 variable "workspace_vpc_id" {

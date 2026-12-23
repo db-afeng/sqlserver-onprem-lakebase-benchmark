@@ -1,0 +1,104 @@
+# waited 270s for X3_PROOF_WINDOW to clear (bounded 1500 s)
+# D5 control.sh live proof 2026-12-23T08:32:40Z, head 1bf684f + working tree
+# markers: RUN_IN_PROGRESS=absent X3_PROOF_WINDOW=absent; no source rows written
+=== status (before)  2026-12-23T08:32:40Z  lakebase=IDLE
+{"arch":"d5","state":"stopped","ecs":{"desired":0,"running":0,"pending":0,"rollout":["COMPLETED"],"cluster":"sqllb-bench-d5","service":"sqllb-bench-d5-debezium"},"sdp_pipeline":{"id":"0ebcb411-addf-41e3-85b2-46cc3954b380","state":"IDLE"},"synced_pipeline":{"id":"771f9d92-b8ef-4703-abb7-261c8dfc23ac","state":"IDLE"},"lakebase_endpoint":{"project":"sqllb-d5","state":"IDLE"}}
+=== status (before)  exit=3  took=6s  lakebase=IDLE
+=== deadline test: start with D5_START_BUDGET_S=20 (expect exit 1 at ~20 s)  2026-12-23T08:32:48Z  lakebase=IDLE
+2026-12-23T08:32:49Z control.sh d5: start (budget 20s)
+2026-12-23T08:32:51Z control.sh d5: starting SDP pipeline (0ebcb411-addf-41e3-85b2-46cc3954b380)
+2026-12-23T08:32:53Z control.sh d5: starting synced-table pipeline (771f9d92-b8ef-4703-abb7-261c8dfc23ac)
+2026-12-23T08:32:57Z control.sh d5: ECS sqllb-bench-d5-debezium desired 1
+2026-12-23T08:33:10Z control.sh d5: ERROR: SDP pipeline update caa4061b-c6cc-40b4-a602-c4e5b840d8dc not RUNNING before the deadline (state WAITING_FOR_RESOURCES)
+=== deadline test: start with D5_START_BUDGET_S=20 (expect exit 1 at ~20 s)  exit=1  took=21s  lakebase=ACTIVE
+=== stop (cleanup after the deadline test)  2026-12-23T08:33:11Z  lakebase=ACTIVE
+2026-12-23T08:33:12Z control.sh d5: stop (budget 870s)
+2026-12-23T08:33:13Z control.sh d5: ECS sqllb-bench-d5-debezium desired 0 (was desired 1 running 0 pending 1)
+2026-12-23T08:33:17Z control.sh d5: stopping SDP pipeline (0ebcb411-addf-41e3-85b2-46cc3954b380, update caa4061b-c6cc-40b4-a602-c4e5b840d8dc RUNNING)
+2026-12-23T08:33:19Z control.sh d5: stopping synced-table pipeline (771f9d92-b8ef-4703-abb7-261c8dfc23ac, update e1e9d303-a8f7-4753-9024-ab019e2feb3d INITIALIZING)
+2026-12-23T08:33:27Z control.sh d5: ECS sqllb-bench-d5-debezium stopped (running 0, pending 0)
+2026-12-23T08:33:28Z control.sh d5: SDP pipeline IDLE
+2026-12-23T08:33:29Z control.sh d5: synced-table pipeline IDLE
+2026-12-23T08:33:29Z control.sh d5: stop done in 17s
+=== stop (cleanup after the deadline test)  exit=0  took=17s  lakebase=ACTIVE
+=== 1. stop (from stopped: expect no-op)  2026-12-23T08:33:30Z  lakebase=ACTIVE
+2026-12-23T08:33:31Z control.sh d5: stop (budget 870s)
+2026-12-23T08:33:32Z control.sh d5: ECS sqllb-bench-d5-debezium already stopped (desired 0, running 0, pending 0)
+2026-12-23T08:33:35Z control.sh d5: SDP pipeline already idle (IDLE, update caa4061b-c6cc-40b4-a602-c4e5b840d8dc CANCELED)
+2026-12-23T08:33:35Z control.sh d5: synced-table pipeline already idle (IDLE, update e1e9d303-a8f7-4753-9024-ab019e2feb3d CANCELED)
+2026-12-23T08:33:37Z control.sh d5: ECS sqllb-bench-d5-debezium stopped (running 0, pending 0)
+2026-12-23T08:33:38Z control.sh d5: SDP pipeline IDLE
+2026-12-23T08:33:38Z control.sh d5: synced-table pipeline IDLE
+2026-12-23T08:33:38Z control.sh d5: stop done in 7s
+=== 1. stop (from stopped: expect no-op)  exit=0  took=7s  lakebase=ACTIVE
+=== 2. start (from stopped)  2026-12-23T08:33:39Z  lakebase=ACTIVE
+2026-12-23T08:33:40Z control.sh d5: start (budget 840s)
+2026-12-23T08:33:42Z control.sh d5: starting SDP pipeline (0ebcb411-addf-41e3-85b2-46cc3954b380)
+2026-12-23T08:33:44Z control.sh d5: starting synced-table pipeline (771f9d92-b8ef-4703-abb7-261c8dfc23ac)
+2026-12-23T08:33:49Z control.sh d5: ECS sqllb-bench-d5-debezium desired 1
+2026-12-23T08:34:09Z control.sh d5: SDP pipeline RUNNING (update 068b97d9-a99b-4d26-8af0-258d151e774c)
+2026-12-23T08:34:16Z control.sh d5: synced-table pipeline RUNNING (update 8a53232e-cfde-469d-809e-c6423edaa58d)
+2026-12-23T08:35:52Z control.sh d5: Debezium Server streaming (task 37d2eb219bef443b9a82d7d778662a56)
+2026-12-23T08:35:52Z control.sh d5: start done in 132s
+=== 2. start (from stopped)  exit=0  took=132s  lakebase=ACTIVE
+=== 3. start again (expect no-op)  2026-12-23T08:35:53Z  lakebase=ACTIVE
+2026-12-23T08:35:54Z control.sh d5: start (budget 840s)
+2026-12-23T08:35:56Z control.sh d5: SDP pipeline already RUNNING (update 068b97d9-a99b-4d26-8af0-258d151e774c)
+2026-12-23T08:35:57Z control.sh d5: synced-table pipeline already RUNNING (update 8a53232e-cfde-469d-809e-c6423edaa58d)
+2026-12-23T08:36:01Z control.sh d5: ECS sqllb-bench-d5-debezium already desired 1 (running 1, pending 0)
+2026-12-23T08:36:02Z control.sh d5: SDP pipeline RUNNING (update 068b97d9-a99b-4d26-8af0-258d151e774c)
+2026-12-23T08:36:03Z control.sh d5: synced-table pipeline RUNNING (update 8a53232e-cfde-469d-809e-c6423edaa58d)
+2026-12-23T08:36:09Z control.sh d5: Debezium Server streaming (task 37d2eb219bef443b9a82d7d778662a56)
+2026-12-23T08:36:09Z control.sh d5: start done in 15s
+=== 3. start again (expect no-op)  exit=0  took=15s  lakebase=ACTIVE
+=== status (running)  2026-12-23T08:36:10Z  lakebase=ACTIVE
+{"arch":"d5","state":"running","ecs":{"desired":1,"running":1,"pending":0,"rollout":["COMPLETED"],"cluster":"sqllb-bench-d5","service":"sqllb-bench-d5-debezium"},"sdp_pipeline":{"id":"0ebcb411-addf-41e3-85b2-46cc3954b380","state":"RUNNING"},"synced_pipeline":{"id":"771f9d92-b8ef-4703-abb7-261c8dfc23ac","state":"RUNNING"},"lakebase_endpoint":{"project":"sqllb-d5","state":"ACTIVE"}}
+=== status (running)  exit=0  took=5s  lakebase=ACTIVE
+=== 4. stop  2026-12-23T08:36:17Z  lakebase=ACTIVE
+2026-12-23T08:36:18Z control.sh d5: stop (budget 870s)
+2026-12-23T08:36:19Z control.sh d5: ECS sqllb-bench-d5-debezium desired 0 (was desired 1 running 1 pending 0)
+2026-12-23T08:36:23Z control.sh d5: stopping SDP pipeline (0ebcb411-addf-41e3-85b2-46cc3954b380, update 068b97d9-a99b-4d26-8af0-258d151e774c RUNNING)
+2026-12-23T08:36:25Z control.sh d5: stopping synced-table pipeline (771f9d92-b8ef-4703-abb7-261c8dfc23ac, update 8a53232e-cfde-469d-809e-c6423edaa58d RUNNING)
+2026-12-23T08:36:34Z control.sh d5: ECS sqllb-bench-d5-debezium stopped (running 0, pending 0)
+2026-12-23T08:36:34Z control.sh d5: SDP pipeline IDLE
+2026-12-23T08:36:35Z control.sh d5: synced-table pipeline IDLE
+2026-12-23T08:36:35Z control.sh d5: stop done in 17s
+=== 4. stop  exit=0  took=17s  lakebase=ACTIVE
+=== status (after stop)  2026-12-23T08:36:36Z  lakebase=ACTIVE
+{"arch":"d5","state":"stopped","ecs":{"desired":0,"running":0,"pending":0,"rollout":["COMPLETED"],"cluster":"sqllb-bench-d5","service":"sqllb-bench-d5-debezium"},"sdp_pipeline":{"id":"0ebcb411-addf-41e3-85b2-46cc3954b380","state":"IDLE"},"synced_pipeline":{"id":"771f9d92-b8ef-4703-abb7-261c8dfc23ac","state":"IDLE"},"lakebase_endpoint":{"project":"sqllb-d5","state":"ACTIVE"}}
+=== status (after stop)  exit=3  took=5s  lakebase=ACTIVE
+# final stop done at 2026-12-23T08:36:43Z; polling Lakebase endpoint every 30 s for 15 min (get-endpoint only)
+08:36:43 lakebase=ACTIVE
+08:37:14 lakebase=ACTIVE
+08:37:45 lakebase=ACTIVE
+08:38:16 lakebase=ACTIVE
+08:38:46 lakebase=ACTIVE
+08:39:17 lakebase=ACTIVE
+08:39:48 lakebase=ACTIVE
+08:40:19 lakebase=ACTIVE
+08:40:50 lakebase=ACTIVE
+08:41:21 lakebase=IDLE
+08:41:52 lakebase=IDLE
+08:42:23 lakebase=IDLE
+08:42:53 lakebase=IDLE
+08:43:24 lakebase=IDLE
+08:43:55 lakebase=IDLE
+08:44:26 lakebase=IDLE
+08:44:57 lakebase=IDLE
+08:45:28 lakebase=IDLE
+08:45:58 lakebase=IDLE
+08:46:29 lakebase=IDLE
+08:47:00 lakebase=IDLE
+08:47:31 lakebase=IDLE
+08:48:02 lakebase=IDLE
+08:48:33 lakebase=IDLE
+08:49:03 lakebase=IDLE
+08:49:34 lakebase=IDLE
+08:50:05 lakebase=IDLE
+08:50:36 lakebase=IDLE
+08:51:07 lakebase=IDLE
+08:51:38 lakebase=IDLE
+=== status (>=15 min after stop)  2026-12-23T08:52:09Z  lakebase=IDLE
+{"arch":"d5","state":"stopped","ecs":{"desired":0,"running":0,"pending":0,"rollout":["COMPLETED"],"cluster":"sqllb-bench-d5","service":"sqllb-bench-d5-debezium"},"sdp_pipeline":{"id":"0ebcb411-addf-41e3-85b2-46cc3954b380","state":"IDLE"},"synced_pipeline":{"id":"771f9d92-b8ef-4703-abb7-261c8dfc23ac","state":"IDLE"},"lakebase_endpoint":{"project":"sqllb-d5","state":"IDLE"}}
+=== status (>=15 min after stop)  exit=3  took=6s  lakebase=IDLE
+# done 2026-12-23T08:52:16Z
