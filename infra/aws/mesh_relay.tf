@@ -30,7 +30,8 @@ resource "aws_vpc_security_group_egress_rule" "mesh_all" {
 }
 
 resource "aws_iam_role" "mesh" {
-  name = "${var.name_prefix}-mesh-node"
+  provider = aws.iam
+  name     = "${var.name_prefix}-mesh-node"
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
@@ -42,13 +43,15 @@ resource "aws_iam_role" "mesh" {
 }
 
 resource "aws_iam_role_policy_attachment" "mesh_ssm_core" {
+  provider   = aws.iam
   role       = aws_iam_role.mesh.name
   policy_arn = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
 }
 
 resource "aws_iam_role_policy" "mesh_token" {
-  name = "read-mesh-token"
-  role = aws_iam_role.mesh.id
+  provider = aws.iam
+  name     = "read-mesh-token"
+  role     = aws_iam_role.mesh.id
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
@@ -59,9 +62,27 @@ resource "aws_iam_role_policy" "mesh_token" {
   })
 }
 
+# Path diagnostics from the relay (docs/02 §5 step 3: SELECT 1 through the Mesh
+# route) read the capture login from Secrets Manager on the instance, so the
+# password never travels in SSM command parameters.
+resource "aws_iam_role_policy" "mesh_diag_secret" {
+  provider = aws.iam
+  name     = "read-bench-reader-secret"
+  role     = aws_iam_role.mesh.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect   = "Allow"
+      Action   = ["secretsmanager:GetSecretValue"]
+      Resource = "arn:aws:secretsmanager:${var.region}:${data.aws_caller_identity.current.account_id}:secret:${var.diag_secret_name}-*"
+    }]
+  })
+}
+
 resource "aws_iam_instance_profile" "mesh" {
-  name = "${var.name_prefix}-mesh-node"
-  role = aws_iam_role.mesh.name
+  provider = aws.iam
+  name     = "${var.name_prefix}-mesh-node"
+  role     = aws_iam_role.mesh.name
 }
 
 resource "aws_instance" "mesh" {

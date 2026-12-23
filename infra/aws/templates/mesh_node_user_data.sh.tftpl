@@ -40,24 +40,50 @@ echo "deb [signed-by=/usr/share/keyrings/cloudflare-warp-archive-keyring.gpg] ht
 apt-get update -qq
 apt-get install -y -qq cloudflare-mesh
 
-# 4. Wait for the enrollment token in SSM (put there by scripts/put-mesh-token.sh)
+# 4. Enrollment as a systemd unit: waits (no time limit) for the token in SSM,
+#    put there by scripts/put-mesh-token.sh, then enrolls and connects. On later
+#    boots it just reconnects. The token is never written to disk or logs.
+cat > /usr/local/sbin/sqllb-mesh-enroll <<'SCRIPT'
+#!/bin/bash
+set -uo pipefail
+MARKER=/var/lib/sqllb-mesh-enrolled
+if [ -f "$MARKER" ]; then
+  warp-cli --accept-tos connect
+  exit 0
+fi
 echo "waiting for SSM parameter ${token_param}"
-for i in $(seq 1 480); do
-  if TOKEN=$(/snap/bin/aws ssm get-parameter --region "${region}" --name "${token_param}" \
-      --with-decryption --query Parameter.Value --output text 2>/dev/null); then
-    break
-  fi
+until TOKEN=$(/snap/bin/aws ssm get-parameter --region "${region}" --name "${token_param}" \
+    --with-decryption --query Parameter.Value --output text 2>/dev/null) && [ -n "$TOKEN" ]; do
   sleep 30
 done
-if [ -z "$${TOKEN:-}" ]; then
-  echo "mesh token not found after 4h; enroll manually: sudo warp-cli --accept-tos connector new <TOKEN>"
-  exit 1
-fi
-
-# 5. Enroll and connect (token never written to disk or logs)
-warp-cli --accept-tos connector new "$TOKEN" >/dev/null
+warp-cli --accept-tos connector new "$TOKEN" >/dev/null || { unset TOKEN; echo "enrollment failed"; exit 1; }
 unset TOKEN
+touch "$MARKER"
 warp-cli --accept-tos connect
 sleep 10
 warp-cli --accept-tos status || true
-echo "mesh bootstrap complete"
+echo "mesh enrollment complete"
+SCRIPT
+chmod 0755 /usr/local/sbin/sqllb-mesh-enroll
+
+cat > /etc/systemd/system/sqllb-mesh-enroll.service <<'UNIT'
+[Unit]
+Description=sqllb-bench: enroll this Cloudflare Mesh node (token from SSM) and connect
+Wants=network-online.target
+After=network-online.target warp-svc.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+TimeoutStartSec=infinity
+ExecStart=/usr/local/sbin/sqllb-mesh-enroll
+StandardOutput=append:/var/log/mesh-bootstrap.log
+StandardError=append:/var/log/mesh-bootstrap.log
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+systemctl daemon-reload
+systemctl enable sqllb-mesh-enroll.service
+systemctl start --no-block sqllb-mesh-enroll.service
+echo "mesh bootstrap complete (enrollment runs in sqllb-mesh-enroll.service)"

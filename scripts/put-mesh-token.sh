@@ -1,22 +1,28 @@
 #!/usr/bin/env bash
 # Store the Cloudflare Mesh node enrollment token in SSM Parameter Store
 # (SecureString) so the AWS Mesh relay can enroll itself at boot.
-# Reads CLOUDFLARE_MESH_NODE_TOKEN from .env; never prints it or puts it on argv.
+# Reads CLOUDFLARE_MESH_NODE_TOKEN from the main checkout's .env (works from any
+# worktree; override with ENV_FILE). Never prints the token or puts it on argv:
+# the value goes to the AWS CLI as a JSON input file (aws_json in scripts/lib/env.sh).
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-PROFILE="${AWS_PROFILE_BENCH:-aws-sandbox-field-eng_databricks-sandbox-admin}"
-REGION="${AWS_REGION_BENCH:-us-west-2}"
+# shellcheck source=lib/env.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/env.sh"
 PARAM="${MESH_TOKEN_PARAM:-/sqllb-bench/cloudflare/mesh-node-token}"
 
-TOKEN="$(grep -E '^CLOUDFLARE_MESH_NODE_TOKEN=' "$ROOT/.env" | head -1 | cut -d= -f2- | sed -e 's/^"//' -e 's/"$//')"
-if [ -z "$TOKEN" ]; then
-  echo "CLOUDFLARE_MESH_NODE_TOKEN is empty in .env" >&2
+env_load CLOUDFLARE_MESH_NODE_TOKEN
+if [ -z "$CLOUDFLARE_MESH_NODE_TOKEN" ]; then
+  echo "CLOUDFLARE_MESH_NODE_TOKEN is empty in $ENV_FILE" >&2
   exit 1
 fi
 
-jq -n --arg name "$PARAM" --arg value "$TOKEN" \
+# put-parameter can't set tags together with Overwrite, so tag in a second call.
+jq -n --arg name "$PARAM" --arg value "$CLOUDFLARE_MESH_NODE_TOKEN" \
   '{Name: $name, Value: $value, Type: "SecureString", Overwrite: true, Description: "Cloudflare Mesh node enrollment token (sqllb-bench)"}' \
-  | aws ssm put-parameter --profile "$PROFILE" --region "$REGION" --cli-input-json file:///dev/stdin >/dev/null
+  | aws_json ssm put-parameter >/dev/null
+aws ssm add-tags-to-resource --profile "$AWS_PROFILE_BENCH" --region "$AWS_REGION_BENCH" \
+  --resource-type Parameter --resource-id "$PARAM" \
+  --tags Key=project,Value=sqllb-bench Key=owner,Value=alex.feng@databricks.com Key=Owner,Value=alex.feng@databricks.com \
+  Key=architecture,Value=shared Key=managed_by,Value=script >/dev/null
 
-echo "stored token in SSM parameter $PARAM ($REGION)"
+echo "stored token in SSM parameter $PARAM ($AWS_REGION_BENCH)"

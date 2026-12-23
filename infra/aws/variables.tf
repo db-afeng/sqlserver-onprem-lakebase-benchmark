@@ -14,7 +14,7 @@ variable "name_prefix" {
 }
 
 variable "owner" {
-  description = "Owner tag value (set in terraform.tfvars)."
+  description = "owner/Owner tag value. Set TF_VAR_owner (tfvars are gitignored and absent in worktrees)."
   type        = string
 }
 
@@ -62,6 +62,12 @@ variable "mesh_token_ssm_parameter" {
   description = "SecureString holding the Mesh node enrollment token. Created out-of-band (scripts/put-mesh-token.sh); never in Terraform state."
   type        = string
   default     = "/sqllb-bench/cloudflare/mesh-node-token"
+}
+
+variable "diag_secret_name" {
+  description = "Secrets Manager secret (created by scripts/onprem.sh secrets) the relay may read for path checks."
+  type        = string
+  default     = "sqllb-bench/sqlserver/bench-reader"
 }
 
 # --------------------------------------------------- Databricks PrivateLink ---
