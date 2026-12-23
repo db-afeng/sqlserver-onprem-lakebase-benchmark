@@ -8,6 +8,14 @@ resource "aws_vpc_peering_connection" "workspace" {
   peer_vpc_id = var.workspace_vpc_id
   auto_accept = true
   tags        = { Name = "${var.name_prefix}-to-workspace" }
+
+  # Resolve the other VPC's public DNS hostnames to private IPs across the peering.
+  requester {
+    allow_remote_vpc_dns_resolution = true
+  }
+  accepter {
+    allow_remote_vpc_dns_resolution = true
+  }
 }
 
 resource "aws_route" "private_to_workspace" {

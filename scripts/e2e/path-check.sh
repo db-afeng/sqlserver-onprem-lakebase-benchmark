@@ -2,14 +2,15 @@
 # End-to-end path check: AWS -> Mesh relay -> Cloudflare -> tunnel onprem-sqlserver
 # -> cloudflared -> SQL Server 172.28.0.10:1433, as bench_reader.
 #
-#   scripts/e2e/path-check.sh [--samples N] [--relay-only] [--keep-host]
+#   scripts/e2e/path-check.sh [--samples N] [--relay-only] [--keep-host] [--out FILE]
 #
 # 1. Relay (SSM send-command): warp-cli status, MSS clamp, SELECT 1 + RTT.
 # 2. Private subnet: launches a short-lived tagged EC2 (t3.small, no public IP,
 #    own IAM role + SG), runs SELECT 1 + N RTT samples, then deletes all of it
 #    (unless --keep-host). Run IDs/resources are tagged project=sqllb-bench.
 # 3. NLB target group health for 172.28.0.10.
-# Writes <state>/outputs/rtt-baseline.json. The login's password is read on each
+# Writes <state>/outputs/rtt-baseline.json (other agents treat a non-null rtt_ms
+# there as the go-signal), or --out FILE for diagnostics. The login's password is read on each
 # host from Secrets Manager (sqllb-bench/sqlserver/bench-reader) and piped into
 # sqlping.py; it never appears in SSM command parameters, argv or output.
 set -euo pipefail
@@ -17,12 +18,13 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=../lib/env.sh
 . "$HERE/../lib/env.sh"
 
-SAMPLES=200; RELAY_ONLY=0; KEEP=0
+SAMPLES=200; RELAY_ONLY=0; KEEP=0; OUT="$SQLLB_STATE_DIR/outputs/rtt-baseline.json"
 while [ $# -gt 0 ]; do
   case "$1" in
     --samples) SAMPLES="$2"; shift 2 ;;
     --relay-only) RELAY_ONLY=1; shift ;;
     --keep-host) KEEP=1; shift ;;
+    --out) OUT="$2"; shift 2 ;;
     *) echo "unknown arg $1" >&2; exit 1 ;;
   esac
 done
@@ -114,7 +116,7 @@ cleanup() {
   fi
   sg="$(aws ec2 describe-security-groups "${A[@]}" --filters "Name=group-name,Values=$PROBE_NAME" "Name=vpc-id,Values=$VPC" \
     --query 'SecurityGroups[0].GroupId' --output text 2>/dev/null || true)"
-  [ -n "$sg" ] && [ "$sg" != "None" ] && aws ec2 delete-security-group "${A[@]}" --group-id "$sg" || true
+  [ -n "$sg" ] && [ "$sg" != "None" ] && aws ec2 delete-security-group "${A[@]}" --group-id "$sg" >/dev/null || true
   aws iam remove-role-from-instance-profile --profile "$AWS_PROFILE_BENCH" --instance-profile-name "$PROBE_NAME" --role-name "$PROBE_NAME" 2>/dev/null || true
   aws iam delete-instance-profile --profile "$AWS_PROFILE_BENCH" --instance-profile-name "$PROBE_NAME" 2>/dev/null || true
   aws iam delete-role-policy --profile "$AWS_PROFILE_BENCH" --role-name "$PROBE_NAME" --policy-name read-bench-reader-secret 2>/dev/null || true
@@ -184,7 +186,11 @@ nlb="$(aws elbv2 describe-target-health "${A[@]}" --target-group-arn "$tg" --out
   | jq -c '[.TargetHealthDescriptions[] | {target: .Target.Id, port: .Target.Port, az: .Target.AvailabilityZone, state: .TargetHealth.State, reason: .TargetHealth.Reason}]')"
 log "NLB target health: $nlb"
 
-OUT="$SQLLB_STATE_DIR/outputs/rtt-baseline.json"
+# Never put a failed or partial result in the go-signal file other agents poll.
+if [ "$OUT" = "$SQLLB_STATE_DIR/outputs/rtt-baseline.json" ] && [ "$private_json" = "null" ]; then
+  OUT="$SQLLB_STATE_DIR/outputs/rtt-baseline.failed.json"
+  log "private-subnet check did not succeed; writing $OUT instead of rtt-baseline.json"
+fi
 jq -n --arg ts "$(date -u +%FT%TZ)" --argjson samples "$SAMPLES" --argjson relay "$relay_json" \
   --argjson private "$private_json" --argjson host "$host_meta" --argjson nlb "$nlb" \
   --arg relay_id "$RELAY" --arg relay_diag "$relay_diag" '{

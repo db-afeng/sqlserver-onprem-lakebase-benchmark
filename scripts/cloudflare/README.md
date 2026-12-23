@@ -19,9 +19,9 @@ scripts/cloudflare/status.sh connectors # tunnel connectors (should be exactly 1
 | 5 | Device profile **`sqllb-bench Mesh nodes`**: matches only `identity.email == "warp_connector@<team>.cloudflareaccess.com"`, precedence 100, Traffic and DNS mode, MASQUE, **include** `100.96.0.0/12` and `172.28.0.0/24`. The default profile (exclude mode, contains `172.16.0.0/12`) is untouched, so laptops behave as before | `POST /accounts/{a}/devices/policy` | Zero Trust Write |
 | 6 | WARP-to-WARP (`offramp_warp_enabled=true`); Gateway TCP+UDP proxy and unique device IPs (already on) | `PATCH /accounts/{a}/zerotrust/connectivity_settings`, `PATCH /accounts/{a}/devices/settings` | Zero Trust Write |
 
-State on 2026-12-23: steps 1, 2, 5 and 6 are done. **Step 3 failed** with `10000 Authentication error`: the API token lacks the Mesh/WARP-connector write permission. Step 4 depends on step 3.
+State on 2026-12-23 (03:33Z): **all six steps are done.** The first run failed step 3 with `10000 Authentication error`, because the token lacked Cloudflare One Connector: WARP Write. After the human added that permission, a re-run created the node and route, and the relay enrolled within a minute. The native macOS connector has been uninstalled, so the tunnel has exactly one connector (`linux_arm64`). The checklist below stays as the recovery procedure.
 
-## Human checklist
+## Human checklist (completed 2026-12-23; use again if the token or node is recreated)
 
 ### A. Let the script create the Mesh node (preferred)
 1. dash.cloudflare.com → **My Profile → API Tokens**. It's a user token, as `GET /user/tokens/verify` shows. Edit the token stored in `.env` as `CLOUDFLARE_API_TOKEN`.
