@@ -1,0 +1,59 @@
+{
+  "kind": "smoke",
+  "test": "restart-verify",
+  "arch": "d3",
+  "tag": "stop-start",
+  "capture_agent": "cdc_capture_job",
+  "pollinginterval_s": 5,
+  "verify_started_utc": "2026-12-23T06:48:16Z",
+  "ok": true,
+  "arrived": [
+    {
+      "table": "probe",
+      "id": 96000179800807400,
+      "visible_utc": "2026-12-23T06:48:16.086Z",
+      "commit_to_visible_s": 421.3,
+      "visible_after_verify_start_s": 0.1,
+      "mismatch": []
+    },
+    {
+      "table": "probe",
+      "id": 96000179800807401,
+      "visible_utc": "2026-12-23T06:48:16.292Z",
+      "commit_to_visible_s": 421.5,
+      "visible_after_verify_start_s": 0.3,
+      "mismatch": []
+    },
+    {
+      "table": "orders",
+      "id": 97000179800807400,
+      "visible_utc": "2026-12-23T06:48:16.496Z",
+      "commit_to_visible_s": 421.7,
+      "visible_after_verify_start_s": 0.5,
+      "mismatch": []
+    }
+  ],
+  "deleted": [
+    {
+      "table": "probe",
+      "id": 96000179800807400,
+      "delete_latency_ms": 222314
+    },
+    {
+      "table": "probe",
+      "id": 96000179800807401,
+      "delete_latency_ms": 4150
+    },
+    {
+      "table": "orders",
+      "id": 97000179800807400,
+      "delete_latency_ms": 5002
+    }
+  ],
+  "notes": [
+    "D3 was fully stopped (control.sh stop: run ended after 11 s, job cluster TERMINATED after 19 s) at 06:40:56Z. The 3 rows were committed at 06:41:14Z while nothing ran. control.sh start (new job cluster: RUNNING after 252 s, processing after 391 s at 06:47:48Z) replayed them from the checkpoint: all present with matching values when verify started; commit_to_visible = the downtime.",
+    "The first delete (probe 96000179800807400) took 222 s because the shared CAPTURE-MSK source had been stopped by the D4 build at 06:48:14Z; restarted with CAPTURE-MSK control.sh start (69 s) at 06:52:11Z, the delete then propagated. The other two deletes: 4.2 s and 5.0 s.",
+    "Source values compared at datetime2(6) (CAST in SQL Server), the harness reconcile precision.",
+    "Reconstructed from the verify command output summary (the full JSON was lost to a shell redirect); all measured fields are as printed."
+  ]
+}

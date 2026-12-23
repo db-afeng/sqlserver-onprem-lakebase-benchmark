@@ -1,0 +1,8 @@
+2026-12-23T06:40:38Z d3 control: stopping run 57203832471164 (desired=stop, cancel after 120s)
+2026-12-23T06:40:49Z d3 control: run 57203832471164 ended after 11 s: {"life":"TERMINATED","result":"SUCCESS","msg":""}
+2026-12-23T06:40:56Z d3 control: cluster 1223-061911-18n0mdxu TERMINATED after 19 s
+2026-12-23T06:41:32Z d3 control: started run 941174461314354 of job 1117854948868036 (job parameters override: {"log_hops":"true"})
+2026-12-23T06:45:34Z d3 control: cluster 1223-064133-dcb6pc7m RUNNING after 252 s
+2026-12-23T06:47:53Z d3 control: start timing: {"run_id":"941174461314354","cluster_id":"1223-064133-dcb6pc7m","requested_utc":"2026-12-23T06:41:22Z","cluster_running_utc":"2026-12-23T06:45:34Z","notebook_started_utc":"2026-12-23T06:46:52.413170788Z","processing_since_utc":"2026-12-23T06:47:48.124752047Z","cluster_cold_start_s":252,"start_to_processing_s":386}
+2026-12-23T06:47:53Z d3 control: processing after 391 s: {"state":"running","active_tasks":4,"queries":[{"table":"probe","active":true,"message":"Processing new data"},{"table":"orders","active":true,"message":"Processing new data"}]}
+rc=0

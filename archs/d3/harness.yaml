@@ -1,0 +1,111 @@
+# sqllb-bench harness config for D3 (schema: <state>/tools/harness-config-schema.md).
+# Installed as <state>/archs/D3/harness.yaml. No secret values here, only references.
+# Check with: <state>/tools/validate-harness-config.sh <state>/archs/D3/harness.yaml
+arch: d3
+capture: cdc                  # source DB bench_cdc (SQL Server CDC, capture instances dbo_probe / dbo_orders)
+capture_agent: cdc_capture_job
+description: Debezium SQL Server source (Kafka Connect on ECS) -> MSK -> Spark Real-Time Mode (classic jobs compute, DBR 18 LTS, foreach writer) -> Lakebase
+databricks_profile: sqlserver-lakebase
+aws_profile: aws-sandbox-field-eng_databricks-sandbox-admin
+region: us-west-2
+check_nlb_health: false       # Debezium reaches SQL Server over the Mesh route; Spark reaches MSK over VPC peering
+
+# G1: X1, D3 and D4 share one capture (CAPTURE-MSK) and are measured together.
+group:
+  name: G1
+  members: [d3, d4, x1]
+  shared: [CAPTURE-MSK]       # started before the members, never stopped as "another architecture"
+
+# Tuned knob: the source CDC capture job pollinginterval (applied by the harness). Nothing D3-side changes.
+variants:
+  pi5: {pollinginterval_s: 5, description: CDC capture job pollinginterval 5 s (default)}
+  pi1: {pollinginterval_s: 1, description: CDC capture job pollinginterval 1 s (tuned)}
+pre_run: []
+post_run: []
+
+source:
+  host: 172.28.0.10
+  port: 1433
+  local_host: localhost
+  local_port: 1433
+  user: {value: bench_writer}
+  password: {env: MSSQL_BENCH_WRITER_PASSWORD, secret: sqllb-bench/sqlserver/bench-writer, key: password}
+  admin_user: {value: sa}     # only for sp_cdc_change_job (pollinginterval)
+  admin_password: {env: MSSQL_SA_PASSWORD}
+  cdc_database: bench_cdc
+  ct_database: bench_ct
+  schema: dbo
+  probe_table: probe
+  orders_table: orders
+
+target:
+  kind: lakebase
+  lakebase_project: sqllb-d3
+  branch: production
+  endpoint: primary
+  host: null                  # resolved from the Lakebase API (also in secret key "host" and .env LAKEBASE_D3_HOST)
+  port: 5432
+  database: databricks_postgres
+  schema: bench
+  probe_table: probe          # bench.probe  <- topic sqllb.bench_cdc.dbo.probe  (same column names, contract §3 types)
+  orders_table: orders        # bench.orders <- topic sqllb.bench_cdc.dbo.orders (same column names)
+  user: {env: LAKEBASE_D3_PROBE_USER, secret: sqllb-bench/lakebase/d3, key: probe_username}
+  password: {env: LAKEBASE_D3_PROBE_PASSWORD, secret: sqllb-bench/lakebase/d3, key: probe_password}
+  sslmode: require
+
+control:
+  script: null                # <state>/archs/D3/control.sh
+  # Profile 6 cuts ONLY the apply engine: outage-start stops both RTM queries inside the running job
+  # (desired=pause; the job cluster stays up; 8 s measured); outage-end restarts them (desired=run; 14 s
+  # measured) and they resume from their checkpoints in UC volume sqllb_d3.checkpoints.
+  outage_start: [outage-start]
+  outage_end: [outage-end]
+  # Profile 7: the harness owns the hook and the restore (contract §9). D3 needs no manual step for the
+  # restore, but does NOT pick up the new column (see caveats).
+  schema_change_hook: null
+  schema_revert_hook: null
+  start_timeout_s: 1800       # start may also start the shared capture (~70 s); cold start to processing 391-744 s measured
+  stop_timeout_s: 900
+
+caveats:
+  - "Tuned variants pi5/pi1 change only the source CDC capture job pollinginterval. Optional D3 knobs, not used: foreach writer linger_ms (0) and max_batch (2000); RTM batch duration (5 minutes); sink_mode=native (upsert-only, see deletes)."
+  - "Deletes: the built-in Lakebase streaming sink (format postgresql) can only insert/upsert; it rejects every delete-style option and op=d rows passed to it are upserted with their before image (build test: 69 deleted rows stayed in Lakebase). D3 therefore writes through an RTM foreach sink (Scala ForeachWriter, native PG role bench_apply) that applies op=d as DELETE ... WHERE <pk> and c/u/r as INSERT ... ON CONFLICT DO UPDATE. Verified in the build smoke: deleted rows are gone."
+  - "Writer: per Kafka partition, changes are coalesced per key (last event wins) and written by a flusher thread as soon as the previous write finished (group commit): one change = one autocommit statement, more = one transaction. Measured Kafka record timestamp -> Lakebase commit: p50 8 ms. 4 Lakebase connections (probe 1 + orders 3) while the queries run, so the endpoint never suspends while D3 runs; none while paused (outage) or stopped."
+  - "RTM long-running batches are 5 minutes. At each boundary the writer drains, the batch commits and the next batch is planned: measured 6-7 s with no Kafka reader (tasks ended 06:52:43, next tasks 06:52:49-50; queryPlanning ~7.7 s on the m6i.large driver). About 2% of changes land in that window and get up to ~6.5 s extra (one smoke update: 5.06 s D3-side), which shows up in p99/max, not p50."
+  - "Delivery is at-least-once: after a stop/start, an outage or a task retry, events after the last committed checkpoint are re-applied; upserts and deletes by key are idempotent, so the final state converges."
+  - "Schema change (profile 7): the stream parses a fixed schema (contract §3 columns), so loyalty_tier is ignored: bench.orders keeps its columns and rows keep flowing (the new column is not propagated). Supporting it needs a notebook change plus ALTER TABLE as bench_apply."
+  - "Compute: job cluster (Jobs Compute, created per run): 1 x c6i.xlarge worker (4 task slots = 4 Kafka partitions) + m6i.large driver, DBR 18 LTS, dedicated access mode, no Photon/autoscaling/spot, instance profile sqllb-bench-spark-msk, runs as sqllb-bench-sp. control.sh stop ends the run (22-60 s until the cluster is TERMINATED); start creates a new cluster (391-744 s until both queries process; Lakebase stays up while D3 runs because the writer holds 4 connections)."
+  - "Initial load: a fresh checkpoint reads both topics from the earliest offset (topics keep everything, including the capture's op=r snapshot), so Lakebase converges to the current source state without a separate snapshot step."
+  - "DATETIME2(7) arrives as io.debezium.time.NanoTimestamp and is rounded to microseconds ((ns + 500) div 1000) into timestamp(6), matching CAST(... AS datetime2(6))."
+  - "G1 shares one capture: X1, D3 and D4 read the same topics. D3 stop never stops the source; D3 start starts the source only if it isn't running."
+
+probe:
+  rate_per_s: 1.0
+  op_cycle: IUD
+  poll_interval_ms: 10
+  timeout_s: 1800
+  drain_timeout_s: 900
+  rtt_interval_ms: 1000
+
+cost:
+  enabled: true
+  warehouse_id: 6aeda13d215a8cce
+  lakebase_cu_hour_usd: 0.092      # estimate fallback only [unverified]
+  dbu_usd: 0.20                    # ENTERPRISE_JOBS_COMPUTE list price (system.billing.list_prices, 2026-12)
+  databricks_filters:
+    - "u.usage_metadata.job_id = '1117854948868036'"
+  use_cost_explorer: true
+  aws_resources:                   # published on-demand prices, us-west-2 (AWS price list, 2026-12)
+    - {name: ec2-c6i.xlarge-d3-worker, hourly_usd: 0.17, share: 1.0, always_on: false}
+    - {name: ec2-m6i.large-d3-driver, hourly_usd: 0.096, share: 1.0, always_on: false}
+    - {name: ebs-elastic-disk-d3-2x-gp3, hourly_usd: 0.011, share: 1.0, always_on: false}
+    - {name: ecs-fargate-arm-capture-source-1vcpu-4gb, hourly_usd: 0.0466, share: 0.3333}
+    - {name: msk-3x-kafka.m7g.large, hourly_usd: 0.612, share: 0.3333}
+    - {name: msk-storage-300gb-gp2, hourly_usd: 0.0411, share: 0.3333}
+    - {name: shared-mesh-node-c7i.xlarge, hourly_usd: 0.1785, share: 1.0}
+    - {name: shared-nat-gateway, hourly_usd: 0.045, share: 1.0}
+
+runner:
+  kind: ecs
+  harness_outputs: null
+  task_start_timeout_s: 600

@@ -1,0 +1,9 @@
+2026-12-23T06:54:20Z d3 control: queries stopped after 8 s; cluster stays up (run 941174461314354)
+{"state":"paused","cluster_state":"RUNNING","desired":"pause","queries":[{"table":"probe","active":null,"message":null,"restarts":0},{"table":"orders","active":null,"message":null,"restarts":0}]}
+{"capture":"cdc_capture_job","rows":[{"table":"probe","id":96000179800887400,"commit_est_utc":"2026-12-23T06:54:34.350Z"},{"table":"orders","id":97000179800887400,"commit_est_utc":"2026-12-23T06:54:34.354Z"}]}
+        checked_utc         | probe_present | orders_present | apply_connections 
+----------------------------+---------------+----------------+-------------------
+ 2026-12-23 06:55:14.199847 |             0 |              0 |                 4
+(1 row)
+
+2026-12-23T06:56:13Z d3 control: queries processing again after 14 s (run 941174461314354)
