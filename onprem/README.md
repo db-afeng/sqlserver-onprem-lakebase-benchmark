@@ -17,7 +17,8 @@ The network `sqllb-onprem` is a bridge on `172.28.0.0/24` (gateway `.1`). Both c
 
 ```sh
 scripts/onprem.sh up                 # preflight, start, init/repair DBs (idempotent), caffeinate on, write outputs/onprem.json
-scripts/onprem.sh preflight          # exit 1 if a native macOS cloudflared is attached to the tunnel or installed (launchd)
+scripts/onprem.sh preflight          # exit 1 if a native macOS cloudflared is attached or installed (launchd), >1 connector,
+                                     # or the Cloudflare account fails the Free-plan check (status.sh plan --pre-start)
 scripts/onprem.sh status             # containers, version, Agent, CDC/CT state, capture job, tunnel connectors, keep-awake
 scripts/onprem.sh down               # stop + remove containers (the named volume and data stay), caffeinate off
 scripts/onprem.sh init               # re-run onprem/sql/*.sql (safe at any time)
@@ -92,5 +93,5 @@ Left to the architecture tasks, because each is tool-specific server setup rathe
 ## Notes
 - **Rosetta, not QEMU.** Docker Desktop registers both handlers. `outputs/onprem.json` records the interpreter of the running `sqlservr` process (`/run/rosetta/rosetta`). If emulation becomes unstable, docs/01 §1 names an x86 EC2 "on-prem" VM as the fallback.
 - **cloudflared protocol.** QUIC (UDP 7844) times out through Docker Desktop's NAT, so the container uses HTTP/2 to the edge. HTTP/2 carries private-network TCP, which is all TDS needs. UDP and ICMP over the tunnel would need QUIC.
-- **One connector only.** The Docker `cloudflared` must be the tunnel's only connector. A native macOS `cloudflared` can't reach `172.28.0.10` (Docker Desktop doesn't route bridge IPs to the host), so flows Cloudflare sends to it fail. `scripts/cloudflare/status.sh connectors` exits 1 if a `darwin_*` connector is attached or a cloudflared launchd plist exists, and `scripts/onprem.sh up` runs the same check first and refuses to start (docs/02 §8). Uninstall steps: `scripts/cloudflare/README.md`, section C.
+- **One connector only.** The Docker `cloudflared` must be the tunnel's only connector. A native macOS `cloudflared` can't reach `172.28.0.10` (Docker Desktop doesn't route bridge IPs to the host), so flows Cloudflare sends to it fail. `scripts/cloudflare/status.sh connectors` exits 1 unless exactly one `linux_*` connector is attached, or if a `darwin_*` connector is attached or a cloudflared launchd plist exists. `scripts/onprem.sh up` runs the same check first (`--pre-start`, which also accepts no connector while the container is down) and refuses to start (docs/02 §8). It then runs the Free-plan check (`status.sh plan --pre-start`; `scripts/cloudflare/README.md`, "Staying on the Free plan"). Uninstall steps: `scripts/cloudflare/README.md`, section C.
 - **Tests.** `scripts/tests/run.sh` runs hermetic tests (fake `.env`, fake `aws`/`curl`/`docker`, no real secrets or services) for the native-connector guard, for "no secret on any argv", and for `peering-check.sh --fix`.

@@ -5,7 +5,9 @@
 #   scripts/onprem.sh up                  preflight, then start containers (generates missing
 #                                         passwords into .env on first run), init DBs, keep-awake on
 #   scripts/onprem.sh preflight           refuse (exit 1) if a native macOS cloudflared is attached
-#                                         to the tunnel or installed as a launchd service
+#                                         to the tunnel or installed as a launchd service, more than
+#                                         one connector serves it, or the Cloudflare account fails
+#                                         the Free-plan check (status.sh plan --pre-start)
 #   scripts/onprem.sh down                stop and remove containers (named volume kept),
 #                                         keep-awake off
 #   scripts/onprem.sh status              containers, SQL Server/Agent, capture job, tunnel
@@ -119,16 +121,27 @@ cmd_keepawake() {
   esac
 }
 
-# The Docker cloudflared must be the tunnel's only connector (docs/02 §8). A
-# native macOS one can't reach 172.28.0.10 and blackholes part of the traffic,
-# so refuse to start while one is attached or its launchd service is installed.
+# Two read-only checks, both run before anything starts (so --pre-start: the
+# Docker cloudflared and the relay may not be running yet):
+# 1. The Docker cloudflared must be the tunnel's only connector (docs/02 §8). A
+#    native macOS one can't reach 172.28.0.10 and blackholes part of the
+#    traffic, so refuse while one is attached or its launchd service is installed.
+# 2. The Cloudflare account must still be within the Free plan
+#    (status.sh plan; scripts/cloudflare/README.md, "Staying on the Free plan").
 cmd_preflight() {
-  if ! "$HERE/cloudflare/status.sh" connectors; then
-    log "REFUSING to start: remove the native cloudflared first (scripts/cloudflare/README.md, section C:"
-    log "  sudo cloudflared service uninstall), then check with scripts/cloudflare/status.sh connectors."
+  if ! "$HERE/cloudflare/status.sh" connectors --pre-start; then
+    log "REFUSING to start: the tunnel connector check failed (above). For a native macOS cloudflared, see"
+    log "  scripts/cloudflare/README.md, section C (sudo cloudflared service uninstall), then check with"
+    log "  scripts/cloudflare/status.sh connectors."
     return 1
   fi
-  log "preflight ok: no native cloudflared connector or launchd service"
+  log "preflight ok: no native cloudflared connector or launchd service, at most one connector"
+  if ! "$HERE/cloudflare/status.sh" plan --pre-start; then
+    log "REFUSING to start: the Cloudflare account failed the Free-plan check (above)."
+    log "  Fix each FAIL (scripts/cloudflare/README.md, \"Staying on the Free plan\"), then re-run."
+    return 1
+  fi
+  log "preflight ok: Cloudflare account within the Free plan"
 }
 
 cmd_up() {
@@ -310,5 +323,5 @@ case "${1:-}" in
   logbackup) cmd_logbackup ;;
   record) cmd_record ;;
   reset) cmd_reset "${2:-}" ;;
-  *) sed -n '2,25p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 1 ;;
+  *) sed -n '2,28p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac
