@@ -9,7 +9,9 @@
 #
 # Build context is staged by build.sh (pinned checksums); nothing is downloaded here
 # except curl/jq from the Alpine repos.
-FROM apache/kafka:3.9.2
+# Base pinned by digest (multi-arch index of apache/kafka:3.9.2, 2026-12-23). Image
+# kc3.9.2-dbz3.8.0.Final-r1 (sha256:fd133fa5...) was built on exactly these layers.
+FROM apache/kafka:3.9.2@sha256:05b4616e0702ef2729327705d54ad6b50ea70b271c4b730fabd2320789fb7b02
 
 USER root
 RUN apk add --no-cache curl jq

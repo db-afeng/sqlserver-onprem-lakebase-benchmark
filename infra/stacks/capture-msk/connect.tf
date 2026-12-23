@@ -17,8 +17,21 @@ locals {
   cluster_arn_parts = split("/", aws_msk_cluster.main.arn) # [arn:aws:kafka:<r>:<a>:cluster, <name>, <uuid>]
   kafka_arn_base    = replace(local.cluster_arn_parts[0], ":cluster", "")
   cluster_path      = "${local.cluster_arn_parts[1]}/${local.cluster_arn_parts[2]}"
-  topic_arn_all     = "${local.kafka_arn_base}:topic/${local.cluster_path}/*"
-  group_arn_all     = "${local.kafka_arn_base}:group/${local.cluster_path}/*"
+  topic_arn_prefix  = "${local.kafka_arn_base}:topic/${local.cluster_path}"
+  group_arn_prefix  = "${local.kafka_arn_base}:group/${local.cluster_path}"
+
+  # Exact topics/groups the capture task touches (no wildcards).
+  source_output_topics = concat([for t in aws_msk_topic.data : t.name], [aws_msk_topic.heartbeat.name])
+  source_state_topics = [
+    aws_msk_topic.schema_history.name,
+    aws_msk_topic.source_offsets.name,
+    aws_msk_topic.connect_internal["configs"].name,
+    aws_msk_topic.connect_internal["status"].name,
+  ]
+  source_groups = [
+    var.connect_group_id,                # the Connect worker group
+    "${var.topic_prefix}-schemahistory", # Debezium's schema-history consumer (group.id = <topic.prefix>-schemahistory)
+  ]
 
   # Pinned by digest (contract §9); the tag is informational (ECR tags are immutable too).
   connect_image = "${aws_ecr_repository.connect.repository_url}@${var.connect_image_digest}"
@@ -138,22 +151,33 @@ data "aws_iam_policy_document" "task" {
     resources = [aws_msk_cluster.main.arn]
   }
   statement {
-    # Data, schema-history, heartbeat and this Connect cluster's internal topics.
-    sid = "MskTopics"
+    # Topics the source produces to: change events and heartbeats. CreateTopic only for
+    # Connect's idempotent create-or-find at startup (the topics are pre-created).
+    sid = "SourceOutputTopics"
     actions = [
       "kafka-cluster:CreateTopic",
       "kafka-cluster:DescribeTopic",
       "kafka-cluster:DescribeTopicDynamicConfiguration",
-      "kafka-cluster:AlterTopic",
+      "kafka-cluster:WriteData",
+    ]
+    resources = [for t in local.source_output_topics : "${local.topic_arn_prefix}/${t}"]
+  }
+  statement {
+    # Topics the worker/Debezium read back: schema history and Connect's internal topics.
+    sid = "SourceStateTopics"
+    actions = [
+      "kafka-cluster:CreateTopic",
+      "kafka-cluster:DescribeTopic",
+      "kafka-cluster:DescribeTopicDynamicConfiguration",
       "kafka-cluster:ReadData",
       "kafka-cluster:WriteData",
     ]
-    resources = [local.topic_arn_all]
+    resources = [for t in local.source_state_topics : "${local.topic_arn_prefix}/${t}"]
   }
   statement {
-    sid       = "MskGroups"
+    sid       = "SourceGroups"
     actions   = ["kafka-cluster:AlterGroup", "kafka-cluster:DescribeGroup"]
-    resources = [local.group_arn_all]
+    resources = [for g in local.source_groups : "${local.group_arn_prefix}/${g}"]
   }
   statement {
     sid       = "EcsExec"

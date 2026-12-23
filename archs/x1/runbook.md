@@ -93,5 +93,13 @@ terraform output -json > /Users/alex.feng/Documents/db-projects/sqllb-bench-stat
 
 **X1 itself bills $0/h while stopped** (Lakebase suspends). The shared MSK cluster keeps billing about $0.653/h under CAPTURE-MSK.
 
+## Caveat: self-managed Kafka Connect on Fargate is not managed MSK Connect
+Results for X1 (and the shared capture) come from **self-managed** Kafka Connect on ECS Fargate. A customer on managed MSK Connect would see these differences:
+- **Worker management:** each ECS service is a single-worker distributed Connect cluster. Our entrypoint registers the connector, reports status (`SQLLB_STATUS` → CloudWatch) and restarts FAILED tasks with a 30 s backoff. MSK Connect does all of that as a service, with its own restart policy.
+- **Autoscaling and patching:** fixed capacity (source 1 vCPU / 4 GB, sink 2 vCPU / 4 GB, 1 worker each), with no MSK Connect worker autoscaling and no managed patching. Updates mean rebuilding the digest-pinned image.
+- **Restart timing:** stop takes 12-18 s (SIGTERM, offsets committed) and start takes 55-135 s (Fargate scheduling, a 262 MB image pull over NAT, JVM + Connect start). MSK Connect has no pause at all. Stopping means deleting the connector, and a create takes minutes. The outage profile's catch-up time includes our start time.
+- **Cost model:** Fargate ARM $0.047/h (source) and $0.079/h (sink), plus about $0.012 of NAT processing per task start (image pull). Equivalent MSK Connect capacity would be $0.11/MCU-h: $0.11/h for 1 MCU and $0.22/h for 2 MCU.
+- **Functional equivalence:** the same Debezium 3.8.0.Final plugins and connector configs on the same Kafka Connect 3.9.x line, against the same MSK cluster and topics. Change semantics (ordering, at-least-once delivery, delete handling, offsets) are the same.
+
 ## Schema change (profile 7)
 The harness owns the hook and the restore (contract §9). It runs `ALTER TABLE dbo.orders ADD loyalty_tier`, then creates capture instance `dbo_orders_v2`. The Debezium source switches to `_v2` on its own once the stream reaches the new instance's start LSN, and its events then carry `loyalty_tier`. The JDBC sink adds `bench.orders.loyalty_tier` on the first such event (`schema.evolution=basic`, since `bench_apply` owns the table). The restore drops `_v2` and the source column. The Lakebase column stays, because the sink never drops columns.

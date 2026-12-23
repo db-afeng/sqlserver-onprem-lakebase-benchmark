@@ -5,7 +5,7 @@
   "date": "2026-12-23",
   "runtime": "self-managed Kafka Connect 3.9.2 on ECS Fargate ARM64 (MSK Connect not permitted for the sandbox role); Debezium 3.8.0.Final",
   "image": "332745928618.dkr.ecr.us-west-2.amazonaws.com/sqllb-bench/kafka-connect@sha256:fd133fa50551a3a03a306048a0f474e9fdfbca7fff9aefd10e0a3e313fe16a45",
-  "source_writes_total": 50,
+  "source_writes_total": 52,
   "latency_method": "Mac clock. commit_est = midpoint of execute+commit on a persistent local connection to SQL Server; visible = midpoint of the first Lakebase poll (back-to-back, Mac <-> us-west-2) that sees the change. Each sample carries about +/- half a Lakebase RTT of error.",
   "iud_post_restore": {
     "file": "iud-n2-post-restore.json",
@@ -190,5 +190,26 @@
         "target_rows": 8
       }
     }
-  }
+  },
+  "source_writes_note": "50 in the build smoke + 2 (1 insert, 1 delete) for the scoped-IAM re-check (polish round, <= 10 allowed)",
+  "iam_scoped_recheck": {
+    "when_utc": "2026-12-23T05:41:47Z..05:45:19Z",
+    "change": "capture task IAM: wildcard topic/group ARNs replaced by the exact 7 topics and 2 groups (sqllb-capture-connect, sqllb-schemahistory); AlterTopic dropped",
+    "files": [
+      "iam-scoped-write.json",
+      "iam-scoped-verify.json",
+      "iam-scoped-source-log.txt"
+    ],
+    "source_start_s": 56,
+    "sink_start_s": 57,
+    "source_resumed": "Found previous partition offset; Snapshot ended status=SKIPPED; Starting streaming",
+    "insert_commit_to_visible_s": 4.2,
+    "delete_latency_ms": 3942,
+    "capture_agent": "cdc-capture-job",
+    "authorization_errors_in_logs": 0,
+    "task_restarts": 0,
+    "ok": true
+  },
+  "caveat_runtime": "self-managed Kafka Connect on ECS Fargate, not managed MSK Connect: worker management/restarts by our entrypoint, no worker autoscaling or managed patching, stop 12-18 s / start 55-135 s (Fargate + 262 MB image pull), Fargate $0.047/$0.079 per h vs MSK Connect $0.11/MCU-h",
+  "caveat_latency_samples": "the clean post-restore I/U/D smoke is n=2 per op per table; the n=5 run fell inside the 04:06-04:47Z capture incident window. The orchestrated harness run produces the real numbers."
 }
