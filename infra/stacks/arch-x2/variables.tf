@@ -54,12 +54,6 @@ variable "lakebase_secret_name" {
   default = "sqllb-bench/lakebase/x2"
 }
 
-variable "image_tag" {
-  description = "Deprecated. Kept for compatibility; task definitions pin image_digest instead."
-  type        = string
-  default     = "latest"
-}
-
 variable "image_digest" {
   description = "Immutable digest in the X2 ECR repo, e.g. sha256:..."
   type        = string

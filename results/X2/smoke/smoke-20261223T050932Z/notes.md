@@ -7,3 +7,4 @@
 - Postgres polling: one persistent psql connection
 - Delete verification: target rows reached count 0 for both tables
 - Restart proof: service stopped and started; restart log excerpt is in restart-offset-log.txt
+- Startup-bound samples are labeled in `summary.json` and excluded from steady-state p50/max: `probe.insert.first-after-start` (33920 ms) and `probe.restart-insert` (21421 ms).

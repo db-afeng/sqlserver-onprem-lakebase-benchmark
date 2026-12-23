@@ -5,6 +5,9 @@ STATE="${SQLLB_STATE_DIR:-/Users/alex.feng/Documents/db-projects/sqllb-bench-sta
 OUT="$STATE/outputs/arch-x2.json"
 PROFILE="${AWS_PROFILE_BENCH:-aws-sandbox-field-eng_databricks-sandbox-admin}"
 REGION="${AWS_REGION_BENCH:-us-west-2}"
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_HARNESS="$HERE/harness.yaml"
+HARNESS="$STATE/archs/X2/harness.yaml"
 
 if [ ! -f "$OUT" ]; then
   echo "missing $OUT; apply infra/stacks/arch-x2 first" >&2
@@ -17,6 +20,22 @@ jq_out() {
 
 CLUSTER="$(jq_out .cluster_name)"
 SERVICE="$(jq_out .service_name)"
+LOG_GROUP="$(jq_out .log_group)"
+
+start_timeout_s() {
+  python3 - "$HARNESS" "$REPO_HARNESS" <<'PY'
+import pathlib, re, sys
+for candidate in sys.argv[1:]:
+    path = pathlib.Path(candidate)
+    if not path.exists():
+        continue
+    match = re.search(r"(?m)^\s*start_timeout_s:\s*(\d+)\s*$", path.read_text())
+    if match:
+        print(match.group(1))
+        raise SystemExit
+print("1800")
+PY
+}
 
 service_json() {
   aws ecs describe-services \
@@ -35,8 +54,67 @@ wait_stable() {
     --services "$SERVICE"
 }
 
+running_task_arns() {
+  aws ecs list-tasks \
+    --profile "$PROFILE" \
+    --region "$REGION" \
+    --cluster "$CLUSTER" \
+    --service-name "$SERVICE" \
+    --desired-status RUNNING \
+    --query 'taskArns' \
+    --output text
+}
+
+task_health_status() {
+  local task_arns="$1"
+  if [ -z "$task_arns" ] || [ "$task_arns" = "None" ]; then
+    echo "NONE"
+    return
+  fi
+  aws ecs describe-tasks \
+    --profile "$PROFILE" \
+    --region "$REGION" \
+    --cluster "$CLUSTER" \
+    --tasks $task_arns \
+    --query 'tasks[0].healthStatus' \
+    --output text
+}
+
+streaming_log_seen() {
+  local start_ms="$1"
+  aws logs filter-log-events \
+    --profile "$PROFILE" \
+    --region "$REGION" \
+    --log-group-name "$LOG_GROUP" \
+    --start-time "$start_ms" \
+    --filter-pattern '"Starting streaming"' \
+    --max-items 1 \
+    --query 'events[0].message' \
+    --output text 2>/dev/null | grep -q 'Starting streaming'
+}
+
+wait_streaming() {
+  local start_epoch="$1" start_ms timeout now task_arns health
+  start_ms="${start_epoch}000"
+  timeout="$(start_timeout_s)"
+  while :; do
+    if streaming_log_seen "$start_ms"; then
+      return 0
+    fi
+    task_arns="$(running_task_arns)"
+    health="$(task_health_status "$task_arns")"
+    now="$(date +%s)"
+    if [ $((now - start_epoch)) -ge "$timeout" ]; then
+      echo "timed out waiting ${timeout}s for X2 Debezium to start streaming (last healthStatus=$health)" >&2
+      return 1
+    fi
+    sleep 5
+  done
+}
+
 case "${1:-status}" in
   start)
+    start_epoch="$(date +%s)"
     aws ecs update-service \
       --profile "$PROFILE" \
       --region "$REGION" \
@@ -44,6 +122,7 @@ case "${1:-status}" in
       --service "$SERVICE" \
       --desired-count 1 >/dev/null
     wait_stable
+    wait_streaming "$start_epoch"
     ;;
   stop)
     aws ecs update-service \
@@ -55,7 +134,9 @@ case "${1:-status}" in
     wait_stable
     ;;
   status)
-    if ! service_json | jq -e '.services[0]' >/tmp/x2-service.json 2>/dev/null; then
+    service_tmp="$(mktemp)"
+    trap 'rm -f "$service_tmp"' EXIT
+    if ! service_json | jq -e '.services[0]' >"$service_tmp" 2>/dev/null; then
       jq -nc --arg arch x2 '{arch: $arch, state: "error", error: "ecs describe-services failed"}'
       exit 1
     fi
@@ -72,7 +153,7 @@ case "${1:-status}" in
       pendingCount: .pendingCount,
       taskDefinition: .taskDefinition,
       deployments: [.deployments[] | {status, desiredCount, runningCount, pendingCount, rolloutState}]
-    }' /tmp/x2-service.json
+    }' "$service_tmp"
     ;;
   *)
     echo "usage: $0 {start|stop|status}" >&2

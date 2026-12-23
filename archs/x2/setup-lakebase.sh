@@ -188,13 +188,36 @@ env_set LAKEBASE_X2_PROBE_USER "bench_probe"
 env_set LAKEBASE_X2_PROBE_PASSWORD "$PROBE_PASSWORD"
 
 check_json="$tmpdir/check.json"
+owners_csv="$tmpdir/table-owners.csv"
 databricks postgres get-endpoint "$ENDPOINT" --profile "$DBX_PROFILE" -o json >"$check_json"
-jq -c '{
+jq -e '
+  def endpoint_min: (.status.autoscaling_limit_min_cu // .spec.autoscaling_limit_min_cu);
+  def endpoint_max: (.status.autoscaling_limit_max_cu // .spec.autoscaling_limit_max_cu);
+  def endpoint_suspend: (.status.suspend_timeout_duration // .spec.suspend_timeout_duration);
+  (endpoint_min == 2 and endpoint_max == 16 and endpoint_suspend == "300s")
+' "$check_json" >/dev/null
+
+PGPASSWORD="$TOKEN" psql "host=$HOST user=$DBX_USER dbname=databricks_postgres sslmode=require" \
+  --set=ON_ERROR_STOP=1 --csv --tuples-only \
+  --command "SELECT tablename, tableowner FROM pg_tables WHERE schemaname = 'bench' ORDER BY tablename;" \
+  >"$owners_csv"
+if ! awk -F, 'NF != 2 {bad=1} $2 != "bench_apply" {bad=1} END {exit bad}' "$owners_csv"; then
+  echo "bench table ownership read-back failed; expected tableowner=bench_apply" >&2
+  cat "$owners_csv" >&2
+  exit 1
+fi
+
+jq -c --rawfile owners "$owners_csv" '{
   project: "sqllb-x2",
   endpoint: "primary",
   host_present: (.status.hosts.host != null),
   min_cu: (.status.autoscaling_limit_min_cu // .spec.autoscaling_limit_min_cu),
   max_cu: (.status.autoscaling_limit_max_cu // .spec.autoscaling_limit_max_cu),
   suspend_timeout: (.status.suspend_timeout_duration // .spec.suspend_timeout_duration),
-  no_suspension: (.status.no_suspension // .spec.no_suspension)
+  no_suspension: (.status.no_suspension // .spec.no_suspension),
+  table_owners: (
+    $owners
+    | split("\n")
+    | map(select(length > 0) | split(",") | {tablename: .[0], tableowner: .[1]})
+  )
 }' "$check_json"

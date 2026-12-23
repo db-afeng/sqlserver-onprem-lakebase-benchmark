@@ -16,15 +16,16 @@ if [ ! -f "$OUT" ]; then
 fi
 
 REPO="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["ecr_repository_url"]["value"])' "$OUT")"
-SHA="$(git -C "$REPO_ROOT" rev-parse HEAD)"
+SHA="$(git -C "$REPO_ROOT" rev-parse --short=12 HEAD)"
 if [ -n "$(git -C "$REPO_ROOT" status --porcelain --untracked-files=no -- archs/x2/image)" ]; then
-  SHA="${SHA}-dirty"
+  echo "archs/x2/image has uncommitted tracked changes; commit them before producing a deployable image digest" >&2
+  exit 1
 fi
 
 aws ecr get-login-password --profile "$PROFILE" --region "$REGION" \
   | docker login --username AWS --password-stdin "${REPO%%/*}" >/dev/null
 
-TAG="3.8.0.Final-x2-${SHA%%-*}"
+TAG="${IMAGE_TAG:-3.8.0.Final-x2-$SHA}"
 docker buildx build --platform linux/arm64 --provenance=false --pull \
   -t "$REPO:$TAG" --push "$HERE/image"
 
@@ -35,4 +36,9 @@ DIGEST="$(aws ecr describe-images \
   --image-ids imageTag="$TAG" \
   --query 'imageDetails[0].imageDigest' \
   --output text)"
-printf '{"image":"%s:%s","digest":"%s"}\n' "$REPO" "$TAG" "$DIGEST"
+jq -n --arg image "$REPO:$TAG" --arg digest "$DIGEST" --arg deploy_ref "$REPO@$DIGEST" '{
+  image: $image,
+  digest: $digest,
+  deploy_ref: $deploy_ref,
+  terraform: {image_digest: $digest}
+}'

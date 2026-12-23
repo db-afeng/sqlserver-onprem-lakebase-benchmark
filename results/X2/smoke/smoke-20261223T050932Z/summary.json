@@ -64,11 +64,10 @@
       ]
     },
     "probe.insert": {
-      "n": 5,
-      "p50": 2854,
-      "max": 33920,
+      "n": 4,
+      "p50": 2465.0,
+      "max": 4520,
       "values": [
-        33920,
         2854,
         1621,
         2076,
@@ -83,14 +82,6 @@
         1583
       ]
     },
-    "probe.restart-insert": {
-      "n": 1,
-      "p50": 21421,
-      "max": 21421,
-      "values": [
-        21421
-      ]
-    },
     "probe.update": {
       "n": 5,
       "p50": 2907,
@@ -103,5 +94,17 @@
         4589
       ]
     }
-  }
+  },
+  "startup_latency_ms": [
+    {
+      "sample": "probe.insert.first-after-start",
+      "latency_ms": 33920,
+      "reason": "startup-bound first source write after service start"
+    },
+    {
+      "sample": "probe.restart-insert",
+      "latency_ms": 21421,
+      "reason": "startup-bound first source write after restart"
+    }
+  ]
 }

@@ -28,7 +28,6 @@ cleanup() {
   fi
   exit "$rc"
 }
-trap cleanup EXIT
 
 if ! jq -e '.rtt_ms != null' "$RTT" >/dev/null; then
   echo "rtt_ms is still null in $RTT; refusing to start X2 against SQL Server" >&2
@@ -40,11 +39,10 @@ if ! jq -e '.ok == true' "$RESTORE" >/dev/null; then
 fi
 
 if [ -e "$STATE/RUN_IN_PROGRESS" ]; then
-  echo "RUN_IN_PROGRESS exists; smoke is limited to 10 source row writes" >&2
-  SAMPLES=1
-else
-  SAMPLES=5
+  echo "RUN_IN_PROGRESS exists; refusing to run bounded X2 smoke" >&2
+  exit 1
 fi
+SAMPLES=5
 
 PGURI="host=$LAKEBASE_X2_HOST user=$LAKEBASE_X2_PROBE_USER dbname=databricks_postgres sslmode=require connect_timeout=15"
 
@@ -133,6 +131,7 @@ notes="$OUT_DIR/notes.md"
 printf 'table,op,id,jitter_ms,commit_start_utc,commit_end_utc,visible_utc,latency_ms,run_id\n' >"$csv"
 
 "$HERE/control.sh" start
+trap cleanup EXIT
 start_psql
 
 BASE=$(( $(date +%s) * 1000 ))
@@ -214,8 +213,17 @@ import csv, json, statistics, sys
 rows = list(csv.DictReader(open(sys.argv[1], newline="")))
 capture = json.load(open(sys.argv[2]))
 rtt = json.load(open(sys.argv[3])).get("rtt_ms")
+startup = []
 groups = {}
-for r in rows:
+for idx, r in enumerate(rows):
+    key = f"{r['table']}.{r['op']}"
+    latency = int(r["latency_ms"])
+    if (r["table"], r["op"]) == ("probe", "insert") and not any(s["sample"] == "probe.insert.first-after-start" for s in startup):
+        startup.append({"sample": "probe.insert.first-after-start", "latency_ms": latency, "reason": "startup-bound first source write after service start"})
+        continue
+    if (r["table"], r["op"]) == ("probe", "restart-insert"):
+        startup.append({"sample": "probe.restart-insert", "latency_ms": latency, "reason": "startup-bound first source write after restart"})
+        continue
     groups.setdefault((r["table"], r["op"]), []).append(int(r["latency_ms"]))
 out = {
     "arch": "x2",
@@ -229,6 +237,7 @@ out = {
     "source_writes": len(rows),
     "restart_started_utc": sys.argv[4],
     "rtt_ms": rtt,
+    "startup_latency_ms": startup,
     "latency_ms": {},
 }
 for (table, op), vals in sorted(groups.items()):
@@ -251,6 +260,7 @@ PY
   echo "- Postgres polling: one persistent psql connection"
   echo "- Delete verification: target rows reached count 0 for both tables"
   echo "- Restart proof: service stopped and started; restart log excerpt is in restart-offset-log.txt"
+  echo "- Startup-bound samples are labeled in summary.json and excluded from steady-state p50/max: first probe insert after start and restart insert."
 } >"$notes"
 
 cat "$summary"
