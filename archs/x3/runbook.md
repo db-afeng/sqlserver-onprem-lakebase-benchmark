@@ -35,7 +35,7 @@ archs/x3/control.sh status
 
 `prepare` records the current shared CDC capture-job settings, configures local SQL Server distribution/publishing for `bench_cdc`, starts the selected DMS task, and waits until it is running. It only runs inside an X3 orchestrated run or with `X3_BUILD_SMOKE=1` for build smoke. `pause`/`resume` are DMS-only for the outage profile: they stop and resume the selected replication task without touching SQL Server publishing or CDC. `stop` stops all X3 DMS tasks, then restores SQL Server only if X3 is actually prepared or dirty (saved state file, published DB, distributor, DMS publication, or safeguard table). If X3 is unprepared, `stop` is a strict no-op on SQL Server.
 
-When restore is needed, `stop` drops DMS publications/unpublishes `bench_cdc`, removes the distributor, recreates the CDC capture job at the saved polling interval, runs a log backup, verifies the end-state assertions, removes the saved source-state file, and writes restore evidence to `/Users/alex.feng/Documents/db-projects/sqllb-bench-state/outputs/onprem-capture-restored.json`. It refuses to restore unless both X3 DMS tasks are confirmed stopped.
+When restore is needed, `stop` records a stop marker, drops DMS publications/unpublishes `bench_cdc`, removes the distributor, recreates the CDC capture job, reapplies the exact saved capture settings, runs a log backup, verifies the end-state assertions, removes the saved source-state file, and writes fresh restore evidence to `/Users/alex.feng/Documents/db-projects/sqllb-bench-state/outputs/onprem-capture-restored.json`. It refuses to restore unless both X3 DMS tasks are confirmed stopped. `scripts/x3-source.sh status` reports `evidence_stale_after_last_stop=true` if that evidence predates the latest stop marker.
 
 AWS DMS instance-based replication instances cannot be stopped, so the `dms.r5.large` instance remains billable while idle. The local estimate used by `control.sh status` is `$0.176/hr`; verify with Cost Explorer for final benchmark accounting.
 
@@ -60,7 +60,7 @@ AWS DMS documentation recommends `SafeguardPolicy=RELY_ON_SQL_SERVER_REPLICATION
 
 The source endpoint uses `ssl_mode=none` because the SQL Server path is protected by the private benchmark VPC route and Cloudflare Mesh tunnel. The target endpoint uses Postgres `ssl-mode=require`.
 
-The DMS task settings do not rely on an undocumented `activateSafeguard` extra connection attribute; DMS creates `dbo.awsdms_truncation_safeguard` during the run window and `control.sh stop` removes it during source restoration.
+The DMS source endpoint uses `safeguardPolicy=RELY_ON_SQL_SERVER_REPLICATION_AGENT` and does not set the undocumented `activateSafeguard` extra connection attribute. If DMS creates `dbo.awsdms_truncation_safeguard` during the run window, `control.sh stop` removes it during source restoration.
 
 The benchmark-wide CDC capture-job 5 s vs 1 s pollinginterval experiment does **not** apply to X3. X3's run-window capture mechanism is the SQL Server Log Reader Agent and its DMS profile; X3's tuned knob is only `x3-lowlat` vs `x3-batch`.
 
@@ -140,6 +140,12 @@ Use suffix `U5O4C4WVZJEYTDZ5UKMRUGQ6SE` for `x3-batch`. The suffixes are the fin
 7. Drop SQL Server login `x3_dms` and remove X3 keys from the main `.env`.
 
 `scripts/x3-prepare.sh` is a one-time provisioning helper for Lakebase/schema/secrets. Do not use it during runs; it generates or rotates passwords and updates `.env` only after the user intends to reprovision X3 credentials.
+
+## Manual Recovery
+
+If `scripts/x3-source.sh disable` exits `20`, the live SQL Server source is clean but the current CDC capture-job settings do not match the saved `source-state.json`. Do not delete the state file blindly. Confirm both DMS tasks are stopped, inspect `/Users/alex.feng/Documents/db-projects/sqllb-bench-state/archs/X3/source-state.json`, then restore those exact capture settings with `sys.sp_cdc_change_job` for `pollinginterval`, `maxtrans`, `maxscans`, and `continuous`. Restart the capture job, run `scripts/x3-restore-cdc.sh`, check `ok=true`, `log_scan_sessions_advanced=true`, `bench_cdc.is_published=false`, no distribution DB/distributor/publication/safeguard, and only then remove the state file.
+
+If the capture job is missing after a partial restore, first verify that `bench_cdc` is still CDC-enabled and `cdc.change_tables` still contains `dbo_probe` and `dbo_orders`. If either is missing, stop and escalate because other architectures may be reading those capture instances. If they are intact and both DMS tasks are stopped, recreate the capture job with `sys.sp_cdc_add_job @job_type=N'capture'`, apply the saved settings from `source-state.json`, restart the capture job, run `scripts/x3-restore-cdc.sh`, and keep the state file until the evidence passes.
 
 ## Smoke Evidence
 

@@ -8,6 +8,7 @@ mssql_load_secrets
 
 STATE_FILE="$SQLLB_STATE_DIR/archs/X3/source-state.json"
 RESTORE_EVIDENCE="$SQLLB_STATE_DIR/outputs/onprem-capture-restored.json"
+LAST_STOP_FILE="$SQLLB_STATE_DIR/archs/X3/last-stop.json"
 
 source_status_json() {
   SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" docker exec -i -e SQLCMDPASSWORD "$MSSQL_CONTAINER" \
@@ -105,6 +106,30 @@ SQL
   printf '%s\n' "$raw" >"$STATE_FILE"
 }
 
+check_run_window_cdc_errors() {
+  local saved_utc="$1" restore_started_utc="$2" new_cdc_errors
+  if [ -z "$saved_utc" ]; then
+    return 0
+  fi
+  new_cdc_errors="$(
+    SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" docker exec -i -e SQLCMDPASSWORD "$MSSQL_CONTAINER" \
+      "$SQLCMD" -C -S localhost -U sa -d bench_cdc -b -I -W -h -1 <<SQL | tr -d '[:space:]'
+SET NOCOUNT ON;
+DECLARE @saved_utc datetime2(7) = CONVERT(datetime2(7), N'$saved_utc', 127);
+DECLARE @restore_started_utc datetime2(7) = CONVERT(datetime2(7), N'$restore_started_utc', 127);
+SELECT COUNT(*)
+FROM sys.dm_cdc_errors
+WHERE entry_time >= @saved_utc
+  AND entry_time < @restore_started_utc
+  AND error_number <> 18752;
+SQL
+  )"
+  if [ "$new_cdc_errors" != "0" ]; then
+    echo "CDC errors recorded during X3 run window: $new_cdc_errors" >&2
+    return 1
+  fi
+}
+
 enable_source() {
   if [ "${X3_ALLOW_SOURCE_ENABLE:-0}" != "1" ]; then
     echo "refusing direct x3-source enable; use archs/x3/control.sh prepare" >&2
@@ -115,7 +140,7 @@ enable_source() {
 }
 
 disable_source() {
-  local polling maxtrans maxscans continuous has_saved_state saved_utc restore_started_utc new_cdc_errors live dirty_rc current_settings
+  local polling maxtrans maxscans continuous has_saved_state saved_utc restore_started_utc live dirty_rc current_settings
   polling=""
   maxtrans=500
   maxscans=10
@@ -145,7 +170,7 @@ disable_source() {
   fi
 
   live="$(source_status_json)"
-  if [ "$has_saved_state" -eq 1 ]; then
+  if [ "$has_saved_state" -eq 1 ] && [ "${X3_NO_STALE_SHORTCUT:-0}" != "1" ]; then
     current_settings="$(capture_settings_json)"
     if LIVE_JSON="$live" CURRENT_SETTINGS="$current_settings" STATE_FILE="$STATE_FILE" python3 - <<'PY'
 import json
@@ -166,8 +191,11 @@ matches = all(current.get(k) == saved.get(k) for k in ["pollinginterval", "maxtr
 sys.exit(0 if clean_live and matches else 1)
 PY
     then
+      restore_started_utc="$(date -u +%FT%TZ)"
+      X3_RESTORE_LOG_BACKUP=1 scripts/x3-restore-cdc.sh "$RESTORE_EVIDENCE" >/dev/null
+      check_run_window_cdc_errors "$saved_utc" "$restore_started_utc"
       rm -f "$STATE_FILE"
-      jq -cn '{source:"x3", noop:true, reason:"stale state file cleared after live settings matched saved settings"}'
+      jq -cn '{source:"x3", noop:true, reason:"stale state file verified and cleared after live settings matched saved settings"}'
       return 0
     elif LIVE_JSON="$live" python3 - <<'PY'
 import json, os, sys
@@ -183,7 +211,9 @@ PY
   restore_started_utc="$(date -u +%FT%TZ)"
 
   if [ "$has_saved_state" -eq 1 ]; then
-    X3_RESTORE_LOG_BACKUP=1 scripts/x3-restore-cdc.sh "$RESTORE_EVIDENCE" >/dev/null
+    # First make the source clean; the final call below writes the handoff
+    # evidence after saved capture settings are restored.
+    X3_RESTORE_LOG_BACKUP=0 scripts/x3-restore-cdc.sh "$RESTORE_EVIDENCE" >/dev/null
     SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" docker exec -i -e SQLCMDPASSWORD "$MSSQL_CONTAINER" \
       "$SQLCMD" -C -S localhost -U sa -d bench_cdc -b -I <<SQL >/dev/null
 SET NOCOUNT ON;
@@ -197,7 +227,7 @@ BEGIN TRY EXEC sys.sp_cdc_stop_job @job_type = N'capture'; END TRY BEGIN CATCH E
 WAITFOR DELAY '00:00:03';
 EXEC sys.sp_cdc_start_job @job_type = N'capture';
 SQL
-    X3_RESTORE_LOG_BACKUP=0 scripts/x3-restore-cdc.sh "$RESTORE_EVIDENCE" >/dev/null
+    X3_RESTORE_LOG_BACKUP=1 scripts/x3-restore-cdc.sh "$RESTORE_EVIDENCE" >/dev/null
     current_settings="$(capture_settings_json)"
     CURRENT_SETTINGS="$current_settings" STATE_FILE="$STATE_FILE" python3 - <<'PY'
 import json
@@ -218,37 +248,29 @@ PY
   else
     X3_RESTORE_LOG_BACKUP=0 scripts/x3-restore-cdc.sh "$RESTORE_EVIDENCE" >/dev/null
   fi
-  if [ -n "$saved_utc" ]; then
-    new_cdc_errors="$(
-      SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" docker exec -i -e SQLCMDPASSWORD "$MSSQL_CONTAINER" \
-        "$SQLCMD" -C -S localhost -U sa -d bench_cdc -b -I -W -h -1 <<SQL | tr -d '[:space:]'
-SET NOCOUNT ON;
-DECLARE @saved_utc datetime2(7) = CONVERT(datetime2(7), N'$saved_utc', 127);
-DECLARE @restore_started_utc datetime2(7) = CONVERT(datetime2(7), N'$restore_started_utc', 127);
-SELECT COUNT(*)
-FROM sys.dm_cdc_errors
-WHERE entry_time >= @saved_utc
-  AND entry_time < @restore_started_utc
-  AND error_number <> 18752;
-SQL
-    )"
-    if [ "$new_cdc_errors" != "0" ]; then
-      echo "CDC errors recorded during X3 run window: $new_cdc_errors" >&2
-      return 1
-    fi
-  fi
+  check_run_window_cdc_errors "$saved_utc" "$restore_started_utc"
   rm -f "$STATE_FILE"
 }
 
 status_source() {
-  local live
+  local live last_stop_started
   live="$(source_status_json)"
+  last_stop_started=""
+  if [ -f "$LAST_STOP_FILE" ]; then
+    last_stop_started="$(jq -r '.started_utc // empty' "$LAST_STOP_FILE")"
+  fi
   if [ -f "$RESTORE_EVIDENCE" ]; then
-    jq -c --argjson live "$live" --argjson state_exists "$([ -f "$STATE_FILE" ] && echo true || echo false)" \
-      '{source:"x3", source_state_exists:$state_exists, live:$live, restored_ok:.ok, bench_cdc, cdc_jobs, capture_job, log_scan_sessions_advanced, leftover_non_cdc_repl_logreader_jobs}' "$RESTORE_EVIDENCE"
+    jq -c \
+      --argjson live "$live" \
+      --argjson state_exists "$([ -f "$STATE_FILE" ] && echo true || echo false)" \
+      --arg last_stop_started_utc "$last_stop_started" \
+      '{source:"x3", source_state_exists:$state_exists, live:$live, restored_ok:.ok, bench_cdc, cdc_jobs, capture_job, log_scan_sessions_advanced, leftover_non_cdc_repl_logreader_jobs,
+        evidence_measured_utc:(.measured_utc // null),
+        last_stop_started_utc:(if $last_stop_started_utc == "" then null else $last_stop_started_utc end),
+        evidence_stale_after_last_stop:(($last_stop_started_utc != "") and ((.measured_utc // "") < ($last_stop_started_utc | sub("Z$"; ""))))}' "$RESTORE_EVIDENCE"
   else
-    jq -cn --argjson live "$live" --argjson state_exists "$([ -f "$STATE_FILE" ] && echo true || echo false)" \
-      '{source:"x3", source_state_exists:$state_exists, live:$live, restored_ok:null, error:"restore evidence not found"}'
+    jq -cn --argjson live "$live" --argjson state_exists "$([ -f "$STATE_FILE" ] && echo true || echo false)" --arg last_stop_started_utc "$last_stop_started" \
+      '{source:"x3", source_state_exists:$state_exists, live:$live, restored_ok:null, last_stop_started_utc:(if $last_stop_started_utc == "" then null else $last_stop_started_utc end), evidence_stale_after_last_stop:($last_stop_started_utc != ""), error:"restore evidence not found"}'
   fi
 }
 

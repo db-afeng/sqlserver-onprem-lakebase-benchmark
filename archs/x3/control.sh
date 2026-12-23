@@ -9,9 +9,8 @@ AWS_PROFILE_BENCH="${AWS_PROFILE_BENCH:-aws-sandbox-field-eng_databricks-sandbox
 AWS_REGION_BENCH="${AWS_REGION_BENCH:-us-west-2}"
 VARIANT="${X3_VARIANT:-${TUNED_VARIANT:-lowlat}}"
 DMS_HOURLY_USD="${DMS_HOURLY_USD:-0.176}"
-RUN_WINDOW_JSON="$STATE_DIR/archs/X3/run-window.json"
-RESTORE_EVIDENCE_JSON="$STATE_DIR/outputs/onprem-capture-restored.json"
 SOURCE_STATE_JSON="$STATE_DIR/archs/X3/source-state.json"
+LAST_STOP_JSON="$STATE_DIR/archs/X3/last-stop.json"
 
 aws_dms() {
   aws --profile "$AWS_PROFILE_BENCH" --region "$AWS_REGION_BENCH" dms "$@"
@@ -148,19 +147,12 @@ prepare_task() {
     echo "CDC capture job missing for bench_cdc" >&2
     return 1
   fi
-  mkdir -p "$(dirname "$RUN_WINDOW_JSON")"
-  jq -n \
-    --arg started_utc "$(date -u +%FT%TZ)" \
-    --arg variant "$VARIANT" \
-    --argjson previous_polling_interval "$previous_polling_interval" \
-    '{started_utc:$started_utc, variant:$variant, previous_polling_interval:$previous_polling_interval}' \
-    >"$RUN_WINDOW_JSON"
 
   # Only one X3 task may run at a time.
   for other in lowlat batch; do
     [ "$other" = "$VARIANT" ] && continue
     stop_task "$other"
-    wait_task_not_running "$other"
+    wait_task_not_running "$other" || return 1
   done
 
   if ! (cd "$REPO_ROOT" && X3_ALLOW_SOURCE_ENABLE=1 scripts/x3-source.sh enable >/dev/null); then
@@ -175,13 +167,26 @@ prepare_task() {
 restore_capture() {
   local attempt
   for attempt in 1 2 3; do
-    if (cd "$REPO_ROOT" && scripts/x3-source.sh disable >/dev/null); then
+    if [ "$attempt" -eq 1 ]; then
+      if (cd "$REPO_ROOT" && scripts/x3-source.sh disable >/dev/null); then
+        return 0
+      fi
+    elif (cd "$REPO_ROOT" && X3_NO_STALE_SHORTCUT=1 scripts/x3-source.sh disable >/dev/null); then
       return 0
     fi
     echo "restore attempt $attempt failed; retrying" >&2
     sleep 5
   done
   (cd "$REPO_ROOT" && scripts/x3-source.sh disable)
+}
+
+mark_stop_started() {
+  mkdir -p "$(dirname "$LAST_STOP_JSON")"
+  jq -n \
+    --arg started_utc "$(date -u +%FT%TZ)" \
+    --arg variant "$VARIANT" \
+    '{started_utc:$started_utc, variant:$variant}' \
+    >"$LAST_STOP_JSON"
 }
 
 stop_and_restore() {
@@ -200,6 +205,7 @@ stop_and_restore() {
     for variant in lowlat batch; do
       task_confirmed_stopped "$variant" || return 1
     done
+    mark_stop_started
     restore_capture
   elif [ "$dirty_rc" -eq 10 ]; then
     return 0

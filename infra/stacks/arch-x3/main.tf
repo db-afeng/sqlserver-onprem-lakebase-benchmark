@@ -24,7 +24,18 @@ data "aws_secretsmanager_secret" "lakebase" {
 
 data "aws_caller_identity" "current" {}
 
-data "aws_iam_policy_document" "dms_assume_role" {
+data "aws_iam_policy_document" "dms_cloudwatch_logs_assume_role" {
+  statement {
+    actions = ["sts:AssumeRole"]
+
+    principals {
+      type        = "Service"
+      identifiers = ["dms.amazonaws.com", "dms.${var.region}.amazonaws.com"]
+    }
+  }
+}
+
+data "aws_iam_policy_document" "dms_secrets_assume_role" {
   statement {
     actions = ["sts:AssumeRole"]
 
@@ -50,10 +61,11 @@ data "aws_iam_policy_document" "dms_assume_role" {
 resource "aws_iam_role" "dms_cloudwatch_logs" {
   provider           = aws.iam
   name               = "dms-cloudwatch-logs-role"
-  assume_role_policy = data.aws_iam_policy_document.dms_assume_role.json
+  assume_role_policy = data.aws_iam_policy_document.dms_cloudwatch_logs_assume_role.json
 
   lifecycle {
     prevent_destroy = true
+    ignore_changes  = [assume_role_policy]
   }
 }
 
@@ -66,7 +78,7 @@ resource "aws_iam_role_policy_attachment" "dms_cloudwatch_logs" {
 resource "aws_iam_role" "dms_secrets" {
   provider           = aws.iam
   name               = "${var.name_prefix}-x3-dms-secrets"
-  assume_role_policy = data.aws_iam_policy_document.dms_assume_role.json
+  assume_role_policy = data.aws_iam_policy_document.dms_secrets_assume_role.json
 }
 
 data "aws_iam_policy_document" "dms_secrets" {
@@ -159,7 +171,7 @@ resource "aws_dms_endpoint" "source_sqlserver" {
   engine_name                     = "sqlserver"
   database_name                   = var.source_database_name
   ssl_mode                        = "none"
-  extra_connection_attributes     = "activateSafeguard=true;safeguardPolicy=RELY_ON_SQL_SERVER_REPLICATION_AGENT"
+  extra_connection_attributes     = "safeguardPolicy=RELY_ON_SQL_SERVER_REPLICATION_AGENT"
   secrets_manager_access_role_arn = aws_iam_role.dms_secrets.arn
   secrets_manager_arn             = data.aws_secretsmanager_secret.sqlserver.arn
 }
