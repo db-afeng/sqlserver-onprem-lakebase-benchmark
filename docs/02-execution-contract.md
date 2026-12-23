@@ -149,3 +149,19 @@ Research notes for every agent are in `<main checkout>/.polly/research/` (gitign
 | NCC | One account-level NCC, `sqllb-bench-ncc`, owned by the D2 task. Domain `sqlserver.onprem.sqllb-bench.internal` |
 | cloudflared | The Docker cloudflared must be the **only** connector for `onprem-sqlserver`. A native launchd connector on the Mac blackholes traffic to 172.28.0.10 |
 | Waiting on prerequisites | If `<state>/outputs/shared-network.json` or `<state>/outputs/rtt-baseline.json` doesn't exist yet, write and validate your IaC/code first. Then poll for the file every 3–5 min, for up to 4 h, before applying or smoke-testing |
+
+## 9. Addendum (rev 3, 2026-12-23): orchestrator decisions from the first reviews
+
+| Topic | Decision |
+|---|---|
+| Capture-mechanism changes | No task may enable replication, distributors, publications or Log Reader Agents, enable/disable CDC or CT, or change the recovery model on the shared SQL Server, except X3 inside its own run window via `archs/x3/control.sh prepare` / `stop`. Those must restore the exact prior capture-job settings. (Incident: X3's DMS publication replaced `cdc.bench_cdc_capture` with a Log Reader Agent between 04:06 and 04:47Z.) |
+| X3 and pollinginterval | DMS on self-managed SQL Server needs MS-Replication for PK tables, so X3 is captured by the Log Reader Agent (5 s profile), not by the CDC capture job. X3 does not take part in the 5 s / 1 s pollinginterval experiment. Its tuned knob is `x3-lowlat` vs `x3-batch` |
+| Profile 7 (schema change), CDC sources | Standard SQL Server procedure: `ALTER TABLE dbo.orders ADD loyalty_tier VARCHAR(16) NULL`, then create a second capture instance `dbo_orders_v2` (same role/filegroup/net-changes as `dbo_orders`), then write rows that use the column. Restore afterwards: disable capture instance `dbo_orders_v2`, `ALTER TABLE dbo.orders DROP COLUMN loyalty_tier`, then check that `dbo_orders` and the capture job are intact. Profile 7 runs **only as the last profile of an architecture's last variant run** (once for the whole G1 group), because the architecture under test switches to `_v2`. Stopped architectures stay on `dbo_orders` throughout. The harness owns the hook and the restore |
+| Profile 7, CT source (D2) | `ALTER TABLE … ADD`, write, then `ALTER TABLE … DROP COLUMN` after D2's last run |
+| Lakebase target ownership | The apply engine's role owns the target tables (`ALTER TABLE … OWNER TO <apply role>`), so schema evolution can `ALTER` them |
+| Debezium snapshot | `snapshot.isolation.mode=read_committed` for every Debezium reader, so a snapshot never locks shared source tables |
+| Tombstones | Debezium Server sinks (X2, D5): `tombstones.on.delete=false`, since there is no Kafka compaction and deletes are applied from `op=d`. Kafka (MSK capture): keep `true` |
+| Images | Every container image is pinned **by digest** in ECR. No downloads at task start (drivers/config baked in or injected through env/secrets). Build in AWS or push from the Mac, whichever works |
+| ECS cost attribution | `propagate_tags = "SERVICE"` and `enable_ecs_managed_tags = true` on every ECS service, so Fargate tasks carry the `architecture` tag |
+| harness.yaml | Must load with the probe harness's own config loader. Use the validator the harness publishes at `<state>/tools/validate-harness-config.sh <file>`. Caveats go in the `caveats:` list |
+| Smoke results | Build-time smoke results go under `results/<ARCH>/smoke/...` with `"kind": "smoke"` and record the capture agent and pollinginterval in effect. Only orchestrated runs write §6 results under `results/<ARCH>/<run_id>/` |
