@@ -1,0 +1,131 @@
+{
+  "kind": "smoke",
+  "test": "control-hardening",
+  "status": "complete",
+  "source_writes": 0,
+  "scripts_sha256": "archs/capture-msk/control.sh=6596a353d04f8224dafbc5155f72a10786bde319f85133a981bb486c9fd76657 archs/x1/control.sh=6b87cbf5124a6feb3b59e0a01625151a2de0870cb819fc6e312f6ef909d527a8",
+  "offline_fake_aws": {
+    "scenarios": 16,
+    "passed": 16,
+    "covered": [
+      "stop from stopped is a no-op (0 update-service calls)",
+      "5 consecutive describe-services failures tolerated on stop (capture, x1)",
+      "6th consecutive failure fails stop (rc 1, giving up)",
+      "stop ignores rolloutState=FAILED (capture, x1)",
+      "3 update-service failures tolerated on start",
+      "start fails fast on rolloutState=FAILED (capture start, x1 outage-end)",
+      "start when running makes no update-service call",
+      "status rides out 4 failures within its 15 s window",
+      "START/STOP_TIMEOUT_S overrides clamped to 1770/870 s; non-numeric -> clamp",
+      "x1 start passes min(900, budget-300) s to the capture start (900 s at the 1500 s default; 399 s at 700)",
+      "x1 start with too small a budget fails before touching capture",
+      "x1 stop never touches the capture service"
+    ]
+  },
+  "live": {
+    "window": "held <state>/CAPTURE_PROOF_WINDOW 2026-12-23T22:18:24Z-22:20:15Z (atomic create, EXIT-trap removal); no other *_WINDOW / RUN_IN_PROGRESS before or during",
+    "scripts_sha256": "archs/capture-msk/control.sh=6596a353d04f8224dafbc5155f72a10786bde319f85133a981bb486c9fd76657 archs/x1/control.sh=6b87cbf5124a6feb3b59e0a01625151a2de0870cb819fc6e312f6ef909d527a8",
+    "scripts_commit": "a81289bf21cd0411e26eb8698811ebf366bb7aa9",
+    "capture_found": "stopped",
+    "capture_left": "stopped",
+    "x1_found": "stopped",
+    "x1_left": "stopped",
+    "started_task_id": "46ec0ae2331d486482a61ec71dc16479",
+    "steps": [
+      {
+        "step": "capture stop (from stopped: no-op)",
+        "at_utc": "2026-12-23T22:18:37Z",
+        "rc": 0,
+        "seconds": 3,
+        "last_log": "capture-msk control: stopped after 3 s"
+      },
+      {
+        "step": "capture start",
+        "at_utc": "2026-12-23T22:18:40Z",
+        "rc": 0,
+        "seconds": 63,
+        "last_log": "capture-msk control: running after 63 s: task 46ec0ae2331d486482a61ec71dc16479 {\"connector\":\"RUNNING\",\"worker\":\"0.0.0.0:8083\",\"tasks\":[{\"id\":0,\"state\":\"RUNNING\",\"trace\":\"\"}]}"
+      },
+      {
+        "step": "capture stop",
+        "at_utc": "2026-12-23T22:19:48Z",
+        "rc": 0,
+        "seconds": 10,
+        "last_log": "capture-msk control: stopped after 10 s"
+      },
+      {
+        "step": "x1 stop (from stopped: no-op)",
+        "at_utc": "2026-12-23T22:19:59Z",
+        "rc": 0,
+        "seconds": 2,
+        "last_log": "x1 control: sink stopped after 2 s"
+      }
+    ],
+    "started_task_log": {
+      "found_previous_offset": true,
+      "snapshot_skipped": true,
+      "streaming_started": true,
+      "snapshot_completed_rows": false,
+      "authorization_errors": 0,
+      "sqllb_restarts": 0
+    },
+    "log_file": "control-hardening-proof-log.txt"
+  },
+  "live_readonly_20261223T1202Z": [
+    {
+      "at_utc": "2026-12-23T12:02:25Z",
+      "step": "capture-msk control.sh status",
+      "rc": 0,
+      "seconds": 5,
+      "result": {
+        "state": "running",
+        "connector_state": "RUNNING",
+        "tasks": [
+          {
+            "id": 0,
+            "state": "RUNNING"
+          }
+        ],
+        "ecs": {
+          "desired": 1,
+          "running": 1,
+          "pending": 0,
+          "failed_rollout": null
+        },
+        "msk_cluster_state": "ACTIVE"
+      }
+    },
+    {
+      "at_utc": "2026-12-23T12:02:30Z",
+      "step": "x1 control.sh status",
+      "rc": 3,
+      "seconds": 10,
+      "result": {
+        "state": "stopped",
+        "ecs": {
+          "desired": 0,
+          "running": 0,
+          "pending": 0,
+          "failed_rollout": null
+        },
+        "capture_state": "running",
+        "lakebase_state": "IDLE"
+      }
+    },
+    {
+      "at_utc": "2026-12-23T12:02:40Z",
+      "step": "x1 control.sh stop (from stopped: no-op, no update-service)",
+      "rc": 0,
+      "seconds": 3,
+      "result_after": {
+        "state": "stopped",
+        "ecs": {
+          "desired": 0,
+          "running": 0,
+          "pending": 0,
+          "failed_rollout": null
+        }
+      }
+    }
+  ]
+}

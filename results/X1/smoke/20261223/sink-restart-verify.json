@@ -1,0 +1,34 @@
+{
+  "kind": "smoke",
+  "tag": "sink-restart",
+  "verify_started_utc": "2026-12-23T04:50:20.885Z",
+  "arrived": [
+    {
+      "probe_id": 9300179800128000,
+      "commit_est_utc": "2026-12-23T04:48:00.799Z",
+      "visible_utc": "2026-12-23T04:50:21.001Z",
+      "commit_to_visible_s": 140.2,
+      "mismatch": []
+    },
+    {
+      "probe_id": 9300179800128001,
+      "commit_est_utc": "2026-12-23T04:48:00.803Z",
+      "visible_utc": "2026-12-23T04:50:21.244Z",
+      "commit_to_visible_s": 140.4,
+      "mismatch": []
+    }
+  ],
+  "deleted": [
+    {
+      "probe_id": 9300179800128000,
+      "delete_latency_ms": 6150
+    },
+    {
+      "probe_id": 9300179800128001,
+      "delete_latency_ms": 4774
+    }
+  ],
+  "ok": true,
+  "test": "restart-sink-verify",
+  "capture_agent": "cdc-capture-job (restored 04:47Z)"
+}

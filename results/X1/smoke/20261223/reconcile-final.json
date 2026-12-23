@@ -1,0 +1,27 @@
+{
+  "kind": "smoke",
+  "test": "reconcile",
+  "arch": "x1",
+  "at_utc": "2026-12-23T05:01:45.537Z",
+  "capture_agent": "cdc-capture-job",
+  "pollinginterval_s": 5,
+  "pollinginterval_source": "onprem-capture-restored.json (2026-12-23T05:00:15.9507563)",
+  "tables": {
+    "probe": {
+      "source_rows": 10,
+      "target_rows": 10,
+      "missing": [],
+      "extra": [],
+      "different": {}
+    },
+    "orders": {
+      "source_rows": 8,
+      "target_rows": 8,
+      "missing": [],
+      "extra": [],
+      "different": {}
+    }
+  },
+  "ok": true,
+  "note": "settled reconcile; a read 15 s earlier caught another build's in-flight row (id 9800207201) between the source and target reads"
+}

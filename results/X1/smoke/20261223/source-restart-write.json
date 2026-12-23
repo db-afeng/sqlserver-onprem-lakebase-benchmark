@@ -1,0 +1,19 @@
+{
+  "kind": "smoke",
+  "tag": "source-restart",
+  "run_id": "x1-restart-20261223T043429Z",
+  "rows": [
+    {
+      "probe_id": 9300179800046900,
+      "commit_est_utc": "2026-12-23T04:34:29.615Z",
+      "commit_est": 1798000469.6159978
+    },
+    {
+      "probe_id": 9300179800046901,
+      "commit_est_utc": "2026-12-23T04:34:29.619Z",
+      "commit_est": 1798000469.6193914
+    }
+  ],
+  "test": "restart-source-write",
+  "capture_agent": "uncertain (incident window, 04:34-04:36Z)"
+}
