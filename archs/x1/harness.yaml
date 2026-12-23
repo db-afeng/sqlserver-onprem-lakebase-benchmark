@@ -65,7 +65,7 @@ control:
   # and creates capture instance dbo_orders_v2. X1 needs no manual step (see caveats).
   schema_change_hook: null
   schema_revert_hook: null
-  start_timeout_s: 1800       # start may also start the shared capture source first (~80 s each)
+  start_timeout_s: 1800       # > control.sh's single start budget (1500 s, capped at 1770) for the capture start (if needed) + the sink; ~55-135 s each measured
   stop_timeout_s: 900
 
 caveats:

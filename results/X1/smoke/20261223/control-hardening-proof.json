@@ -1,0 +1,83 @@
+{
+  "kind": "smoke",
+  "test": "control-hardening",
+  "status": "partial",
+  "source_writes": 0,
+  "scripts_sha256": "archs/capture-msk/control.sh=6596a353d04f8224dafbc5155f72a10786bde319f85133a981bb486c9fd76657 archs/x1/control.sh=6b87cbf5124a6feb3b59e0a01625151a2de0870cb819fc6e312f6ef909d527a8",
+  "not_run": "CAPTURE-MSK live stop/start/stop: D4_SMOKE_WINDOW (since 2026-12-23T10:54:35Z) was still held after the 45 min bounded wait (11:16-12:01Z), so capture was not touched and was left running (1/1) as found",
+  "live_readonly": [
+    {
+      "at_utc": "2026-12-23T12:02:25Z",
+      "step": "capture-msk control.sh status",
+      "rc": 0,
+      "seconds": 5,
+      "result": {
+        "state": "running",
+        "connector_state": "RUNNING",
+        "tasks": [
+          {
+            "id": 0,
+            "state": "RUNNING"
+          }
+        ],
+        "ecs": {
+          "desired": 1,
+          "running": 1,
+          "pending": 0,
+          "failed_rollout": null
+        },
+        "msk_cluster_state": "ACTIVE"
+      }
+    },
+    {
+      "at_utc": "2026-12-23T12:02:30Z",
+      "step": "x1 control.sh status",
+      "rc": 3,
+      "seconds": 10,
+      "result": {
+        "state": "stopped",
+        "ecs": {
+          "desired": 0,
+          "running": 0,
+          "pending": 0,
+          "failed_rollout": null
+        },
+        "capture_state": "running",
+        "lakebase_state": "IDLE"
+      }
+    },
+    {
+      "at_utc": "2026-12-23T12:02:40Z",
+      "step": "x1 control.sh stop (from stopped: no-op, no update-service)",
+      "rc": 0,
+      "seconds": 3,
+      "result_after": {
+        "state": "stopped",
+        "ecs": {
+          "desired": 0,
+          "running": 0,
+          "pending": 0,
+          "failed_rollout": null
+        }
+      }
+    }
+  ],
+  "offline_fake_aws": {
+    "scenarios": 16,
+    "passed": 16,
+    "covered": [
+      "stop from stopped is a no-op (0 update-service calls)",
+      "5 consecutive describe-services failures tolerated on stop (capture, x1)",
+      "6th consecutive failure fails stop (rc 1, giving up)",
+      "stop ignores rolloutState=FAILED (capture, x1)",
+      "3 update-service failures tolerated on start",
+      "start fails fast on rolloutState=FAILED (capture start, x1 outage-end)",
+      "start when running makes no update-service call",
+      "status rides out 4 failures within its 15 s window",
+      "START/STOP_TIMEOUT_S overrides clamped to 1770/870 s; non-numeric -> clamp",
+      "x1 start passes min(900, budget-300) s to the capture start (900 s at the 1500 s default; 399 s at 700)",
+      "x1 start with too small a budget fails before touching capture",
+      "x1 stop never touches the capture service"
+    ]
+  }
+}

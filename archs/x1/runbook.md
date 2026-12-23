@@ -46,7 +46,7 @@ bench_cdc (CDC) ──▶ CAPTURE-MSK source ──▶ MSK topics sqllb.bench_cd
 
 ```sh
 <state>/archs/X1/control.sh start         # ensure CAPTURE-MSK is running (no-op if it is), then sink desired=1, wait RUNNING
-<state>/archs/X1/control.sh stop          # sink desired=0 ONLY (the shared capture keeps running)
+<state>/archs/X1/control.sh stop          # sink desired=0 ONLY, wait until running + pending == 0 (shared capture keeps running)
 <state>/archs/X1/control.sh outage-start  # = stop   (profile 6)
 <state>/archs/X1/control.sh outage-end    # = start of the sink only
 <state>/archs/X1/control.sh status        # one JSON line; exit 0 running / 3 stopped / 1 error or transitional
@@ -55,6 +55,8 @@ archs/x1/lakebase.sh check                # endpoint 2-16 CU / 300 s / suspensio
 archs/x1/smoke.sh iud --n 5               # I/U/D smoke with rough latencies (Mac clock)
 archs/x1/smoke.sh reconcile               # read-only full compare source vs target
 ```
+
+Robustness: the start and stop waits ride out up to 5 consecutive `describe-services` or `update-service` failures, 5 s apart, and give up on the 6th (X2-style). AWS calls are bounded (connect 10 s, read 30 s). `start` and `outage-end` fail fast on `rolloutState=FAILED`, while `stop` and `outage-start` ignore the rollout state and wait only for running + pending == 0. `start` has one budget, `START_TIMEOUT_S` (default 1500 s), for both phases. The capture start gets at most 900 s of it and always leaves 300 s for the sink. `STOP_TIMEOUT_S` defaults to 600 s. Overrides are clamped to 1770 s and 870 s, inside `control.start_timeout_s` / `stop_timeout_s` (1800 / 900 s) minus 30 s.
 
 Measured timings: stop about 13 s (SIGTERM, offsets committed), start 55-135 s (Fargate start + image pull + Connect start). The consumer group `connect-sqllb-x1-jdbc-sink` keeps its committed offsets while the sink is stopped, so the next start resumes there. Delivery is at-least-once, and upserts and key deletes are idempotent.
 

@@ -64,13 +64,19 @@ The CDC capture job's `pollinginterval` (5 s default, 1 s tuned) is a run-time v
 ## Control
 
 ```sh
-<state>/archs/CAPTURE-MSK/control.sh start    # desired count 1, wait until connector + task RUNNING (~70-80 s)
-<state>/archs/CAPTURE-MSK/control.sh stop     # desired count 0, wait until the task is gone (~12 s)
+<state>/archs/CAPTURE-MSK/control.sh start    # desired count 1, wait until connector + task RUNNING (~55-135 s)
+<state>/archs/CAPTURE-MSK/control.sh stop     # desired count 0, wait until running + pending == 0 (~12-18 s; no-op if stopped)
 <state>/archs/CAPTURE-MSK/control.sh status   # one JSON line; exit 0 running / 3 stopped / 1 error or transitional
 <state>/archs/CAPTURE-MSK/control.sh logs 15  # last 15 min of worker/connector logs
 ```
 
 **Stop/start without re-snapshotting** (proved below): ECS sends SIGTERM, and the worker commits offsets and stops. The connector config and the offsets stay in `__sqllb_capture_connect_{configs,offsets}`, so the next task re-reads them and Debezium resumes from the stored LSN.
+
+**Robustness (every other architecture's harness run calls `stop` here with check=True):**
+
+- **Transient API errors:** the start and stop waits ride out up to 5 consecutive `describe-services` or `update-service` failures, 5 s apart, and give up on the 6th (X2-style). Each AWS call is bounded (connect 10 s, read 30 s). `status` retries for up to 15 s, then prints `{"state":"error"}` and exits 1.
+- **Rollout state:** `start` fails fast if the ECS deployment reports `rolloutState=FAILED`. `stop` ignores the rollout state and waits only for running + pending == 0. The deployment circuit breaker is off in this stack, so FAILED only appears if someone enables it.
+- **Deadlines:** `START_TIMEOUT_S` defaults to 900 s and `STOP_TIMEOUT_S` to 600 s. Overrides are clamped to 1770 s and 870 s, 30 s inside the harness's `control.start_timeout_s` / `stop_timeout_s` (1800 / 900 s), so this script always fails first, with a diagnostic.
 
 **Don't stop CAPTURE-MSK during a G1 run** (D3/D4/X1 all need it). `X1 control.sh start` starts it if it's down, and `X1 control.sh stop` never touches it.
 
