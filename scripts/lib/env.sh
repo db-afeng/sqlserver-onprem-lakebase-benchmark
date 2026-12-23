@@ -8,8 +8,14 @@
 #
 # ENV_FILE overrides the location. Default: <main checkout>/.env, where the main
 # checkout is the parent of `git rev-parse --git-common-dir` (works from any worktree).
+# An installed copy (scripts/cloudflare/install-tools.sh) has no checkout around
+# it; a MAIN_CHECKOUT file next to this file names the main checkout instead.
 
-SQLLB_REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+if [ -f "$(dirname "${BASH_SOURCE[0]}")/MAIN_CHECKOUT" ]; then
+  IFS= read -r SQLLB_REPO_ROOT <"$(dirname "${BASH_SOURCE[0]}")/MAIN_CHECKOUT"
+else
+  SQLLB_REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+fi
 export SQLLB_REPO_ROOT
 
 if [ -z "${ENV_FILE:-}" ]; then
