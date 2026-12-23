@@ -12,11 +12,15 @@
 -- newer one (including a replayed delete) loses to the newer one. Snapshot rows (op 'r')
 -- have no change LSN; their commit LSN is the snapshot position, which is below every
 -- streamed change, and coalesce() keeps the struct free of NULLs.
+--
+-- Schema evolution (profile 7): the views select * EXCEPT the CDC metadata, so a column added
+-- to a landing table (control.sh schema-change, e.g. orders.loyalty_tier) reaches the AUTO CDC
+-- target. The landing stream then fails once with a schema-change error, the continuous
+-- pipeline restarts the flow, and the target gains the column (earlier rows: NULL).
 
 CREATE TEMPORARY VIEW probe_changes AS
 SELECT
-  probe_id, run_id, op_seq, client_sent_utc, db_commit_utc, payload,
-  cdc_op,
+  * EXCEPT (__deleted, cdc_source_ts_ms, cdc_source_commit_lsn, cdc_source_change_lsn, cdc_source_event_serial_no, cdc_ts_ms),
   named_struct(
     'commit_lsn', coalesce(cdc_source_commit_lsn, ''),
     'change_lsn', coalesce(cdc_source_change_lsn, ''),
@@ -37,8 +41,7 @@ STORED AS SCD TYPE 1;
 
 CREATE TEMPORARY VIEW orders_changes AS
 SELECT
-  order_id, customer_id, status, amount, note, version, updated_utc,
-  cdc_op,
+  * EXCEPT (__deleted, cdc_source_ts_ms, cdc_source_commit_lsn, cdc_source_change_lsn, cdc_source_event_serial_no, cdc_ts_ms),
   named_struct(
     'commit_lsn', coalesce(cdc_source_commit_lsn, ''),
     'change_lsn', coalesce(cdc_source_change_lsn, ''),

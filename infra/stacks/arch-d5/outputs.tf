@@ -15,7 +15,7 @@ output "ecr_repository_url" {
 }
 
 output "image" {
-  value = "${aws_ecr_repository.debezium.repository_url}:${var.image_tag}"
+  value = "${aws_ecr_repository.debezium.repository_url}@${var.image_digest}"
 }
 
 output "efs_file_system_id" {

@@ -1,4 +1,26 @@
-# D5 smoke evidence, 2026-12-23
+# D5 smoke evidence, 2026-12-23 (`kind: smoke`)
+
+**Primary result: Run 3 (05:01Z).** It ran after the shared CDC capture job was restored (docs/02 §9: the incident ran from 04:06 to 04:47Z). `capture.before` and `capture.after` in `source-run3-20261223T050112Z.json` record `cdc_capture_job` at pollinginterval 5 s, publication off. The image was pinned by digest, and the Fargate task carried `architecture=d5` (`run3.log`).
+
+| Run | UTC | Capture agent / pollinginterval | e2e over 30 samples (s) | File |
+|---|---|---|---|---|
+| 1 | 04:19 | Log Reader Agent (X3 DMS publication), 5 s | 12.0 / 17.2 (p50) / 22.1 | `source-20261223T041953Z.json` |
+| 2 | 04:40 | capture job recreated (04:35 marker), but inside the 04:06–04:47 incident window | 15.6 / 21.9 / 27.5 | `source-restored-capture-20261223T044046Z.json` |
+| **3** | **05:01** | **`cdc_capture_job`, 5 s (recorded live)** | **14.9 / 20.3 (p90 23.7) / 25.7** | `source-run3-20261223T050112Z.json` |
+
+### Run 3 per table and op (ms). Hop columns are medians.
+| table.op | n visible | e2e min | e2e p50 | e2e max | commit→source.ts_ms | →Debezium | →Zerobus landing commit | →AUTO CDC target commit | →Lakebase visible |
+|---|---|---|---|---|---|---|---|---|---|
+| probe.insert | 5/5 | 17562 | 19597 | 20611 | -4 | 3066 | 3755 | 7831 | 4946 |
+| probe.update | 5/5 | 19405 | 21438 | 23472 | -4 | 3714 | 3294 | 8819 | 5617 |
+| probe.delete | 5/5 | 14921 | 20097 | 22126 | -4 | 3900 | 3417 | 8920 | 3865 |
+| orders.insert | 5/5 | 17768 | 19325 | 20818 | -2 | 3064 | 4404 | 7182 | 5157 |
+| orders.update | 5/5 | 19099 | 21136 | 23166 | -3 | 3708 | 3927 | 8185 | 5315 |
+| orders.delete | 5/5 | 19275 | 23655 | 25684 | -2 | 3894 | 4082 | 11255 | 4427 |
+
+Reconcile before and after Run 3 was clean: probe 5/5 and orders 3/3, with 0 missing, extra or different rows. No event landed twice. `control.sh start` took 126 s; the SDP pipeline was already running after the settings update. D5 was stopped again at 05:03Z.
+
+---
 
 **Capture-mode caveat.** From about 04:06:30Z, the X3 (DMS) build put a transactional-replication publication on `bench_cdc`. Its Log Reader Agent then fed the CDC change tables at a fixed 5 s polling interval, and `cdc.bench_cdc_capture` no longer existed (see `.polly/research/sqlserver-repl-impact.md`). **Every source-side measurement below (04:18–04:31Z) ran under Log Reader Agent capture, not the CDC capture job.** The effective cadence was the same (5 s). Re-measurements after the capture job was restored are in the section at the end, if present.
 
@@ -60,6 +82,6 @@ Both were durable in Zerobus (the landing table now holds 2 copies of each). Aft
 | orders.update | 5/5 | 17339 | 19362 | 23584 | -4 | 3372 | 726 | 9611 | 5653 |
 | orders.delete | 5/5 | 15587 | 21153 | 23177 | -3 | 3722 | 521 | 10691 | 6223 |
 
-Over all 30 samples the end-to-end latency was min 15.6 s, p50 22.0 s, max 27.5 s, and no event landed twice. The AUTO CDC hop (9–14 s) was larger than in the first run (5.5–12 s). The smoke started right after a cold pipeline start, and other builds were writing concurrently. This is a smoke test with 5 samples per cell, not a benchmark. The harness profiles produce the real distribution.
+Over all 30 samples the end-to-end latency was min 15.6 s, p50 21.9 s, max 27.5 s, and no event landed twice. The AUTO CDC hop (9–14 s) was larger than in the first run (5.5–12 s). The smoke started right after a cold pipeline start, and other builds were writing concurrently. This is a smoke test with 5 samples per cell, not a benchmark. The harness profiles produce the real distribution.
 
-D5 was stopped again at 04:43Z (`status` exit 3). Source writes by this task in total: 24 distinct rows (10 in the first smoke, 4 in the resume proof, 10 in this re-measure), 66 row-level I/U/D operations. The re-measure was the option the orchestrator offered after the capture swap. If the 50-row cap counts row operations rather than rows, this run exceeded it.
+D5 was stopped again at 04:43Z (`status` exit 3). Source writes by this task in total, including Run 3: 34 distinct rows (10 + 4 resume-proof + 10 + 10), 96 row-level I/U/D operations. The re-measure was the option the orchestrator offered after the capture swap. If the 50-row cap counts row operations rather than rows, this run exceeded it.

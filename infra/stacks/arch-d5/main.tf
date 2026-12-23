@@ -51,7 +51,8 @@ data "aws_secretsmanager_secret" "databricks_sp" {
 # ------------------------------------------------------------------ image ---
 
 resource "aws_ecr_repository" "debezium" {
-  name                 = "${var.name}-debezium-server"
+  name = "${var.name}-debezium-server"
+  # Tags are moved on rebuild; the task definition pins the digest, so a re-push never changes a running image.
   image_tag_mutability = "MUTABLE"
   force_delete         = true
 
@@ -259,7 +260,7 @@ resource "aws_ecs_task_definition" "debezium" {
 
   container_definitions = jsonencode([{
     name      = local.container_name
-    image     = "${aws_ecr_repository.debezium.repository_url}:${var.image_tag}"
+    image     = "${aws_ecr_repository.debezium.repository_url}@${var.image_digest}"
     essential = true
 
     # Non-secret settings, read by archs/d5/image/application.properties as ${ENV}.
@@ -302,7 +303,10 @@ resource "aws_ecs_service" "debezium" {
   launch_type            = "FARGATE"
   platform_version       = "LATEST"
   enable_execute_command = true
-  propagate_tags         = "SERVICE"
+
+  # Cost attribution (docs/02 §9): Fargate tasks inherit the service's tags (architecture=d5, ...).
+  propagate_tags          = "SERVICE"
+  enable_ecs_managed_tags = true
 
   # Never two Debezium Servers at once (one offset file): stop the old task before starting a new one.
   deployment_minimum_healthy_percent = 0

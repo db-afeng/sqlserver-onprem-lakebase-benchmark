@@ -7,6 +7,9 @@
                                            Zerobus landing tables (no SQL Server, no Debezium)
   smoke.py reconcile                       compare source and Lakebase row sets for both tables
 
+Output: <state>/results/D5/smoke/<run_id>.json with "kind": "smoke" and the capture agent +
+pollinginterval in effect before and after the run (docs/02 §9).
+
 Hops (all UTC, epoch ms):
   commit      SQL Server SYSUTCDATETIME() read in the same autocommit batch right after the DML
               (the container clock; the Mac's VM clock)
@@ -151,6 +154,38 @@ class Synthetic:
         return int(row["cdc_source_ts_ms"])
 
 
+def capture_info() -> dict:
+    """Capture agent + pollinginterval in effect on bench_cdc (docs/02 §9), read as bench_reader (db_owner)."""
+    try:
+        import pymssql
+
+        conn = pymssql.connect(
+            server="127.0.0.1",
+            port=1433,
+            user="bench_reader",
+            password=os.environ["MSSQL_BENCH_READER_PASSWORD"],
+            database="bench_cdc",
+            autocommit=True,
+            login_timeout=10,
+        )
+        cur = conn.cursor(as_dict=True)
+        cur.execute("SELECT is_published, is_cdc_enabled FROM sys.databases WHERE name = 'bench_cdc'")
+        db = cur.fetchone()
+        cur.execute("EXEC sys.sp_cdc_help_jobs")
+        jobs = {r["job_type"]: r for r in cur.fetchall()}
+        cap = jobs.get("capture")
+        agent = "log_reader_agent" if db["is_published"] else ("cdc_capture_job" if cap else "unknown")
+        return {
+            "measured_utc": iso(now_ms()),
+            "capture_agent": agent,
+            "pollinginterval_s": int(cap["pollinginterval"]) if cap else None,
+            "is_published": bool(db["is_published"]),
+            "is_cdc_enabled": bool(db["is_cdc_enabled"]),
+        }
+    except Exception as e:  # noqa: BLE001  (best effort: never fail a smoke run on this)
+        return {"measured_utc": iso(now_ms()), "capture_agent": "unknown", "error": type(e).__name__}
+
+
 # ---------------------------------------------------------------- lakebase ---
 
 
@@ -287,6 +322,7 @@ def run(mode: str, n: int, out_dir: Path, timeout_s: int) -> int:
     run_id = f"d5-smoke-{datetime.now(UTC):%Y%m%dT%H%M%SZ}"
     since = datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S")
     src = SqlServer() if mode == "source" else Synthetic()
+    capture_before = capture_info() if mode == "source" else {"capture_agent": "none (synthetic Zerobus events)"}
     base = (int(time.time()) % 100_000_000) * 100 if mode == "source" else 1000
     keys = [base + i for i in range(1, n + 1)]
     pg = lakebase()
@@ -307,9 +343,13 @@ def run(mode: str, n: int, out_dir: Path, timeout_s: int) -> int:
         s["e2e_ms"] = s["lakebase_ms"] - s["commit_ms"] if s.get("lakebase_ms") else None
         for k in [k for k in s if k.endswith("_ms") and k != "e2e_ms"]:
             s[k.replace("_ms", "_utc")] = iso(s[k])
+    capture_after = capture_info() if mode == "source" else capture_before
     summary = {
+        "kind": "smoke",
+        "arch": "d5",
         "run_id": run_id,
         "mode": mode,
+        "capture": {"before": capture_before, "after": capture_after},
         "n_per_op_per_table": n,
         "since_utc": since,
         "summary": summarize(samples),
@@ -418,7 +458,7 @@ def main() -> int:
     )
     ap.add_argument("--n", type=int, default=5)
     ap.add_argument("--timeout", type=int, default=300)
-    ap.add_argument("--out", type=Path, default=Path(os.environ.get("SQLLB_STATE_DIR", ".")) / "results" / "D5")
+    ap.add_argument("--out", type=Path, default=Path(os.environ.get("SQLLB_STATE_DIR", ".")) / "results" / "D5" / "smoke")
     a = ap.parse_args()
     if a.mode == "reconcile":
         return reconcile()

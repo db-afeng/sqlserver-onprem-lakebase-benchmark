@@ -111,22 +111,14 @@ runner:
   harness_outputs: null
   task_start_timeout_s: 600
 
-# NOTE: ArchConfig forbids unknown keys, so the tuned-variant knob and caveats are comments.
-# Tuned variant (optional): SDP trigger interval. Default = platform default for continuous streaming
-# flows; tuned = add "pipelines.trigger.interval": "1 second" to the SDP pipeline configuration
-# (archs/d5/pipeline/pipeline.json.tmpl, then archs/d5/setup-databricks.sh pipeline). The synced table's
-# Continuous mode has a fixed 15 s minimum interval and no knob. The CDC capture-job pollinginterval
-# (5 s / 1 s) is the run-time variable shared with the other CDC architectures.
-# tuned_variant:
-#   knob: sdp pipelines.trigger.interval
-#   default: platform default
-#   tuned: 1 second
-
-# caveats:
-#   - Five hops (capture job -> Debezium -> Zerobus -> SDP AUTO CDC -> synced table); the synced table's 15 s minimum interval dominates.
-#   - Deletes are explicit change rows (ExtractNewRecordState rewrite, cdc_op='d') applied by AUTO CDC APPLY AS DELETE; the synced table propagates them as Postgres DELETEs.
-#   - At-least-once end to end (Debezium replay, Zerobus retries); AUTO CDC SEQUENCE BY (commit_lsn, change_lsn, event_serial_no) makes duplicates and replays idempotent.
-#   - Offsets + schema history on D5's EFS, never Lakebase. control.sh start resumes from them (no re-snapshot).
-#   - The synced-table pipeline keeps Lakebase connections open while running; stop it (control.sh stop / outage-start) to let the endpoint suspend.
-#   - Postgres tables are managed by the synced-table pipeline (owned by the creating user's role) and are read-only; bench_probe has SELECT only.
-#   - Schema change needs control.sh schema-change before rows with loyalty_tier are captured; Zerobus rejects unknown columns (the sink then fails the batch and retries, no data loss).
+# docs/02 §9: caveats go in the caveats: list (the harness config loader / validate-harness-config.sh accepts it).
+caveats:
+  - "Five hops: CDC capture job -> Debezium Server (ECS) -> Zerobus -> SDP AUTO CDC -> Continuous synced table. The AUTO CDC hop (~5-14 s) and the synced table's 15 s minimum interval dominate."
+  - "Tuned-variant knob: SDP pipelines.trigger.interval (default = platform default for continuous streaming flows; tuned = add \"pipelines.trigger.interval\": \"1 second\" to archs/d5/pipeline/pipeline.json.tmpl configuration, then archs/d5/setup-databricks.sh pipeline). The synced table's Continuous mode has no knob (15 s minimum). The capture-job pollinginterval (5 s / 1 s) is the shared run-time variable."
+  - "Deletes are explicit change rows (ExtractNewRecordState rewrite, cdc_op='d') applied by AUTO CDC APPLY AS DELETE; the synced table propagates them as Postgres DELETEs. tombstones.on.delete=false."
+  - "At-least-once end to end (Debezium replay, Zerobus retries): AUTO CDC SEQUENCE BY (commit_lsn, change_lsn, event_serial_no) makes duplicates and stale replays no-ops (verified with a replay test)."
+  - "Offsets + schema history live on D5's EFS, never in Lakebase; control.sh start resumes from them (snapshot SKIPPED). snapshot.isolation.mode=read_committed."
+  - "The synced-table pipeline holds Lakebase connections while running; with D5 stopped the endpoint suspends (~5 min). A stopped synced table reports SYNCED_TABLE_ONLINE_PIPELINE_FAILED but stays readable."
+  - "Lakebase tables bench.probe / bench.orders are created and managed by the synced-table pipeline, which applies as (and whose tables are owned by) the creating user's role alex.feng@databricks.com; they are read-only in Postgres. bench_probe has SELECT only."
+  - "Profile 7 (harness-owned: ALTER TABLE ADD loyalty_tier + capture instance dbo_orders_v2): Debezium Server switches to dbo_orders_v2 automatically and emits loyalty_tier; Zerobus rejects unknown columns, so schema_change_hook (control.sh schema-change) must add landing_orders.loyalty_tier first (otherwise the sink batch fails and Debezium retries from its last offset: no loss, stall until added); the AUTO CDC view selects * EXCEPT metadata, so the target gains the column after one flow restart; the Continuous synced table supports additive columns (documented; first exercised by profile 7). Revert: dropping the source column only stops it being populated; the column stays (nullable) in Delta and Postgres."
+  - "control.sh start from fully stopped takes ~3 min (SDP ~35 s, sync ~35 s, ECS + Debezium ~95 s). Updating the SDP pipeline settings (setup-databricks.sh pipeline) also starts it."

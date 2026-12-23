@@ -1,4 +1,6 @@
 {
+  "kind": "smoke",
+  "arch": "d5",
   "run_id": "d5-smoke-20261223T040156Z",
   "mode": "synthetic",
   "n_per_op_per_table": 3,
@@ -444,5 +446,10 @@
       "landing_utc": "2026-12-23T04:03:09.030+00:00",
       "target_utc": "2026-12-23T04:03:16.000+00:00"
     }
-  ]
+  ],
+  "capture": {
+    "recorded": "post hoc from docs/02 \u00a79 incident timeline and outputs/onprem-capture-restored.json",
+    "capture_agent": "none (synthetic events written straight to Zerobus)",
+    "pollinginterval_s": null
+  }
 }

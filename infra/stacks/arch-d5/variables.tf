@@ -19,10 +19,15 @@ variable "name" {
   default     = "sqllb-bench-d5"
 }
 
-variable "image_tag" {
-  description = "Tag of the D5 Debezium Server image in this stack's ECR repo (archs/d5/build-push.sh prints it)."
+variable "image_digest" {
+  description = "Digest (sha256:...) of the D5 Debezium Server image in this stack's ECR repo, printed by archs/d5/build-push.sh. The task definition pins the image by digest (docs/02 §9)."
   type        = string
-  default     = "3.8.0.Final-d5"
+  default     = "sha256:15149dc24cf99b3843f0185350f101ce01d2cd289ec36fc1098f9a5dad7a7431"
+
+  validation {
+    condition     = can(regex("^sha256:[0-9a-f]{64}$", var.image_digest))
+    error_message = "image_digest must be sha256:<64 hex>."
+  }
 }
 
 variable "desired_count" {

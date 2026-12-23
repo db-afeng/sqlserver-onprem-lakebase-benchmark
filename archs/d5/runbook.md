@@ -11,7 +11,7 @@ SQL Server bench_cdc (CDC, Mac) ◀─pull (Mesh route 172.28.0.0/24)── Debe
 
 | Piece | Where | Name / id |
 |---|---|---|
-| Debezium Server 3.8.0.Final, Databricks Zerobus sink (`payload.mode=typed`, gRPC) | AWS ECS Fargate, private subnets of the benchmark VPC, 1 vCPU / 2 GB x86_64 | cluster `sqllb-bench-d5`, service `sqllb-bench-d5-debezium`, image `…/sqllb-bench-d5-debezium-server:3.8.0.Final-d5` (ECR) |
+| Debezium Server 3.8.0.Final, Databricks Zerobus sink (`payload.mode=typed`, gRPC) | AWS ECS Fargate, private subnets of the benchmark VPC, 1 vCPU / 2 GB x86_64 | cluster `sqllb-bench-d5`, service `sqllb-bench-d5-debezium`, image pinned **by digest** `…/sqllb-bench-d5-debezium-server@sha256:15149dc2…` (ECR; tag `3.8.0.Final-d5`). The service has `propagate_tags=SERVICE` and `enable_ecs_managed_tags=true`, so tasks carry `architecture=d5` for cost attribution |
 | Offsets + schema history | EFS `sqllb-bench-d5-debezium-state` (access point `/debezium-d5`, uid 185) mounted at `/debezium/data` | `offsets.dat`, `schema-history.dat` |
 | Secrets | Secrets Manager → ECS task env | `sqllb-bench/sqlserver/bench-reader` (username, password), `sqllb-bench/databricks/sp` (client_id, client_secret) |
 | Logs | CloudWatch | `/sqllb-bench/d5/debezium-server` |
@@ -32,7 +32,7 @@ SQL Server bench_cdc (CDC, Mac) ◀─pull (Mesh route 172.28.0.0/24)── Debe
 `AUTO CDC … KEYS (pk) APPLY AS DELETE WHEN cdc_op = 'd' SEQUENCE BY named_struct(commit_lsn, change_lsn, event_serial_no) STORED AS SCD TYPE 1`. SQL Server LSNs are fixed-width hex strings, so string order is log order. Duplicates (Zerobus and Debezium are at-least-once) carry the same sequence and are idempotent; an older replayed event, including a replayed delete, loses to the newer one. The synced tables then upsert or delete in Postgres from the targets' change data feed.
 
 ### Postgres types
-These come from the synced-table type mapping, not the docs/02 §3 DDL: `text` for VARCHAR/NVARCHAR, `numeric` (no typmod) for DECIMAL(12,2), `timestamp without time zone` (µs; the 7th fractional digit is truncated) for DATETIME2(7), and `bigint`/`integer` unchanged. The synced-table pipeline owns the DDL. The tables are read-only in Postgres (SELECT, CREATE INDEX and DROP only).
+These come from the synced-table type mapping, not the docs/02 §3 DDL: `text` for VARCHAR/NVARCHAR, `numeric` (no typmod) for DECIMAL(12,2), `timestamp without time zone` (µs; the 7th fractional digit is truncated) for DATETIME2(7), and `bigint`/`integer` unchanged. The synced-table pipeline owns the DDL. It creates and alters the tables as the creating user's role (`alex.feng@databricks.com`), which owns them. That satisfies docs/02 §9's rule that the apply engine's role owns the targets, so additive schema changes can ALTER them. The tables are read-only in Postgres (SELECT, CREATE INDEX and DROP only).
 
 ## Start / stop / status
 
@@ -61,7 +61,7 @@ archs/d5/setup-databricks.sh catalog               # UC catalog sqllb_d5_lakebas
 archs/d5/setup-databricks.sh synced                # Continuous synced tables (needs the targets to exist)
 archs/d5/setup-databricks.sh role                  # bench_probe login (after the synced tables exist)
 (cd infra/stacks/arch-d5 && terraform init && terraform apply)   # ECR, EFS, IAM, ECS cluster/service (desired 0)
-archs/d5/build-push.sh                             # image -> ECR
+archs/d5/build-push.sh                             # image -> ECR; prints the digest. Pin it: terraform apply -var image_digest=<digest>
 archs/d5/control.sh start
 archs/d5/smoke.sh source --n 5                     # I/U/D smoke with per-hop timing
 archs/d5/control.sh stop
@@ -84,11 +84,19 @@ databricks postgres delete-project projects/sqllb-d5 --purge --profile sqlserver
 
 ## Smoke tools
 
-- `archs/d5/smoke.sh source --n 5`: 5 INSERT, 5 UPDATE and 5 DELETE on each of `dbo.probe` and `dbo.orders` (10 rows, 30 row-ops) as `bench_writer`. It waits for each change in Lakebase and reports per-hop timing (commit → `source.ts_ms` → Debezium `ts_ms` → landing commit → target commit → Lakebase visible). Results go to `<state>/results/D5/`.
+- `archs/d5/smoke.sh source --n 5`: 5 INSERT, 5 UPDATE and 5 DELETE on each of `dbo.probe` and `dbo.orders` (10 rows, 30 row-ops) as `bench_writer`. It waits for each change in Lakebase and reports per-hop timing (commit → `source.ts_ms` → Debezium `ts_ms` → landing commit → target commit → Lakebase visible). Results go to `<state>/results/D5/smoke/`, with `"kind": "smoke"` and the capture agent and pollinginterval in effect (read as `bench_reader`). The committed copies are in `results/D5/smoke/`.
 - `archs/d5/smoke.sh synthetic --n 3`: the same, with events written straight to Zerobus (no SQL Server). It uses negative keys and deletes them again.
 - `archs/d5/smoke.sh reconcile`: compares full row sets between SQL Server and Lakebase (positive keys only).
 - `archs/d5/tools/zerobus_synthetic.py {insert|update|delete}`: minimal Zerobus SDK check (auth, grants, record shape).
 - `archs/d5/tools/replay_test.py ORDER_ID:c ...`: at-least-once check. It re-sends stored landing events through Zerobus with the same LSNs and asserts Lakebase is unchanged.
+
+## Profile 7 (schema change): how D5 handles `orders.loyalty_tier`
+The harness owns the source side and the restore (docs/02 §9): `ALTER TABLE dbo.orders ADD loyalty_tier VARCHAR(16) NULL`, then capture instance `dbo_orders_v2`, then writes. Hop by hop:
+1. **Debezium Server.** The SQL Server connector sees the newer capture instance and switches from `dbo_orders` to `dbo_orders_v2` at its start LSN. It records the DDL in the schema history on EFS and emits `loyalty_tier` in the flattened row. No restart is needed.
+2. **Zerobus.** It never evolves a table and rejects unknown columns. The harness calls `schema_change_hook` (`control.sh schema-change`) after the ALTER, which runs `ALTER TABLE landing_orders ADD COLUMNS IF NOT EXISTS (loyalty_tier STRING)`. That has to happen before rows using the column are captured. If it hasn't, the sink's batch fails, Debezium Server stops without committing the offset, ECS restarts the task, and it retries from the last offset. Nothing is lost; the pipeline stalls until the column exists.
+3. **SDP AUTO CDC.** `orders_changes` selects `* EXCEPT (<cdc metadata>)`. When the landing schema grows, the streaming read fails once with a schema-change error, the continuous pipeline restarts the flow, and AUTO CDC adds `loyalty_tier` to `sqllb_d5.orders`. Earlier rows hold NULL.
+4. **Continuous synced table.** Additive source columns are supported in Triggered and Continuous modes, so the column is added to Postgres `bench.orders`. This is documented but not yet exercised on D5: profile 7 is its first run, so record what actually happens, including whether the sync pipeline restarts.
+5. **Revert.** The harness drops the column at the source and disables `dbo_orders_v2`. D5 then stops populating the column, which stays (nullable) in landing, the target and Postgres. Reconcile against the contract columns only.
 
 ## Known quirks
 
@@ -101,3 +109,4 @@ databricks postgres delete-project projects/sqllb-d5 --purge --profile sqlserver
 - **Stopped synced tables report `SYNCED_TABLE_ONLINE_PIPELINE_FAILED`.** That is what `pipelines stop` on the synced-table pipeline produces. The Postgres tables stay online and readable, and `control.sh start` (`start-update`) returns them to `ONLINE_CONTINUOUS_UPDATE`. `control.sh status` judges by pipeline state, not this flag.
 - **The shared SQL Server capture can change under you.** From 04:06Z on 2026-12-23, X3's DMS publication replaced `cdc.bench_cdc_capture` with the replication Log Reader Agent (fixed 5 s). Debezium keeps working because the same change tables are filled, but latencies measured then are labelled as such in `results/D5/smoke-20261223/notes.md`. If Debezium errors around a capture-job change, run `control.sh capture-stop && control.sh capture-start`. Offsets resume from EFS.
 - **Start time from fully stopped is about 3 min.** The serverless SDP and sync pipelines take ~35 s each to reach RUNNING, then ECS plus Debezium take ~95 s to reach streaming. `outage-end` (Databricks side only) takes ~70 s.
+- **Updating the SDP pipeline starts it.** `setup-databricks.sh pipeline` on a stopped continuous pipeline starts an update. Run `control.sh stop` afterwards if D5 should stay stopped.

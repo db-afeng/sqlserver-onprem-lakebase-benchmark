@@ -1,4 +1,6 @@
 {
+  "kind": "smoke",
+  "arch": "d5",
   "run_id": "d5-smoke-20261223T041953Z",
   "mode": "source",
   "n_per_op_per_table": 5,
@@ -672,5 +674,11 @@
       "landing_utc": "2026-12-23T04:20:54.965+00:00",
       "target_utc": "2026-12-23T04:21:05.000+00:00"
     }
-  ]
+  ],
+  "capture": {
+    "recorded": "post hoc from docs/02 \u00a79 incident timeline and outputs/onprem-capture-restored.json",
+    "capture_agent": "log_reader_agent",
+    "pollinginterval_s": 5,
+    "note": "X3 DMS publication active 04:06-04:47Z; the replication Log Reader Agent filled the CDC change tables (5 s profile)"
+  }
 }

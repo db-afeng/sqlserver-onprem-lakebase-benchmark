@@ -11,7 +11,7 @@
 #   control.sh outage-end     restart the apply side
 #   control.sh capture-stop | capture-start   stop/start only Debezium Server (ECS)
 #   control.sh schema-change  add orders.loyalty_tier to the Zerobus landing table (Zerobus never evolves a table)
-#   control.sh redeploy       force a new ECS deployment (after archs/d5/build-push.sh)
+#   control.sh redeploy       force a new ECS deployment (after a terraform apply with a new image_digest)
 #
 # Environment from the harness (optional): SQLLB_ARCH, SQLLB_STATE_DIR, SQLLB_RUN_ID. Never prints secrets.
 set -euo pipefail
