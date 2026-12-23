@@ -1,0 +1,52 @@
+arch: x3
+name: "AWS DMS instance CDC to Lakebase"
+capture:
+  type: cdc
+  source_engine: sqlserver
+  source_database: bench_cdc
+  source_schema: dbo
+  source_tables:
+    probe: dbo.probe
+    orders: dbo.orders
+  source_secret_ref: aws-secretsmanager:us-west-2:sqllb-bench/sqlserver/dms-x3
+apply:
+  engine: aws-dms
+  mode: cdc-only
+  replication_instance_id: sqllb-bench-x3
+  variants:
+    knob: X3_VARIANT
+    default: lowlat
+    allowed:
+      - lowlat
+      - batch
+    tasks:
+      lowlat: x3-lowlat
+      batch: x3-batch
+  start_command: "X3_VARIANT=${X3_VARIANT:-lowlat} archs/x3/control.sh start"
+  stop_command: "X3_VARIANT=${X3_VARIANT:-lowlat} archs/x3/control.sh stop"
+lakebase:
+  project: sqllb-x3
+  branch: production
+  endpoint: primary
+  host_env: LAKEBASE_X3_HOST
+  database: databricks_postgres
+  role: x3_dms
+  role_secret_ref: aws-secretsmanager:us-west-2:sqllb-bench/lakebase/x3
+target_tables:
+  probe: bench.probe
+  orders: bench.orders
+table_mapping:
+  schema: dbo -> bench
+  tables:
+    dbo.probe: bench.probe
+    dbo.orders: bench.orders
+caveats:
+  - "Only one DMS task variant should run at a time."
+  - "DMS TargetTablePrepMode is DO_NOTHING; target tables are pre-created."
+  - "Deletes are expected to apply as physical deletes and must be verified in every run."
+  - "The DMS replication instance is instance-based and cannot be stopped; control.sh stop stops replication tasks only."
+metrics:
+  cloudwatch_namespace: AWS/DMS
+  latency_metrics:
+    - CDCLatencySource
+    - CDCLatencyTarget
