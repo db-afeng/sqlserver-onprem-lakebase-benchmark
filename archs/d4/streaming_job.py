@@ -166,6 +166,7 @@ def write_heartbeat(query, trigger: str) -> None:
             "run_id": str(query.runId),
             "isActive": bool(query.isActive),
             "lastProgress_timestamp": progress.get("timestamp"),
+            "lastProgress": progress,
             "heartbeat_epoch_ms": int(time.time() * 1000),
             "trigger": trigger,
             "paused": PAUSE_FILE.exists(),
