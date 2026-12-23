@@ -1,0 +1,99 @@
+# D5 runbook: Debezium Server → Zerobus → Delta → SDP AUTO CDC → Continuous synced table → Lakebase
+
+```
+SQL Server bench_cdc (CDC, Mac) ◀─pull (Mesh route 172.28.0.0/24)── Debezium Server 3.8.0.Final (ECS Fargate, sqllb-bench-d5)
+   ──gRPC (NAT)──▶ Zerobus ──▶ Delta landing_probe / landing_orders (append-only change events, CDF on)
+   ──▶ SDP pipeline sqllb-bench-d5-auto-cdc (serverless, continuous): AUTO CDC SCD1 ──▶ Delta probe / orders (CDF on)
+   ──▶ Continuous synced tables sqllb_d5_lakebase.bench.{probe,orders} (one shared pipeline) ──▶ Lakebase sqllb-d5 bench.{probe,orders}
+```
+
+## What runs where
+
+| Piece | Where | Name / id |
+|---|---|---|
+| Debezium Server 3.8.0.Final, Databricks Zerobus sink (`payload.mode=typed`, gRPC) | AWS ECS Fargate, private subnets of the benchmark VPC, 1 vCPU / 2 GB x86_64 | cluster `sqllb-bench-d5`, service `sqllb-bench-d5-debezium`, image `…/sqllb-bench-d5-debezium-server:3.8.0.Final-d5` (ECR) |
+| Offsets + schema history | EFS `sqllb-bench-d5-debezium-state` (access point `/debezium-d5`, uid 185) mounted at `/debezium/data` | `offsets.dat`, `schema-history.dat` |
+| Secrets | Secrets Manager → ECS task env | `sqllb-bench/sqlserver/bench-reader` (username, password), `sqllb-bench/databricks/sp` (client_id, client_secret) |
+| Logs | CloudWatch | `/sqllb-bench/d5/debezium-server` |
+| Service principal | Databricks workspace | `sqllb-bench-sp` (shared, created by `scripts/databricks/ensure-sp.sh`), USE CATALOG/SCHEMA + MODIFY/SELECT on the two landing tables |
+| Zerobus landing | UC `lakebase_sqlserver_catalog.sqllb_d5.landing_probe`, `.landing_orders` | endpoint `7474653045314606.zerobus.us-west-2.cloud.databricks.com` |
+| SDP pipeline (serverless, continuous, tags project/architecture) | Databricks | `sqllb-bench-d5-auto-cdc` (`0ebcb411-addf-41e3-85b2-46cc3954b380`), source `archs/d5/pipeline/d5_auto_cdc.sql` uploaded to `/Workspace/Shared/sqllb-bench/d5/pipeline/` |
+| AUTO CDC targets (streaming tables, CDF on) | UC | `lakebase_sqlserver_catalog.sqllb_d5.probe`, `.orders` |
+| Lakebase project (2–16 CU, scale-to-zero, 300 s suspend, PG 17) | Databricks | `sqllb-d5`, endpoint `projects/sqllb-d5/branches/production/endpoints/primary` |
+| UC catalog on the Lakebase database | UC | `sqllb_d5_lakebase` (→ `databricks_postgres`) |
+| Continuous synced tables (one bin-packed pipeline) | UC + Lakebase | `sqllb_d5_lakebase.bench.probe`, `sqllb_d5_lakebase.bench.orders`; pipeline `771f9d92-b8ef-4703-abb7-261c8dfc23ac`; storage `lakebase_sqlserver_catalog.sqllb_d5` |
+| **Lakebase target tables** | Postgres `databricks_postgres` | **`bench.probe`, `bench.orders`** (PKs `probe_id`, `order_id`) |
+| Harness login | Postgres native role | `bench_probe` (SELECT on `bench`), password in `sqllb-bench/lakebase/d5` (`probe_password`) and `.env` (`LAKEBASE_D5_PROBE_PASSWORD`) |
+
+### Record mapping (what the Zerobus sink writes)
+`ExtractNewRecordState` flattens each change: the after image (the before image for deletes, `delete.tombstone.handling.mode=rewrite`), `__deleted`, and `add.fields=op,source.ts_ms,source.commit_lsn,source.change_lsn,source.event_serial_no,ts_ms` with prefix `cdc_`. `RegexRouter` maps topic `sqllb_d5.bench_cdc.dbo.<t>` to `lakebase_sqlserver_catalog.sqllb_d5.landing_<t>`. In `typed` mode the sink's type system sends DATETIME2 as epoch microseconds (→ `TIMESTAMP_NTZ`) and DECIMAL as a string (→ `DECIMAL(12,2)`). Zerobus rejects unknown columns, so the landing DDL (`archs/d5/databricks/00-landing.sql`) has a column for every emitted field.
+
+### Apply semantics
+`AUTO CDC … KEYS (pk) APPLY AS DELETE WHEN cdc_op = 'd' SEQUENCE BY named_struct(commit_lsn, change_lsn, event_serial_no) STORED AS SCD TYPE 1`. SQL Server LSNs are fixed-width hex strings, so string order is log order. Duplicates (Zerobus and Debezium are at-least-once) carry the same sequence and are idempotent; an older replayed event, including a replayed delete, loses to the newer one. The synced tables then upsert or delete in Postgres from the targets' change data feed.
+
+### Postgres types
+These come from the synced-table type mapping, not the docs/02 §3 DDL: `text` for VARCHAR/NVARCHAR, `numeric` (no typmod) for DECIMAL(12,2), `timestamp without time zone` (µs; the 7th fractional digit is truncated) for DATETIME2(7), and `bigint`/`integer` unchanged. The synced-table pipeline owns the DDL. The tables are read-only in Postgres (SELECT, CREATE INDEX and DROP only).
+
+## Start / stop / status
+
+```sh
+archs/d5/control.sh status         # one JSON line; exit 0 running, 3 stopped, 1 partial
+archs/d5/control.sh start          # SDP + sync pipelines RUNNING, then ECS desired 1, waits for "Starting streaming"
+archs/d5/control.sh stop           # ECS desired 0, stop SDP pipeline, stop sync pipeline (idempotent)
+archs/d5/control.sh outage-start   # stop only the Databricks apply side; Debezium keeps landing into Zerobus
+archs/d5/control.sh outage-end
+archs/d5/control.sh capture-stop | capture-start
+archs/d5/control.sh schema-change  # ALTER TABLE landing_orders ADD COLUMNS (loyalty_tier STRING)
+```
+The copy in `<state>/archs/D5/` is self-contained and needs only `aws`, `databricks` and `jq`.
+
+**Resume without data loss.** Debezium resumes from the LSN in `offsets.dat` on EFS. The SQL Server CDC tables keep changes for 3 days (default cleanup retention), so a stop of up to about 3 days loses nothing. The SDP pipeline resumes from its streaming checkpoints over the landing tables, which keep every event. The synced tables resume from the targets' CDF version. Never run `start-update --full-refresh` on either pipeline. On the SDP pipeline it would rebuild the targets from the landing tables, which is safe but slow. On the sync pipeline it would re-snapshot.
+
+## Setup from scratch
+
+```sh
+export TF_VAR_owner=alex.feng@databricks.com
+scripts/databricks/ensure-sp.sh                    # shared SP + OAuth secret (idempotent)
+archs/d5/setup-databricks.sh landing               # schema, landing tables, grants
+archs/d5/setup-databricks.sh pipeline              # SDP pipeline (starts running: continuous)
+archs/d5/setup-databricks.sh lakebase              # project sqllb-d5, endpoint 2-16 CU / 300 s, read back
+archs/d5/setup-databricks.sh catalog               # UC catalog sqllb_d5_lakebase
+archs/d5/setup-databricks.sh synced                # Continuous synced tables (needs the targets to exist)
+archs/d5/setup-databricks.sh role                  # bench_probe login (after the synced tables exist)
+(cd infra/stacks/arch-d5 && terraform init && terraform apply)   # ECR, EFS, IAM, ECS cluster/service (desired 0)
+archs/d5/build-push.sh                             # image -> ECR
+archs/d5/control.sh start
+archs/d5/smoke.sh source --n 5                     # I/U/D smoke with per-hop timing
+archs/d5/control.sh stop
+```
+`archs/d5/setup-databricks.sh verify` prints a JSON summary and writes `<state>/outputs/arch-d5-databricks.json`. Terraform outputs are in `<state>/outputs/arch-d5.json`.
+
+## Destroy
+
+```sh
+archs/d5/control.sh stop
+(cd infra/stacks/arch-d5 && terraform destroy)     # ECS, EFS (offsets!), ECR, IAM, logs
+databricks postgres delete-synced-table synced_tables/sqllb_d5_lakebase.bench.probe  --profile sqlserver-lakebase
+databricks postgres delete-synced-table synced_tables/sqllb_d5_lakebase.bench.orders --profile sqlserver-lakebase
+databricks postgres delete-catalog catalogs/sqllb_d5_lakebase --profile sqlserver-lakebase
+databricks pipelines delete 0ebcb411-addf-41e3-85b2-46cc3954b380 --profile sqlserver-lakebase
+databricks postgres delete-project projects/sqllb-d5 --purge --profile sqlserver-lakebase
+# then DROP SCHEMA lakebase_sqlserver_catalog.sqllb_d5 CASCADE and the secret sqllb-bench/lakebase/d5.
+# Keep sqllb-bench-sp and sqllb-bench/databricks/sp: they are shared.
+```
+
+## Smoke tools
+
+- `archs/d5/smoke.sh source --n 5`: 5 INSERT, 5 UPDATE and 5 DELETE on each of `dbo.probe` and `dbo.orders` (10 rows, 30 row-ops) as `bench_writer`. It waits for each change in Lakebase and reports per-hop timing (commit → `source.ts_ms` → Debezium `ts_ms` → landing commit → target commit → Lakebase visible). Results go to `<state>/results/D5/`.
+- `archs/d5/smoke.sh synthetic --n 3`: the same, with events written straight to Zerobus (no SQL Server). It uses negative keys and deletes them again.
+- `archs/d5/smoke.sh reconcile`: compares full row sets between SQL Server and Lakebase (positive keys only).
+- `archs/d5/tools/zerobus_synthetic.py {insert|update|delete}`: minimal Zerobus SDK check (auth, grants, record shape).
+
+## Known quirks
+
+- **Timestamps and TIMESTAMP_NTZ.** SDP streaming tables need `'delta.feature.timestampNtz' = 'supported'` in TBLPROPERTIES. Without it the first update fails with `DELTA_FEATURES_REQUIRE_MANUAL_ENABLEMENT`.
+- **A streaming table works as a synced-table source.** The docs list only Delta/Iceberg tables, views and MVs, but `create-synced-table` accepted the AUTO CDC streaming tables and syncs Continuously. No MV hop is needed.
+- **CDF works on the Zerobus landing tables** (verified with `table_changes`), contrary to the design doc's note.
+- **Zerobus never evolves the landing table.** Run `control.sh schema-change` before a new source column reaches Debezium. Otherwise the sink's batch fails and Debezium retries without committing offsets, so nothing is lost and the pipeline stalls until the column exists.
+- **Lakebase suspension.** The synced-table pipeline keeps up to 16 connections per table open while it runs, so the endpoint likely never scales to zero with the pipeline up. `control.sh stop` (or `outage-start`) lets it suspend.
+- **Synthetic rows.** The pre-SQL-Server validation used negative keys (−1, −2, −1001…). All were deleted again through the same CDC path. The landing tables still hold those events, and the AUTO CDC targets hold no rows for them.

@@ -1,0 +1,132 @@
+# sqllb-bench harness config for architecture D5 (schema: probe-harness harness/templates/arch.example.yaml).
+# Debezium Server 3.8.0.Final (ECS Fargate) -> Databricks Zerobus -> Delta landing -> SDP AUTO CDC (SCD1)
+#   -> Continuous synced tables -> Lakebase sqllb-d5.
+# Every credential is a reference; no secret values here.
+arch: d5
+capture: cdc                  # source DB bench_cdc (SQL Server CDC)
+description: Debezium Server (ECS, Zerobus sink) -> Zerobus -> Delta -> SDP AUTO CDC -> Continuous synced table -> Lakebase
+databricks_profile: sqlserver-lakebase
+aws_profile: aws-sandbox-field-eng_databricks-sandbox-admin
+region: us-west-2
+check_nlb_health: false       # Debezium reaches SQL Server over the Mesh route, not the NLB
+
+source:
+  host: 172.28.0.10
+  port: 1433
+  local_host: localhost
+  local_port: 1433
+  user: {value: bench_writer}
+  password: {env: MSSQL_BENCH_WRITER_PASSWORD, secret: sqllb-bench/sqlserver/bench-writer, key: password}
+  admin_user: {value: sa}
+  admin_password: {env: MSSQL_SA_PASSWORD}
+  cdc_database: bench_cdc
+  ct_database: bench_ct
+  schema: dbo
+  probe_table: probe
+  orders_table: orders
+
+target:
+  kind: lakebase
+  lakebase_project: sqllb-d5
+  branch: production
+  endpoint: primary
+  host: null                  # resolved from the Lakebase API (status.hosts.host)
+  port: 5432
+  database: databricks_postgres
+  # Synced tables take their Postgres names from UC: sqllb_d5_lakebase.bench.{probe,orders}
+  # -> Postgres "bench"."probe" / "bench"."orders" (same names as the contract).
+  schema: bench
+  probe_table: probe
+  orders_table: orders
+  user: {env: LAKEBASE_D5_PROBE_USER, secret: sqllb-bench/lakebase/d5, key: probe_username}
+  password: {env: LAKEBASE_D5_PROBE_PASSWORD, secret: sqllb-bench/lakebase/d5, key: probe_password}
+  sslmode: require
+
+# Column mapping: none (same column names). Postgres types come from the synced-table type
+# mapping, not docs/02 §3: VARCHAR/NVARCHAR -> text, DECIMAL(12,2) -> numeric (no typmod),
+# DATETIME2(7) -> timestamp without time zone (microseconds; the 7th digit is truncated by the
+# Zerobus sink), BIGINT/INT unchanged. PKs probe_id / order_id are NOT NULL primary keys.
+
+control:
+  script: null                # <state>/archs/D5/control.sh
+  # Profile 6 cuts the Databricks apply side (SDP pipeline + synced-table pipeline) while Debezium keeps
+  # landing changes in Zerobus/Delta. To cut capture instead, use [capture-stop] / [capture-start].
+  outage_start: [outage-start]
+  outage_end: [outage-end]
+  # Zerobus never evolves a table: add loyalty_tier to the landing table BEFORE rows using it are
+  # captured. (bench_cdc still needs a new CDC capture instance, as for every CDC architecture.)
+  schema_change_hook: [schema-change]
+  schema_revert_hook: null
+  start_timeout_s: 1800       # serverless SDP + synced pipelines cold start in ~1-4 min each
+  stop_timeout_s: 1200
+
+probe:
+  rate_per_s: 1.0
+  op_cycle: IUD
+  poll_interval_ms: 10
+  timeout_s: 1800
+  drain_timeout_s: 900
+  rtt_interval_ms: 1000
+
+workload:
+  batch_interval_ms: 50
+  seed: 20261223
+
+profiles:
+  idle: {duration_s: 600}
+  steady:
+    phases: [{rate: 100, duration_s: 600}, {rate: 1000, duration_s: 600}]
+    mix: {insert: 60, update: 30, delete: 10}
+  burst: {rows: 50000, drain_timeout_s: 1800, post_s: 30}
+  hot_row: {rate: 200, rows: 10, duration_s: 300}
+  deletes: {rows: 10000, batch: 1000}
+  outage: {rate: 100, warmup_s: 60, outage_s: 600, post_restore_s: 300}
+  schema_change: {rate: 100, pre_s: 60, post_s: 300, column: loyalty_tier, revert: true}
+  # The synced-table pipeline holds Lakebase connections while it runs, so the endpoint likely never
+  # suspends with the pipeline up; stop_apply_if_never_suspends lets the harness measure cold start.
+  coldstart: {max_idle_wait_s: 1200, raw_samples: 3, e2e_samples: 1, stop_apply_if_never_suspends: true}
+
+reconcile:
+  settle_timeout_s: 900
+  settle_poll_s: 10
+  timestamp_precision: 6
+
+cost:
+  enabled: true
+  warehouse_id: 6aeda13d215a8cce
+  lakebase_cu_hour_usd: 0.092
+  databricks_filters:
+    - "u.usage_metadata.dlt_pipeline_id IN ('0ebcb411-addf-41e3-85b2-46cc3954b380', '771f9d92-b8ef-4703-abb7-261c8dfc23ac')"
+    - "u.billing_origin_product = 'LAKEBASE' AND u.usage_metadata.project_id = 'sqllb-d5'"
+    - "u.product_features.lakeflow_connect.zerobus_request_type IS NOT NULL"
+  use_cost_explorer: true
+  aws_resources:
+    - {name: ecs-fargate-debezium-server-1vcpu-2gb-x86, hourly_usd: 0.0494, share: 1.0, always_on: false}
+    - {name: efs-elastic-offsets-history, hourly_usd: 0.0000, share: 1.0, always_on: true}
+    - {name: shared-mesh-node-c7i.xlarge, hourly_usd: 0.1785, share: 1.0}
+    - {name: shared-nat-gateway, hourly_usd: 0.045, share: 1.0}
+
+runner:
+  kind: ecs
+  harness_outputs: null
+  task_start_timeout_s: 600
+
+# NOTE: ArchConfig forbids unknown keys, so the tuned-variant knob and caveats are comments.
+# Tuned variant (optional): SDP trigger interval. Default = platform default for continuous streaming
+# flows; tuned = add "pipelines.trigger.interval": "1 second" to the SDP pipeline configuration
+# (archs/d5/pipeline/pipeline.json.tmpl, then archs/d5/setup-databricks.sh pipeline). The synced table's
+# Continuous mode has a fixed 15 s minimum interval and no knob. The CDC capture-job pollinginterval
+# (5 s / 1 s) is the run-time variable shared with the other CDC architectures.
+# tuned_variant:
+#   knob: sdp pipelines.trigger.interval
+#   default: platform default
+#   tuned: 1 second
+
+# caveats:
+#   - Five hops (capture job -> Debezium -> Zerobus -> SDP AUTO CDC -> synced table); the synced table's 15 s minimum interval dominates.
+#   - Deletes are explicit change rows (ExtractNewRecordState rewrite, cdc_op='d') applied by AUTO CDC APPLY AS DELETE; the synced table propagates them as Postgres DELETEs.
+#   - At-least-once end to end (Debezium replay, Zerobus retries); AUTO CDC SEQUENCE BY (commit_lsn, change_lsn, event_serial_no) makes duplicates and replays idempotent.
+#   - Offsets + schema history on D5's EFS, never Lakebase. control.sh start resumes from them (no re-snapshot).
+#   - The synced-table pipeline keeps Lakebase connections open while running; stop it (control.sh stop / outage-start) to let the endpoint suspend.
+#   - Postgres tables are owned by the synced-table pipeline and are read-only (bench_probe has SELECT only).
+#   - Schema change needs control.sh schema-change before rows with loyalty_tier are captured; Zerobus rejects unknown columns (the sink then fails the batch and retries, no data loss).
