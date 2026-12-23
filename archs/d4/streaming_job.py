@@ -158,6 +158,7 @@ def write_status(batch_id: int, raw_rows: int, deduped_rows: int, ignored_rows: 
 
 def write_heartbeat(query, trigger: str) -> None:
     progress = query.lastProgress or {}
+    progress = json.loads(json.dumps(progress, default=str))
     write_json(
         HEARTBEAT_FILE,
         {
