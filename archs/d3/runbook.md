@@ -80,7 +80,7 @@ and update latency.
 ## Control
 
 ```sh
-<state>/archs/D3/control.sh start         # capture up if needed; job run (new cluster) or resume; returns when processing
+<state>/archs/D3/control.sh start         # checks CAPTURE-MSK (never starts it); job run (new cluster) or resume; returns when processing
 <state>/archs/D3/control.sh stop          # desired=stop → run ends (cancel after 120 s) → cluster TERMINATED
 <state>/archs/D3/control.sh outage-start  # desired=pause: queries stopped, cluster stays up (profile 6)
 <state>/archs/D3/control.sh outage-end    # desired=run: queries restart from their checkpoints
@@ -88,7 +88,18 @@ and update latency.
 <state>/archs/D3/control.sh logs          # run URL + status.json
 D3_LOG_HOPS=true control.sh start         # per-change SQLLB_D3_HOP lines on executor stdout (smoke diagnostics)
 D3_SINK_MODE=native control.sh start      # built-in sink instead of the foreach writer (upsert-only)
+D3_ALLOW_CAPTURE_START=1 control.sh start # solo smoke tests only: start CAPTURE-MSK if it is down
 ```
+
+- **The shared capture belongs to the G1 run.** The harness starts the shared `[CAPTURE-MSK]` before the members, and D3
+  never starts or stops it. `start` polls `CAPTURE-MSK control.sh status` for up to `CAPTURE_WAIT_S` = 120 s (that status
+  comes from the connector's `SQLLB_STATUS` log lines with a 180 s CloudWatch lookback, so a just-restarted capture can lag),
+  then fails with `CAPTURE-MSK not running`. With `D3_ALLOW_CAPTURE_START=1` it starts the capture instead. Use that only
+  for a solo smoke test, never inside a G1 run, and stop the capture afterwards. `D3_SKIP_CAPTURE=1` skips the check.
+- **Timeouts:** `START_TIMEOUT_S` = 1500 s bounds the whole `start` (capture check + cluster cold start + query start;
+  391–744 s measured). It sits below the harness's `control.start_timeout_s` = 1800 s on purpose, so `control.sh` fails
+  first, with a diagnostic (run state, last status), before the harness gives up. `STOP_TIMEOUT_S` = 900 s matches
+  `control.stop_timeout_s`.
 
 Measured 2026-12-23 (control.sh output in `results/D3/smoke/20261223/*-control-log.txt`, timings also in
 `<state>/outputs/arch-d3-runtime.json`):
@@ -108,17 +119,20 @@ agent read live from `msdb.dbo.cdc_jobs`). 46 source row writes in total (limit 
 before every write, one persistent Lakebase connection for polling (Mac ⇄ us-west-2 `SELECT 1` ≈ 196 ms, so each sample is
 ±~0.1 s), UTC timestamps.
 
-**Commit → visible in Lakebase (Mac clock), 36 samples (I/U/D × probe/orders, two runs):**
+**Commit → visible in Lakebase (Mac clock), 36 samples (I/U/D × probe/orders, two runs).** Percentile rule (nearest rank
+on the sorted samples, no interpolation, the same in `smoke.py` and `summary.json`): **p50 = xs[n // 2],
+p95 = xs[int(0.95 · (n − 1))]**. At n = 6 that's xs[3] and xs[4], so p95 is the second-largest sample and max is listed
+separately. `median` in the per-run files is `statistics.median` (mean of the two middle values for even n).
 
-| op | n | p50 ms | p95 (= max at n=6) ms | D3 hop p50 (Kafka ts → Lakebase commit) ms | capture p50 (commit → Kafka ts) ms |
-|---|---|---|---|---|---|
-| probe I | 6 | 4680 | 9985 | 10 | 4614 |
-| probe U | 6 | 3886 | 5112 | 8 | 3965 |
-| probe D | 6 | 4308 | 5827 | 8 | 4341 |
-| orders I | 6 | 3799 | 4968 | 7 | 3807 |
-| orders U | 6 | 4284 | 8805 | 10 | 3712 |
-| orders D | 6 | 5350 | 13808 | 8 | 5334 |
-| **all** | 36 | **3799** | **8805** | **8** (p95 50, max 5061) | **3776** (p95 7865) |
+| op | n | p50 ms | p95 ms | max ms | D3 hop p50 (Kafka ts → Lakebase commit) ms | capture p50 (commit → Kafka ts) ms |
+|---|---|---|---|---|---|---|
+| probe I | 6 | 4680 | 5758 | 9985 | 10 | 4614 |
+| probe U | 6 | 3886 | 4503 | 5112 | 8 | 3965 |
+| probe D | 6 | 4308 | 5072 | 5827 | 8 | 4341 |
+| orders I | 6 | 3799 | 3931 | 4968 | 7 | 3807 |
+| orders U | 6 | 4284 | 4626 | 8805 | 10 | 3712 |
+| orders D | 6 | 5350 | 7884 | 13808 | 8 | 5334 |
+| **all** | 36 | **3799** | **8805** | 13808 | **8** (p95 50, max 5061) | **3776** (p95 7865) |
 
 - **The Kafka → Lakebase hop is ~8 ms.** Each change is one autocommit statement on a warm connection (writer batches of 1
   at this rate). Kafka record timestamps come from the `SQLLB_D3_HOP` executor log lines (`log_hops=true`). End-to-end time
@@ -145,6 +159,12 @@ before every write, one persistent Lakebase connection for polling (Mac ⇄ us-w
   snapshot plus every change since. Replaying that history left exactly the source state (2 + 2 rows, all 69 deleted
   probe rows absent). Final reconcile (`reconcile-final.json`): probe 2/2, orders 2/2, 0 missing / extra / different, with
   values compared at `datetime2(6)`.
+- **Timestamp rounding is not a failure.** D3 rounds DATETIME2(7) to `timestamp(6)` the way `CAST(... AS datetime2(6))`
+  does. A client that truncates instead sees a difference of at most 1 µs. `smoke.py` reports that as `<col>~1us` and
+  doesn't count it against `ok`. The 5-sample run flagged 8 such samples (`db_commit_utc` / `updated_utc` from
+  `SYSUTCDATETIME()`), because its comparison read the source with `SELECT *`, which pymssql truncates. The file keeps them
+  under `rounding_only`, with `ok_strict: false` and an `ok_note`. It wasn't re-run. The comparison now reads
+  `CAST(... AS datetime2(6))` and found 0 differences in every later run and in the final reconcile.
 - Native-sink delete test: `native-sink-delete-test.json`.
 
 ## Cost (list prices, us-west-2)
@@ -198,5 +218,9 @@ had `USE CATALOG` on `lakebase_sqlserver_catalog`.
 - RTM batch boundary every 5 minutes: 6–7 s without a reader (see Control). It shows up as occasional ~5 s outliers.
 - A graceful stop or pause aborts the in-flight RTM epoch (the driver log shows `ERROR WriteToDataSourceV2Exec ... aborting`
   and `InterruptedException`). That's expected: the epoch is replayed from the last committed batch on restart (at-least-once).
-- The shared capture can be stopped by another G1 member's build or teardown. `control.sh start` only starts it when it
-  is down, and `stop` never touches it.
+- The shared capture can be stopped by another G1 member's build or teardown. `control.sh start` then fails with
+  `CAPTURE-MSK not running` after 120 s (unless `D3_ALLOW_CAPTURE_START=1`), and `stop` never touches it.
+- Ordering: the writer applies changes in Kafka order per key (Kafka key = primary key, so all events of a row are in one
+  partition, in capture order) and coalesces per key (last event wins). Debezium `source.commit_lsn` / `change_lsn` are
+  parsed but not compared. With no LSN guard, a replay after a restart or outage can briefly re-apply older states of a
+  row before the newer events are re-applied, and the final state converges.

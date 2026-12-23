@@ -3,10 +3,12 @@
 # dedicated access mode, DBR 18 LTS, 1 x c6i.xlarge worker + m6i.large driver, runs as sqllb-bench-sp)
 # reading the shared MSK capture topics and writing Lakebase sqllb-d3.
 #
-#   control.sh start         make sure the shared capture source runs (CAPTURE-MSK control.sh start, a no-op
-#                            when it is already running), then start the job (creates the cluster) or resume a
-#                            paused run, and return once both RTM queries are processing (all Kafka partitions
-#                            have a running task). Records the cold start in <state>/outputs/arch-d3-runtime.json
+#   control.sh start         check that the shared capture source runs (it never starts it: the G1 harness starts
+#                            shared CAPTURE-MSK first; waits up to CAPTURE_WAIT_S=120 s, then fails with
+#                            "CAPTURE-MSK not running"; D3_ALLOW_CAPTURE_START=1 starts it, for solo smoke tests
+#                            only), then start the job (creates the cluster) or resume a paused run, and return
+#                            once both RTM queries are processing (all Kafka partitions have a running task).
+#                            Records the cold start in <state>/outputs/arch-d3-runtime.json
 #   control.sh stop          stop the queries gracefully (desired=stop), wait for the run to end (cancel after
 #                            STOP_GRACE_S) and for the job cluster to be TERMINATED. The capture keeps running.
 #   control.sh outage-start  profile 6: stop ONLY the queries (desired=pause); the cluster stays up
@@ -26,7 +28,11 @@ OUTS="$STATE_DIR/outputs/arch-d3.json"
 RUNTIME="$STATE_DIR/outputs/arch-d3-runtime.json"
 CAPTURE_CONTROL="${CAPTURE_CONTROL:-$STATE_DIR/archs/CAPTURE-MSK/control.sh}"
 DBX=(--profile "${DBX_PROFILE:-sqlserver-lakebase}")
+# START_TIMEOUT_S bounds the whole start (capture check + cluster cold start + query start; measured 391-744 s).
+# It stays below the harness's control.start_timeout_s (1800 s in harness.yaml) on purpose: control.sh fails
+# first, with a diagnostic (run state, last status), before the harness gives up on it.
 START_TIMEOUT_S="${START_TIMEOUT_S:-1500}"
+CAPTURE_WAIT_S="${CAPTURE_WAIT_S:-120}"
 STOP_TIMEOUT_S="${STOP_TIMEOUT_S:-900}"
 STOP_GRACE_S="${STOP_GRACE_S:-120}"
 STATUS_MAX_AGE_S="${STATUS_MAX_AGE_S:-30}"
@@ -94,12 +100,30 @@ status_for() {
     then . else {} end' <<<"$s" 2>/dev/null || echo '{}'
 }
 
+# The shared capture belongs to the G1 run: the harness starts shared [CAPTURE-MSK] before the members,
+# so D3 only checks it. Its status comes from the connector's SQLLB_STATUS log lines (180 s CloudWatch
+# lookback), so a capture that was just (re)started can take a while to report "running": poll for up to
+# CAPTURE_WAIT_S, then fail. D3_ALLOW_CAPTURE_START=1 (solo smoke tests only, never in a G1 run) starts it
+# instead. D3_SKIP_CAPTURE=1 skips the check entirely.
 ensure_capture() {
   [ "${D3_SKIP_CAPTURE:-0}" = 1 ] && return 0
   [ -x "$CAPTURE_CONTROL" ] || die "missing $CAPTURE_CONTROL (shared capture control script)"
   if "$CAPTURE_CONTROL" status >/dev/null 2>&1; then return 0; fi
-  log "shared capture source is not running; starting it ($CAPTURE_CONTROL start)"
-  "$CAPTURE_CONTROL" start
+  if [ "${D3_ALLOW_CAPTURE_START:-0}" = 1 ]; then
+    log "shared capture source is not running; D3_ALLOW_CAPTURE_START=1, so starting it ($CAPTURE_CONTROL start)"
+    "$CAPTURE_CONTROL" start
+    return 0
+  fi
+  local deadline=$(($(now_s) + CAPTURE_WAIT_S))
+  log "shared capture source is not running yet; waiting up to ${CAPTURE_WAIT_S}s (D3 never starts it unless D3_ALLOW_CAPTURE_START=1)"
+  while [ "$(now_s)" -lt "$deadline" ]; do
+    sleep 10
+    if "$CAPTURE_CONTROL" status >/dev/null 2>&1; then
+      log "shared capture source is running"
+      return 0
+    fi
+  done
+  die "CAPTURE-MSK not running (start it first: $CAPTURE_CONTROL start; the G1 harness does this; solo smoke: D3_ALLOW_CAPTURE_START=1)"
 }
 
 record_start() { # run_id cluster_id t_request t_cluster_running status_json

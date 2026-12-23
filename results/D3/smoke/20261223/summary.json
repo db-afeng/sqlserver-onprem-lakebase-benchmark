@@ -19,69 +19,98 @@
   },
   "latency_ms_commit_to_visible": {
     "n": 36,
+    "min": 924,
     "p50": 3799,
     "p95": 8805,
-    "max": 13808
+    "median": 3770,
+    "max": 13808,
+    "mean": 4076
   },
   "latency_ms_by_op": {
     "orders.D": {
       "n": 6,
+      "min": 2094,
       "p50": 5350,
-      "p95": 13808,
+      "p95": 7884,
+      "median": 4132,
       "max": 13808,
+      "mean": 5704,
       "kafka_to_commit_p50": 8,
       "commit_to_kafka_p50": 5334
     },
     "orders.I": {
       "n": 6,
+      "min": 2609,
       "p50": 3799,
-      "p95": 4968,
+      "p95": 3931,
+      "median": 3770,
       "max": 4968,
+      "mean": 3625,
       "kafka_to_commit_p50": 7,
       "commit_to_kafka_p50": 3807
     },
     "orders.U": {
       "n": 6,
+      "min": 1300,
       "p50": 4284,
-      "p95": 8805,
+      "p95": 4626,
+      "median": 2995,
       "max": 8805,
+      "mean": 3709,
       "kafka_to_commit_p50": 10,
       "commit_to_kafka_p50": 3712
     },
     "probe.D": {
       "n": 6,
+      "min": 2278,
       "p50": 4308,
-      "p95": 5827,
+      "p95": 5072,
+      "median": 3613,
       "max": 5827,
+      "mean": 3820,
       "kafka_to_commit_p50": 8,
       "commit_to_kafka_p50": 4341
     },
     "probe.I": {
       "n": 6,
+      "min": 1236,
       "p50": 4680,
-      "p95": 9985,
+      "p95": 5758,
+      "median": 3578,
       "max": 9985,
+      "mean": 4270,
       "kafka_to_commit_p50": 10,
       "commit_to_kafka_p50": 4614
     },
     "probe.U": {
       "n": 6,
+      "min": 924,
       "p50": 3886,
-      "p95": 5112,
+      "p95": 4503,
+      "median": 3481,
       "max": 5112,
+      "mean": 3328,
       "kafka_to_commit_p50": 8,
       "commit_to_kafka_p50": 3965
     }
   },
   "kafka_ts_to_lakebase_commit_ms": {
+    "n": 36,
+    "min": 7,
     "p50": 8,
     "p95": 50,
-    "max": 5061
+    "median": 8,
+    "max": 5061,
+    "mean": 152
   },
   "commit_to_kafka_ms": {
+    "n": 36,
+    "min": 943,
     "p50": 3776,
     "p95": 7865,
-    "max": 13711
+    "median": 3744,
+    "max": 13711,
+    "mean": 3916
   },
   "interpretation": "D3 itself adds ~8-10 ms (Kafka record timestamp -> Lakebase commit, median, executor clock). End-to-end latency is the capture: commit -> Kafka median 3.8 s on the 5 s capture scan grid (+0.2 s Mac poll error). Outliers: one 13.8 s delete is capture-side (commit->Kafka 13.7 s during the X3 capture switch); one 8.8 s update is D3-side (5.06 s): the record arrived during the 6-7 s RTM batch-boundary gap (every 5 minutes).",
   "deletes": {
@@ -136,5 +165,7 @@
   ],
   "reconcile_final": "reconcile-final.json: probe 2/2, orders 2/2, 0 missing/extra/different (values compared at datetime2(6))",
   "initial_snapshot": "A fresh checkpoint reads both topics from offset 0 (the capture keeps everything, incl. its op=r snapshot): replaying the full history left exactly the source state (2+2 rows, all 69 deleted probe rows absent) before any smoke write",
-  "ok": true
+  "ok": true,
+  "percentile_rule": "nearest rank on the sorted samples, no interpolation: p50 = xs[n // 2], p95 = xs[int(0.95 * (n - 1))]; median = statistics.median",
+  "timestamp_rounding": "DATETIME2(7) -> timestamp(6) rounding (<= 1 us) is non-fatal for `ok`: 8 samples of iud-n5-0632Z.json were flagged by a comparison that read truncated source values; see that file's ok_note."
 }

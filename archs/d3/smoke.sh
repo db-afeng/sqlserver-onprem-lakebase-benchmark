@@ -2,6 +2,8 @@
 # Wrapper for smoke.py: loads only the needed credentials from the main checkout's .env into the
 # environment (never argv, never printed) and runs it with throwaway deps via uv. Enforces the load
 # etiquette from the build contract: <= 50 source rows per smoke, <= 10 while RUN_IN_PROGRESS exists.
+# Needs CAPTURE-MSK and D3 running. Solo smoke (not a G1 run): D3_ALLOW_CAPTURE_START=1 archs/d3/control.sh start,
+# and stop the capture again afterwards.
 #
 #   archs/d3/smoke.sh iud [--n 5] [--jitter 5] [--compare-native]
 #   archs/d3/smoke.sh write --n 2 --tag stop-start --out /tmp/w.json

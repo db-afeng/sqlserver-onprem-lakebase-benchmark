@@ -64,7 +64,7 @@ control:
   # restore, but does NOT pick up the new column (see caveats).
   schema_change_hook: null
   schema_revert_hook: null
-  start_timeout_s: 1800       # start may also start the shared capture (~70 s); cold start to processing 391-744 s measured
+  start_timeout_s: 1800       # > control.sh START_TIMEOUT_S (1500 s, which bounds capture check + cold start, 391-744 s measured), so control.sh fails first with a diagnostic
   stop_timeout_s: 900
 
 caveats:
@@ -77,7 +77,8 @@ caveats:
   - "Compute: job cluster (Jobs Compute, created per run): 1 x c6i.xlarge worker (4 task slots = 4 Kafka partitions) + m6i.large driver, DBR 18 LTS, dedicated access mode, no Photon/autoscaling/spot, instance profile sqllb-bench-spark-msk, runs as sqllb-bench-sp. control.sh stop ends the run (22-60 s until the cluster is TERMINATED); start creates a new cluster (391-744 s until both queries process; Lakebase stays up while D3 runs because the writer holds 4 connections)."
   - "Initial load: a fresh checkpoint reads both topics from the earliest offset (topics keep everything, including the capture's op=r snapshot), so Lakebase converges to the current source state without a separate snapshot step."
   - "DATETIME2(7) arrives as io.debezium.time.NanoTimestamp and is rounded to microseconds ((ns + 500) div 1000) into timestamp(6), matching CAST(... AS datetime2(6))."
-  - "G1 shares one capture: X1, D3 and D4 read the same topics. D3 stop never stops the source; D3 start starts the source only if it isn't running."
+  - "G1 shares one capture: X1, D3 and D4 read the same topics. The harness starts shared [CAPTURE-MSK] before the members. D3 never starts or stops it: control.sh start waits up to 120 s for CAPTURE-MSK status 'running' (its status comes from a 180 s CloudWatch lookback), then fails with 'CAPTURE-MSK not running'. D3_ALLOW_CAPTURE_START=1 lets it start the capture, for solo smoke tests only."
+  - "Ordering: the writer applies each table's changes in Kafka order per key (Kafka key = primary key, so all events of a row are in one partition, in capture order) and coalesces per key (last event wins). Debezium source.commit_lsn / change_lsn are parsed but not compared: there is no LSN guard, so a replay after a restart or outage can briefly re-apply older states of a row before the newer events are re-applied; the final state converges."
 
 probe:
   rate_per_s: 1.0

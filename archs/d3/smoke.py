@@ -222,8 +222,13 @@ def norm(v):
     return v
 
 
+ROUNDING = "~1us"  # suffix for a DATETIME2(7) -> timestamp(6) rounding difference (non-fatal)
+
+
 def same(src: dict | None, dst: dict | None, cols: list[str]) -> list[str]:
-    """Columns whose values differ (source DATETIME2 values arrive rounded to microseconds, see SRC_SELECT)."""
+    """Columns whose values differ. Source DATETIME2 values are read CAST(... AS datetime2(6)) (see SRC_SELECT);
+    a datetime difference of at most 1 us is the DATETIME2(7) -> timestamp(6) rounding (D3 rounds like SQL
+    Server's CAST, a client that truncates sees 1 us) and is reported as "<col>~1us", which is not fatal."""
     if src is None or dst is None:
         return ["<row missing>"]
     bad = []
@@ -231,6 +236,14 @@ def same(src: dict | None, dst: dict | None, cols: list[str]) -> list[str]:
         a, b = src[c], dst[c]
         if isinstance(a, dt.datetime):
             a = a.replace(tzinfo=None)
+            bb = dt.datetime.fromisoformat(b).replace(tzinfo=None) if isinstance(b, str) else b
+            if isinstance(bb, dt.datetime):
+                d = abs((a - bb.replace(tzinfo=None)).total_seconds())
+                if d > 1.0000001e-6:
+                    bad.append(c)
+                elif d > 0:
+                    bad.append(c + ROUNDING)
+                continue
         if isinstance(a, Decimal) or isinstance(b, (float, Decimal)):
             if Decimal(str(a)) != Decimal(str(b)):
                 bad.append(c)
@@ -239,15 +252,26 @@ def same(src: dict | None, dst: dict | None, cols: list[str]) -> list[str]:
     return bad
 
 
+def fatal(diff: list[str]) -> list[str]:
+    """The differences that count against `ok` (everything except DATETIME2 rounding)."""
+    return [d for d in diff if not d.endswith(ROUNDING)]
+
+
 def summarize(xs: list[float]) -> dict:
+    """Percentile rule (nearest rank on the sorted samples, no interpolation): p50 = xs[n // 2],
+    p95 = xs[int(0.95 * (n - 1))]. `median` is statistics.median (mean of the two middle values for even n)."""
     if not xs:
         return {}
+    ys = sorted(xs)
+    n = len(ys)
     return {
-        "n": len(xs),
-        "min": round(min(xs)),
-        "median": round(statistics.median(xs)),
-        "max": round(max(xs)),
-        "mean": round(statistics.fmean(xs)),
+        "n": n,
+        "min": round(ys[0]),
+        "p50": round(ys[n // 2]),
+        "p95": round(ys[int(0.95 * (n - 1))]),
+        "median": round(statistics.median(ys)),
+        "max": round(ys[-1]),
+        "mean": round(statistics.fmean(ys)),
     }
 
 
@@ -297,7 +321,7 @@ def run_iud(args) -> dict:
             extra = f"  native: {ns['latency_ms']} ms" if ns["latency_ms"] is not None else f"  native: {ns['outcome']}"
         print(
             f"  {table:6} {op} {kid}: {lat:7.0f} ms  polls={w['polls']} "
-            f"{'OK' if not diff else 'MISMATCH ' + str(diff)}{extra}",
+            f"{'OK' if not fatal(diff) else 'MISMATCH ' + str(diff)}{extra}",
             file=sys.stderr,
         )
 
@@ -376,12 +400,13 @@ def run_iud(args) -> dict:
         "lakebase_select1_rtt_ms_from_mac": summarize(lb_rtt),
         "latency_ms": {k: summarize(v) for k, v in by.items()},
         "latency_ms_all": summarize([s["latency_ms"] for s in samples]),
-        "mismatches": [s for s in samples if s["mismatch"]],
+        "mismatches": [s for s in samples if fatal(s["mismatch"])],
+        "rounding_only": [s for s in samples if s["mismatch"] and not fatal(s["mismatch"])],
         "target_rows_left_after_deletes": leftovers,
         "delete_semantics": "op=d -> DELETE FROM bench.<t> WHERE <pk> = ? (rows gone)"
         if not any(leftovers.values())
         else "deleted rows still present",
-        "ok": not any(s["mismatch"] for s in samples) and not any(leftovers.values()),
+        "ok": not any(fatal(s["mismatch"]) for s in samples) and not any(leftovers.values()),
         "method": METHOD,
         "samples": samples,
     }
@@ -460,7 +485,7 @@ def run_verify(args) -> dict:
         "verify_started_utc": iso(t_start),
         "arrived": arrived,
         "deleted": deleted,
-        "ok": all(not a["mismatch"] for a in arrived),
+        "ok": all(not fatal(a["mismatch"]) for a in arrived),
     }
 
 
@@ -491,7 +516,10 @@ def run_reconcile(_args) -> dict:
             "extra": sorted(d_rows.keys() - s_rows.keys()),
             "different": {k: v for k, v in different.items() if v},
         }
-    out["ok"] = all(not (t["missing"] or t["extra"] or t["different"]) for t in out["tables"].values())
+    out["ok"] = all(
+        not (t["missing"] or t["extra"] or any(fatal(v) for v in t["different"].values()))
+        for t in out["tables"].values()
+    )
     return out
 
 
