@@ -1,0 +1,54 @@
+{
+  "kind": "smoke",
+  "test": "restart-write",
+  "arch": "d3",
+  "tag": "stop-start",
+  "run_id": "d3-restart-20261223T064114Z",
+  "capture": {
+    "read_utc": "2026-12-23T06:41:14.809Z",
+    "bench_cdc_is_published": false,
+    "cdc_jobs": [
+      {
+        "job_type": "capture",
+        "pollinginterval": 5,
+        "maxtrans": 500,
+        "maxscans": 10,
+        "continuous": true,
+        "job_name": "cdc.bench_cdc_capture",
+        "running": 1
+      },
+      {
+        "job_type": "cleanup",
+        "pollinginterval": 0,
+        "maxtrans": 0,
+        "maxscans": 0,
+        "continuous": false,
+        "job_name": "cdc.bench_cdc_cleanup",
+        "running": 0
+      }
+    ],
+    "capture_agent": "cdc_capture_job",
+    "pollinginterval_s": 5,
+    "capture_job_running": true
+  },
+  "rows": [
+    {
+      "table": "probe",
+      "id": 96000179800807400,
+      "commit_est_utc": "2026-12-23T06:41:14.799Z",
+      "commit_est": 1798008074.7995315
+    },
+    {
+      "table": "probe",
+      "id": 96000179800807401,
+      "commit_est_utc": "2026-12-23T06:41:14.803Z",
+      "commit_est": 1798008074.8034072
+    },
+    {
+      "table": "orders",
+      "id": 97000179800807400,
+      "commit_est_utc": "2026-12-23T06:41:14.807Z",
+      "commit_est": 1798008074.8071125
+    }
+  ]
+}

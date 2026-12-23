@@ -1,0 +1,164 @@
+{
+  "kind": "smoke",
+  "arch": "d4",
+  "test": "no-source-warm-trigger",
+  "head_sha": "c14ac044838f668e5988f8e54c0ec94a58d6cfc6",
+  "source_writes": 0,
+  "start_warm_seconds": 401,
+  "trigger_change_seconds": 437,
+  "trigger_change_rc": 0,
+  "stop_rc": 0,
+  "final_status_rc": 3,
+  "capture_before": {
+    "arch": "CAPTURE-MSK",
+    "component": "debezium-sqlserver-source (Kafka Connect on ECS Fargate)",
+    "state": "stopped",
+    "connector": "sqllb-capture-dbz-sqlserver",
+    "connector_state": null,
+    "tasks": [],
+    "ecs": {
+      "desired": 0,
+      "running": 0,
+      "pending": 0
+    },
+    "task_id": null,
+    "msk_cluster_state": "ACTIVE",
+    "running_extra_usd_h": 0,
+    "bills_while_stopped": {
+      "msk_brokers_3x_kafka.m7g.large_usd_h": 0.612,
+      "msk_storage_300gb_usd_h": 0.0411,
+      "total_usd_h": 0.6531
+    }
+  },
+  "warm_status": {
+    "arch": "D4",
+    "component": "Spark Structured Streaming foreachBatch",
+    "state": "running",
+    "run_id": "700152052555988",
+    "run_state": "RUNNING",
+    "cluster_id": "1223-131001-c0h859n6",
+    "trigger": "1 second",
+    "heartbeat": {
+      "apply_retry": {
+        "attempt": 0,
+        "in_retry": false
+      },
+      "arch": "d4",
+      "heartbeat_epoch_ms": 1798031780855,
+      "isActive": true,
+      "lastProgress": {},
+      "lastProgress_timestamp": null,
+      "paused": false,
+      "query_id": "15a6b63d-0e47-427c-bb69-d90fe7966601",
+      "run_id": "a57e314a-fb70-478e-836f-a06ba465df91",
+      "trigger": "1 second",
+      "warm": true
+    },
+    "last_batch": {
+      "arch": "d4",
+      "batch_id": 108,
+      "counts": {
+        "orders_deletes": 0,
+        "orders_upserts": 0,
+        "probe_deletes": 0,
+        "probe_upserts": 1
+      },
+      "deduped_rows": 1,
+      "ignored_rows": 0,
+      "raw_rows": 1,
+      "updated_epoch_ms": 1798030173979
+    },
+    "lakebase_state": "ACTIVE",
+    "running_usd_h_estimate": 0.456,
+    "bills_while_stopped_usd_h": 0,
+    "note": "D4 uses jobs compute; stop cancels the run and its job cluster terminates"
+  },
+  "trigger_change_output": "2026-12-23T13:16:37Z d4 control: recorded trigger 1 second differs from requested 5 seconds; restarting stream\n2026-12-23T13:16:39Z d4 control: cancelling stream run 700152052555988\n2026-12-23T13:23:50Z d4 control: stream heartbeat active for run 25375040548998\n2026-12-23T13:23:51Z d4 control: stream running as run 25375040548998 (trigger=5 seconds)",
+  "trigger_status": {
+    "arch": "D4",
+    "component": "Spark Structured Streaming foreachBatch",
+    "state": "running",
+    "run_id": "25375040548998",
+    "run_state": "RUNNING",
+    "cluster_id": "1223-131725-v97cffgy",
+    "trigger": "5 seconds",
+    "heartbeat": {
+      "apply_retry": {
+        "attempt": 0,
+        "in_retry": false
+      },
+      "arch": "d4",
+      "heartbeat_epoch_ms": 1798032226572,
+      "isActive": true,
+      "lastProgress": {},
+      "lastProgress_timestamp": null,
+      "paused": false,
+      "query_id": "15a6b63d-0e47-427c-bb69-d90fe7966601",
+      "run_id": "2a6c4603-02a6-4e79-a041-707c7ad020e3",
+      "trigger": "5 seconds",
+      "warm": true
+    },
+    "last_batch": {
+      "arch": "d4",
+      "batch_id": 108,
+      "counts": {
+        "orders_deletes": 0,
+        "orders_upserts": 0,
+        "probe_deletes": 0,
+        "probe_upserts": 1
+      },
+      "deduped_rows": 1,
+      "ignored_rows": 0,
+      "raw_rows": 1,
+      "updated_epoch_ms": 1798030173979
+    },
+    "lakebase_state": "ACTIVE",
+    "running_usd_h_estimate": 0.456,
+    "bills_while_stopped_usd_h": 0,
+    "note": "D4 uses jobs compute; stop cancels the run and its job cluster terminates"
+  },
+  "final_status": {
+    "arch": "D4",
+    "component": "Spark Structured Streaming foreachBatch",
+    "state": "stopped",
+    "run_id": null,
+    "run_state": null,
+    "cluster_id": null,
+    "trigger": "5 seconds",
+    "heartbeat": {
+      "apply_retry": {
+        "attempt": 0,
+        "in_retry": false
+      },
+      "arch": "d4",
+      "heartbeat_epoch_ms": 1798032226572,
+      "isActive": true,
+      "lastProgress": {},
+      "lastProgress_timestamp": null,
+      "paused": false,
+      "query_id": "15a6b63d-0e47-427c-bb69-d90fe7966601",
+      "run_id": "2a6c4603-02a6-4e79-a041-707c7ad020e3",
+      "trigger": "5 seconds",
+      "warm": true
+    },
+    "last_batch": {
+      "arch": "d4",
+      "batch_id": 108,
+      "counts": {
+        "orders_deletes": 0,
+        "orders_upserts": 0,
+        "probe_deletes": 0,
+        "probe_upserts": 1
+      },
+      "deduped_rows": 1,
+      "ignored_rows": 0,
+      "raw_rows": 1,
+      "updated_epoch_ms": 1798030173979
+    },
+    "lakebase_state": "ACTIVE",
+    "running_usd_h_estimate": 0,
+    "bills_while_stopped_usd_h": 0,
+    "note": "D4 uses jobs compute; stop cancels the run and its job cluster terminates"
+  },
+  "recorded_utc": "2026-12-23T13:24:34Z"
+}

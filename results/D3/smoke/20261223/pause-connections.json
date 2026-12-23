@@ -1,0 +1,28 @@
+{
+  "kind": "smoke",
+  "test": "pause-connections",
+  "arch": "d3",
+  "run_id": "284615889278668",
+  "what": "bench_apply connections in pg_stat_activity around control.sh outage-start / outage-end, after fixing the writer close() (aborted flag, bounded join, closeQuietly in finally)",
+  "samples": [
+    {
+      "state": "running",
+      "at_utc": "2026-12-23T07:05:18Z",
+      "bench_apply_connections": 4,
+      "backend_start_utc": "07:05:02 x4"
+    },
+    {
+      "state": "paused (outage-start took 8 s)",
+      "at_utc": "2026-12-23T07:05:33Z",
+      "bench_apply_connections": 0
+    },
+    {
+      "state": "resumed (outage-end)",
+      "at_utc": "2026-12-23T07:05:50Z",
+      "bench_apply_connections": 4,
+      "backend_start_utc": "07:05:42 x4"
+    }
+  ],
+  "ok": true,
+  "before_fix": "run 941174461314354 (06:55:14Z): 4 connections from the aborted epoch stayed open while paused"
+}

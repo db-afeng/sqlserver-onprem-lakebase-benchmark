@@ -1,0 +1,77 @@
+{
+  "kind": "smoke",
+  "test": "restart-verify",
+  "arch": "d3",
+  "tag": "outage",
+  "capture": {
+    "read_utc": "2026-12-23T06:56:28.939Z",
+    "bench_cdc_is_published": false,
+    "cdc_jobs": [
+      {
+        "job_type": "capture",
+        "pollinginterval": 5,
+        "maxtrans": 500,
+        "maxscans": 10,
+        "continuous": true,
+        "job_name": "cdc.bench_cdc_capture",
+        "running": 1
+      },
+      {
+        "job_type": "cleanup",
+        "pollinginterval": 0,
+        "maxtrans": 0,
+        "maxscans": 0,
+        "continuous": false,
+        "job_name": "cdc.bench_cdc_cleanup",
+        "running": 0
+      }
+    ],
+    "capture_agent": "cdc_capture_job",
+    "pollinginterval_s": 5,
+    "capture_job_running": true
+  },
+  "verify_started_utc": "2026-12-23T06:56:18.064Z",
+  "arrived": [
+    {
+      "table": "probe",
+      "id": 96000179800887400,
+      "commit_est_utc": "2026-12-23T06:54:34.350Z",
+      "visible_utc": "2026-12-23T06:56:18.163Z",
+      "commit_to_visible_s": 103.8,
+      "visible_after_verify_start_s": 0.1,
+      "mismatch": []
+    },
+    {
+      "table": "orders",
+      "id": 97000179800887400,
+      "commit_est_utc": "2026-12-23T06:54:34.354Z",
+      "visible_utc": "2026-12-23T06:56:18.369Z",
+      "commit_to_visible_s": 104.0,
+      "visible_after_verify_start_s": 0.3,
+      "mismatch": []
+    }
+  ],
+  "deleted": [
+    {
+      "table": "probe",
+      "id": 96000179800887400,
+      "delete_latency_ms": 5259
+    },
+    {
+      "table": "orders",
+      "id": 97000179800887400,
+      "delete_latency_ms": 5000
+    }
+  ],
+  "ok": true,
+  "control": {
+    "outage_start": "desired=pause at 06:54:12Z, queries stopped after 8 s, job cluster stayed RUNNING",
+    "outage_end": "desired=run at 06:55:59Z, queries processing again after 14 s"
+  },
+  "while_paused": {
+    "checked_utc": "2026-12-23T06:55:14Z",
+    "rows_present_in_lakebase": 0,
+    "note": "40 s after the source commit, neither row was in Lakebase (apply engine paused)"
+  },
+  "finding": "While paused, 4 bench_apply connections from the aborted epoch (opened 06:52:50Z) were still open: close(error) runs on an interrupted task thread, flusher.join threw InterruptedException and the connection was never closed. Fixed in the notebook (aborted flag, bounded join, closeQuietly in finally, no reconnect after abort) and re-verified in the next run (results/D3/smoke/20261223/pause-connections.json)."
+}

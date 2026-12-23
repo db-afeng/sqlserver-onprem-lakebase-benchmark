@@ -1,0 +1,3 @@
+[2026-12-23 05:42:41,873] INFO [sqllb-capture-dbz-sqlserver|task-0] Found previous partition offset SqlServerPartition [sourcePartition={server=sqllb, database=bench_cdc}]: {event_serial_no=1, command
+[2026-12-23 05:42:46,016] INFO [sqllb-capture-dbz-sqlserver|task-0] Snapshot ended with SnapshotResult [status=SKIPPED, offset=SqlServerOffsetContext [sourceInfoSchema=Schema{io.debezium.connector.sql
+[2026-12-23 05:42:46,215] INFO [sqllb-capture-dbz-sqlserver|task-0] Starting streaming (io.debezium.connector.sqlserver.SqlServerChangeEventSourceCoordinator:107)

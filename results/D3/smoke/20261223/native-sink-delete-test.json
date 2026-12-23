@@ -1,0 +1,55 @@
+{
+  "kind": "smoke",
+  "test": "native-postgresql-sink-delete",
+  "arch": "d3",
+  "at_utc": "2026-12-23T06:07:00Z",
+  "question": "Can the built-in Lakebase streaming sink (format postgresql, DBR 18 LTS, RTM) apply Debezium op=d events as deletes?",
+  "answer": "No. The sink only inserts/upserts (INSERT ... ON CONFLICT). It has no delete option, and op=d rows passed to it are upserted with their before image, so deleted rows stay in Lakebase.",
+  "evidence": {
+    "docs": "https://docs.databricks.com/aws/en/structured-streaming/lakebase lists insert (no PK) and upsert (PK) only; no delete/CDC option.",
+    "option_validation": [
+      "option cdc -> JdbcStreamingIllegalArgumentException: Options [cdc] are not supported by the streaming JDBC sink. Supported options: [batchinterval, batchsize, checkpointlocation, database, dbname, dbtable, endpoint, instancename, metricstable, queryname, upsertkey].",
+      "option delete -> JdbcStreamingIllegalArgumentException: Options [delete] are not supported by the streaming JDBC sink. Supported options: [batchinterval, batchsize, checkpointlocation, database, dbname, dbtable, endpoint, instancename, metricstable, queryname, upsertkey].",
+      "option deletecondition -> JdbcStreamingIllegalArgumentException: Options [deletecondition] are not supported by the streaming JDBC sink. Supported options: [batchinterval, batchsize, checkpointlocation, database, dbname, dbtable, endpoint, instancename, metricstable, queryname, upsertkey].",
+      "option deletekey -> JdbcStreamingIllegalArgumentException: Options [deletekey] are not supported by the streaming JDBC sink. Supported options: [batchinterval, batchsize, checkpointlocation, database, dbname, dbtable, endpoint, instancename, metricstable, queryname, upsertkey].",
+      "option operation -> JdbcStreamingIllegalArgumentException: Options [operation] are not supported by the streaming JDBC sink. Supported options: [batchinterval, batchsize, checkpointlocation, database, dbname, dbtable, endpoint, instancename, metricstable, queryname, upsertkey]."
+    ],
+    "supported_options_reported_by_sink": [
+      "batchinterval",
+      "batchsize",
+      "checkpointlocation",
+      "database",
+      "dbname",
+      "dbtable",
+      "endpoint",
+      "instancename",
+      "metricstable",
+      "queryname",
+      "upsertkey"
+    ],
+    "plan": "WriteToDataSourceV2 ... JdbcStreamingWrite <- RealTimeStreamScan (KafkaScan, batchDurationMs=60000): real-time mode confirmed",
+    "as_is_stream": {
+      "query": "probe topic from earliest (249 records = 180 Debezium events + 69 tombstones dropped), op=d rows mapped to their before image, native sink upsertkey=probe_id into scratch.probe",
+      "sink_rows_written": 180,
+      "sink_flush_ms": "P50 13, P90 16, P99 38 (lastProgress.sink.metrics.flush_ms, dev cluster -> Lakebase)",
+      "source_bench_cdc_dbo_probe_rows": 2,
+      "lakebase_scratch_probe_rows": 71,
+      "rows_deleted_at_source_but_present_in_lakebase": 69
+    },
+    "cluster": "dev cluster 1223-055109-xcntogsy: DBR 18.x-scala2.13 (Spark 4.1.0), dedicated, 1 x c6i.xlarge + m6i.large, RTM enabled; ran as alex.feng (OAuth)",
+    "native_mode_stream": {
+      "query": "notebook sink_mode=native (op=d dropped, upsertkey) on the dev cluster, both topics from earliest into scratch.probe / scratch.orders, then live through the 06:32Z I/U/D smoke",
+      "at_utc": "2026-12-23T06:44:00Z",
+      "lakebase_rows": {
+        "scratch.probe": 103,
+        "scratch.orders": 65
+      },
+      "source_rows": {
+        "dbo.probe": 4,
+        "dbo.orders": 4
+      },
+      "live_smoke": "all 10 smoke deletes (5 probe, 5 orders) still present in scratch.* 20 s after the foreach path had removed them from bench.* (results/D3/smoke/20261223/iud-n5-0632Z.json native_sink_comparison)"
+    }
+  },
+  "consequence": "D3 uses an RTM foreach sink (Scala ForeachWriter) that issues DELETE ... WHERE pk for op=d and INSERT ... ON CONFLICT for c/u/r. The native sink remains available as sink_mode=native (upsert-only, deletes dropped)."
+}

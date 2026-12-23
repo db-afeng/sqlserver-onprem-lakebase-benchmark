@@ -1,0 +1,48 @@
+{
+  "kind": "smoke",
+  "test": "restart-write",
+  "arch": "d3",
+  "tag": "outage",
+  "run_id": "d3-restart-20261223T065434Z",
+  "capture": {
+    "read_utc": "2026-12-23T06:54:34.356Z",
+    "bench_cdc_is_published": false,
+    "cdc_jobs": [
+      {
+        "job_type": "capture",
+        "pollinginterval": 5,
+        "maxtrans": 500,
+        "maxscans": 10,
+        "continuous": true,
+        "job_name": "cdc.bench_cdc_capture",
+        "running": 1
+      },
+      {
+        "job_type": "cleanup",
+        "pollinginterval": 0,
+        "maxtrans": 0,
+        "maxscans": 0,
+        "continuous": false,
+        "job_name": "cdc.bench_cdc_cleanup",
+        "running": 0
+      }
+    ],
+    "capture_agent": "cdc_capture_job",
+    "pollinginterval_s": 5,
+    "capture_job_running": true
+  },
+  "rows": [
+    {
+      "table": "probe",
+      "id": 96000179800887400,
+      "commit_est_utc": "2026-12-23T06:54:34.350Z",
+      "commit_est": 1798008874.350209
+    },
+    {
+      "table": "orders",
+      "id": 97000179800887400,
+      "commit_est_utc": "2026-12-23T06:54:34.354Z",
+      "commit_est": 1798008874.354722
+    }
+  ]
+}
