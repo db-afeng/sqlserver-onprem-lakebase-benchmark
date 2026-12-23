@@ -65,7 +65,7 @@ The CDC capture job's `pollinginterval` (5 s default, 1 s tuned) is a run-time v
 
 ```sh
 <state>/archs/CAPTURE-MSK/control.sh start    # desired count 1, wait until connector + task RUNNING (~55-135 s)
-<state>/archs/CAPTURE-MSK/control.sh stop     # desired count 0, wait until running + pending == 0 (~12-18 s; no-op if stopped)
+<state>/archs/CAPTURE-MSK/control.sh stop     # desired count 0, wait until running + pending == 0 (~10-18 s; no-op if stopped)
 <state>/archs/CAPTURE-MSK/control.sh status   # one JSON line; exit 0 running / 3 stopped / 1 error or transitional
 <state>/archs/CAPTURE-MSK/control.sh logs 15  # last 15 min of worker/connector logs
 ```
@@ -84,6 +84,7 @@ The CDC capture job's `pollinginterval` (5 s default, 1 s tuned) is a run-time v
 - **First start (04:27Z):** `No previous offsets found`, then a snapshot of 5 `probe` + 3 `orders` rows (other builds' in-flight smoke rows) in under 1 s, then `Starting streaming`. Snapshot behaviour: `snapshot.mode=initial` emits existing rows once as `op=r`.
 - **Stop/start proof (04:34–04:36Z):** stop took 12 s. Two probe rows were inserted while it was stopped (04:34:29.6Z). Start took 81 s. The new task logged `Found previous partition offset ... commit_lsn=0000002e:000023c8:0005`, `A previous offset indicating a completed snapshot has been found`, `Snapshot ended with SnapshotResult [status=SKIPPED ...]` and `Starting streaming`. Both rows reached Lakebase with matching values. Evidence: `archs/x1/evidence/source-restart-*.{json,txt}`. This happened while X3's DMS publication had replaced the CDC capture job with a Log Reader Agent (restored 04:41:41Z, see `<state>/outputs/onprem-capture-restored.json`). That affects capture timing, not the offset-resume behaviour this proves.
 - **Source → Kafka timing** (Kafka record timestamps vs `source.ts_ms`, 04:36–04:37Z): commit → Debezium processed ≈ 4.2 s (≈ 3.3 s waiting for the CDC scan, then Debezium) → in Kafka about 0.13 s later.
+- **Hardened control.sh proof (22:18–22:20Z, scripts as of a81289b, no source writes):** stop from stopped was a no-op (3 s, no update-service call), start took 63 s and stop 10 s, and X1 stop from stopped was a no-op (2 s). The new task logged `Found previous partition offset`, `Snapshot ended ... status=SKIPPED` and `Starting streaming`, with 0 authorization errors and 0 task restarts. Capture was left stopped, as found. Evidence: `results/X1/smoke/20261223/control-hardening-proof.json` (it also covers the 16 offline fake-aws scenarios).
 
 ## Build / apply / destroy
 

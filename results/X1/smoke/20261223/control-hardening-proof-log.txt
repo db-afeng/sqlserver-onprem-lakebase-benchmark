@@ -1,0 +1,15 @@
+found: capture=stopped x1=stopped
+== capture stop (from stopped: no-op) rc=0 3s
+2026-12-23T22:18:40Z capture-msk control: stopped after 3 s
+== capture start rc=0 63s
+2026-12-23T22:18:41Z capture-msk control: scaling sqllb-bench-capture-source to 1
+2026-12-23T22:19:43Z capture-msk control: running after 63 s: task 46ec0ae2331d486482a61ec71dc16479 {"connector":"RUNNING","worker":"0.0.0.0:8083","tasks":[{"id":0,"state":"RUNNING","trace":""}]}
+== capture stop rc=0 10s
+2026-12-23T22:19:49Z capture-msk control: scaling sqllb-bench-capture-source to 0 (offsets stay in __sqllb_capture_connect_offsets)
+2026-12-23T22:19:58Z capture-msk control: stopped after 10 s
+== x1 stop (from stopped: no-op) rc=0 2s
+2026-12-23T22:20:01Z x1 control: sink stopped after 2 s
+[2026-12-23 22:19:32,283] INFO [sqllb-capture-dbz-sqlserver|task-0] Found previous partition offset SqlServerPartition [sourcePartition={server=sqllb, database=bench_cdc}]: {event_serial_no=1, command_id=1, commit_lsn=00000036:00004f28:0003, change_lsn=00000036:00004f28:0002} (io.debezium.connector.
+SQLLB_STATUS {"connector":"RUNNING","worker":"0.0.0.0:8083","tasks":[{"id":0,"state":"RUNNING","trace":""}]}
+[2026-12-23 22:19:37,221] INFO [sqllb-capture-dbz-sqlserver|task-0] Snapshot ended with SnapshotResult [status=SKIPPED, offset=SqlServerOffsetContext [sourceInfoSchema=Schema{io.debezium.connector.sqlserver.Source:STRUCT}, sourceInfo=SourceInfo [serverName=sqllb, changeLsn=00000036:00004f28:0002, co
+[2026-12-23 22:19:37,445] INFO [sqllb-capture-dbz-sqlserver|task-0] Starting streaming (io.debezium.connector.sqlserver.SqlServerChangeEventSourceCoordinator:107)
