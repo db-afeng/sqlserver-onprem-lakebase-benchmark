@@ -5,10 +5,9 @@ SQL Server CDC from `172.28.0.10:1433` through the Cloudflare Mesh route and wri
 Debezium JDBC sink. Offsets and schema history are on EFS, mounted at `/debezium/state`, so stopping the Fargate
 service does not force a new snapshot.
 
-The stack creates an ECR repository and this PR includes a Dockerfile for the requested custom image. The live
-smoke-tested task definition currently runs `quay.io/debezium/server:3.8.0.Final` directly and bootstraps the
-PostgreSQL JDBC driver plus `application.properties` at startup; uploading Debezium's large base layer to the new
-ECR repo repeatedly stalled during the build task.
+The task image is built into this account's ECR and pinned by digest in Terraform. It is based on
+`quay.io/debezium/server:3.8.0.Final`, copies one `application.properties` file, and relies on the JDBC driver
+already bundled in the Debezium image. There are no runtime downloads.
 
 State: `s3://sqllb-bench-tfstate-332745928618/arch-x2/terraform.tfstate` with native S3 locking. The stack reads
 VPC and private subnets from `shared-network/terraform.tfstate`.
@@ -21,7 +20,7 @@ export TF_VAR_owner=alex.feng@databricks.com
 terraform -chdir=infra/stacks/arch-x2 init
 terraform -chdir=infra/stacks/arch-x2 apply
 terraform -chdir=infra/stacks/arch-x2 output -json > /Users/alex.feng/Documents/db-projects/sqllb-bench-state/outputs/arch-x2.json
-archs/x2/build-push.sh  # optional until the ECR base-layer upload issue is resolved; live task uses bootstrap
+archs/x2/build-push.sh  # use CodeBuild if Docker Desktop stalls while pushing the base layer
 ```
 
 The ECS service is created with desired count `0`. Start it only after

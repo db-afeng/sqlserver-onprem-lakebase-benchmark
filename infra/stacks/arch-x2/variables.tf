@@ -55,9 +55,15 @@ variable "lakebase_secret_name" {
 }
 
 variable "image_tag" {
-  description = "Debezium Server image tag in the X2 ECR repo. scripts/build-push.sh pushes :<sha> and :latest."
+  description = "Deprecated. Kept for compatibility; task definitions pin image_digest instead."
   type        = string
   default     = "latest"
+}
+
+variable "image_digest" {
+  description = "Immutable digest in the X2 ECR repo, e.g. sha256:..."
+  type        = string
+  default     = "sha256:815dd4cc8d192bdcecb3ac8aa20a064c04b48c58e980ca22c846d9cd2ccce47f"
 }
 
 variable "desired_count" {

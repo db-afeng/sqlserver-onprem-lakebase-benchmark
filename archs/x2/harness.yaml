@@ -81,8 +81,10 @@ cost:
   databricks_filters: []
   use_cost_explorer: true
   aws_resources:
-    - {name: ecs-fargate-debezium-server-1vcpu-2gb, hourly_usd: 0.0494, share: 1.0, always_on: false}
+    - {name: ecs-fargate-debezium-server-arm64-1vcpu-2gb, hourly_usd: 0.0395, share: 1.0, always_on: false}
     - {name: efs-standard-storage, hourly_usd: 0.0000, share: 1.0, always_on: true}
+    - {name: shared-mesh-node-c7i.xlarge, hourly_usd: 0.1785, share: 1.0, always_on: true}
+    - {name: shared-nat-gateway, hourly_usd: 0.0450, share: 1.0, always_on: true}
 
 runner:
   kind: ecs
@@ -93,3 +95,5 @@ caveats:
   - Debezium Server JDBC sink has weaker delivery semantics than Kafka Connect; target writes are idempotent upserts.
   - Offsets and schema history live on X2 EFS, not Lakebase, to preserve suspend measurements.
   - Start only after the shared RTT go-signal has a non-null rtt_ms.
+  - Lakebase may not suspend while the X2 JDBC sink is running because the sink keeps a connection pool open; stopped state is the cost baseline.
+  - Profile 7 is owned by the harness; X2 should pick up the temporary dbo_orders_v2 capture instance automatically after the schema-change hook creates it.

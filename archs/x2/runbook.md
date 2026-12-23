@@ -2,11 +2,11 @@
 
 ## What Runs
 
-X2 is one ECS Fargate service, `sqllb-bench-x2`, in the benchmark VPC private subnets. The smoke-tested task runs
-`quay.io/debezium/server:3.8.0.Final` and bootstraps the PostgreSQL JDBC driver plus `application.properties` at
-startup. Debezium reads SQL Server CDC from `bench_cdc.dbo.probe` and `bench_cdc.dbo.orders` as `bench_reader`,
-stores offsets and schema history on EFS, and writes direct JDBC upserts/deletes into Lakebase `sqllb-x2`, schema
-`bench`.
+X2 is one ECS Fargate service, `sqllb-bench-x2`, in the benchmark VPC private subnets. The task runs a digest-pinned
+ECR image based on `quay.io/debezium/server:3.8.0.Final`; the image copies one `application.properties` file and uses
+the PostgreSQL JDBC driver already bundled by Debezium. Debezium reads SQL Server CDC from `bench_cdc.dbo.probe` and
+`bench_cdc.dbo.orders` as `bench_reader`, stores offsets and schema history on EFS, and writes direct JDBC
+upserts/deletes into Lakebase `sqllb-x2`, schema `bench`.
 
 Target tables:
 
@@ -27,7 +27,7 @@ export TF_VAR_owner=alex.feng@databricks.com
 terraform -chdir=infra/stacks/arch-x2 init
 terraform -chdir=infra/stacks/arch-x2 apply
 terraform -chdir=infra/stacks/arch-x2 output -json > /Users/alex.feng/Documents/db-projects/sqllb-bench-state/outputs/arch-x2.json
-archs/x2/build-push.sh  # optional until the ECR base-layer upload issue is resolved
+archs/x2/build-push.sh  # use CodeBuild if Docker Desktop stalls while pushing the base layer
 ```
 
 Terraform creates the ECS service with desired count `0`, so apply does not connect to SQL Server. Wait for:
@@ -54,9 +54,10 @@ archs/x2/control.sh stop
 archs/x2/smoke.sh
 ```
 
-The smoke test refuses to run until the RTT file has a non-null `rtt_ms`. It performs five insert/update/delete
-samples on each target table, verifies deletes by observing target row count `0`, restarts the ECS service, writes
-one more probe row, and leaves the service stopped.
+The smoke test refuses to run until the RTT file has a non-null `rtt_ms` and the capture-restore evidence is `ok`.
+It performs five jittered insert/update/delete samples on each target table, verifies deletes by observing target row
+count `0`, restarts the ECS service, writes one more probe row, commits an offset/restart log excerpt, and leaves the
+service stopped.
 
 ## Destroy
 
@@ -81,6 +82,7 @@ project storage/control plane. Lakebase compute is configured for scale-to-zero 
 - Debezium Server JDBC sink is simpler than Kafka Connect and has weaker delivery/error semantics. X2 relies on
   idempotent JDBC upserts and persisted EFS offsets.
 - `schema.evolution=basic` can add columns but cannot drop or change column types.
-- The Debezium Server distribution does not bundle target JDBC drivers, so the image adds PostgreSQL JDBC
-  `42.7.8`. The live task currently downloads the same driver at startup because pushing Debezium's large base
-  layer to the new ECR repo repeatedly stalled.
+- Lakebase may not suspend while X2 is running because the JDBC sink keeps a connection pool open. Use
+  `control.sh stop` for the stopped-cost baseline.
+- Profile 7 is owned by the harness; after the harness creates `dbo_orders_v2`, X2 should pick up the new capture
+  instance automatically.

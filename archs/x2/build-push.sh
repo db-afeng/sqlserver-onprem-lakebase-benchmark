@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Build the X2 Debezium Server image for linux/arm64 and push it to the stack ECR repo.
+# Prints the immutable ECR digest that infra/stacks/arch-x2 pins in task definitions.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -23,9 +24,15 @@ fi
 aws ecr get-login-password --profile "$PROFILE" --region "$REGION" \
   | docker login --username AWS --password-stdin "${REPO%%/*}" >/dev/null
 
-docker build --platform linux/arm64 \
-  -t "$REPO:$SHA" -t "$REPO:latest" "$HERE/image"
-docker push "$REPO:$SHA"
-docker push "$REPO:latest"
+TAG="3.8.0.Final-x2-${SHA%%-*}"
+docker buildx build --platform linux/arm64 --provenance=false --pull \
+  -t "$REPO:$TAG" --push "$HERE/image"
 
-echo "pushed $REPO:$SHA and $REPO:latest"
+DIGEST="$(aws ecr describe-images \
+  --profile "$PROFILE" \
+  --region "$REGION" \
+  --repository-name "${REPO#*/}" \
+  --image-ids imageTag="$TAG" \
+  --query 'imageDetails[0].imageDigest' \
+  --output text)"
+printf '{"image":"%s:%s","digest":"%s"}\n' "$REPO" "$TAG" "$DIGEST"

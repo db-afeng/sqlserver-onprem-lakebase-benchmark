@@ -83,8 +83,19 @@ databricks current-user me --profile "$DBX_PROFILE" -o json >"$user_json"
 HOST="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["status"]["hosts"]["host"])' "$endpoint_json")"
 TOKEN="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["token"])' "$cred_json")"
 DBX_USER="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["userName"])' "$user_json")"
-APPLY_PASSWORD="$(gen_password)"
-PROBE_PASSWORD="$(gen_password)"
+secret_json="$tmpdir/secret.json"
+if aws secretsmanager get-secret-value --profile "$AWS_PROFILE" --region "$AWS_REGION" --secret-id "$SECRET_NAME" --query SecretString --output text >"$secret_json" 2>/dev/null; then
+  APPLY_PASSWORD="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["password"])' "$secret_json")"
+  PROBE_PASSWORD="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["probe_password"])' "$secret_json")"
+  SECRET_HOST="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("host",""))' "$secret_json")"
+  if [ "$SECRET_HOST" != "$HOST" ]; then
+    echo "Lakebase secret host does not match endpoint host; refusing to rotate credentials" >&2
+    exit 1
+  fi
+else
+  APPLY_PASSWORD="$(gen_password)"
+  PROBE_PASSWORD="$(gen_password)"
+fi
 
 sql_file="$tmpdir/setup.sql"
 cat >"$sql_file" <<SQL
@@ -125,12 +136,14 @@ GRANT SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES ON ALL TABLES IN SCHE
 GRANT USAGE ON SCHEMA bench TO bench_probe;
 GRANT SELECT ON ALL TABLES IN SCHEMA bench TO bench_probe;
 ALTER DEFAULT PRIVILEGES IN SCHEMA bench GRANT SELECT ON TABLES TO bench_probe;
+GRANT bench_apply TO CURRENT_USER;
+ALTER TABLE bench.probe OWNER TO bench_apply;
+ALTER TABLE bench.orders OWNER TO bench_apply;
 SQL
 
 PGPASSWORD="$TOKEN" psql "host=$HOST user=$DBX_USER dbname=databricks_postgres sslmode=require" \
   --set=ON_ERROR_STOP=1 --quiet --file "$sql_file" >/dev/null
 
-secret_json="$tmpdir/secret.json"
 jq -n \
   --arg project "$PROJECT" \
   --arg branch "production" \

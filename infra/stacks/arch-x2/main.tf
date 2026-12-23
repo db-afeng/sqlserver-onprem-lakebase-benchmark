@@ -44,58 +44,6 @@ locals {
     architecture = local.architecture
     managed_by   = "terraform"
   }
-
-  # The committed Dockerfile builds this same runtime into ECR. The live task
-  # bootstraps the small X2 additions at startup so the service is not blocked
-  # on uploading Debezium's large public base layers into ECR.
-  bootstrap_command = <<-EOT
-    set -euo pipefail
-    mkdir -p /debezium/state /debezium/config
-    curl -fsSL -o /debezium/lib/postgresql-42.7.8.jar https://jdbc.postgresql.org/download/postgresql-42.7.8.jar
-    cat >/debezium/config/application.properties <<EOF
-    debezium.source.connector.class=io.debezium.connector.sqlserver.SqlServerConnector
-    debezium.source.database.hostname=$${SQLSERVER_HOST}
-    debezium.source.database.port=$${SQLSERVER_PORT}
-    debezium.source.database.user=$${SQLSERVER_USER}
-    debezium.source.database.password=$${SQLSERVER_PASSWORD}
-    debezium.source.database.names=$${SQLSERVER_DATABASE}
-    debezium.source.database.encrypt=true
-    debezium.source.database.trustServerCertificate=true
-    debezium.source.topic.prefix=$${DEBEZIUM_TOPIC_PREFIX:-x2}
-    debezium.source.table.include.list=$${DEBEZIUM_TABLE_INCLUDE_LIST:-dbo.probe,dbo.orders}
-    debezium.source.snapshot.mode=$${DEBEZIUM_SNAPSHOT_MODE:-initial}
-    debezium.source.poll.interval.ms=$${DEBEZIUM_POLL_INTERVAL_MS:-250}
-    debezium.source.max.batch.size=$${DEBEZIUM_MAX_BATCH_SIZE:-2048}
-    debezium.source.max.queue.size=$${DEBEZIUM_MAX_QUEUE_SIZE:-8192}
-    debezium.source.streaming.delay.ms=0
-    debezium.source.heartbeat.interval.ms=1000
-    debezium.source.tombstones.on.delete=true
-    debezium.source.decimal.handling.mode=precise
-    debezium.source.time.precision.mode=adaptive_time_microseconds
-    debezium.source.offset.storage=org.apache.kafka.connect.storage.FileOffsetBackingStore
-    debezium.source.offset.storage.file.filename=/debezium/state/offsets.dat
-    debezium.source.offset.flush.interval.ms=$${DEBEZIUM_OFFSET_FLUSH_INTERVAL_MS:-1000}
-    debezium.source.schema.history.internal=io.debezium.storage.file.history.FileSchemaHistory
-    debezium.source.schema.history.internal.file.filename=/debezium/state/schema-history.dat
-    debezium.sink.type=jdbc
-    debezium.sink.jdbc.connection.url=jdbc:postgresql://$${LAKEBASE_HOST}:5432/$${LAKEBASE_DATABASE}?sslmode=require
-    debezium.sink.jdbc.connection.username=$${LAKEBASE_USER}
-    debezium.sink.jdbc.connection.password=$${LAKEBASE_PASSWORD}
-    debezium.sink.jdbc.insert.mode=upsert
-    debezium.sink.jdbc.primary.key.mode=record_key
-    debezium.sink.jdbc.delete.enabled=true
-    debezium.sink.jdbc.schema.evolution=basic
-    debezium.sink.jdbc.batch.size=$${JDBC_BATCH_SIZE:-16}
-    debezium.sink.jdbc.flush.max.retries=$${JDBC_FLUSH_MAX_RETRIES:-12}
-    debezium.sink.jdbc.flush.retry.delay.ms=$${JDBC_FLUSH_RETRY_DELAY_MS:-1000}
-    debezium.sink.jdbc.use.time.zone=UTC
-    debezium.sink.jdbc.dialect.postgres.unnest.insert.enabled=false
-    debezium.format.key.schemas.enable=true
-    debezium.format.value.schemas.enable=true
-    EOF
-    printf '%s%s%s\n' 'debezium.sink.jdbc.collection.name.format=bench.' '$$' '{source.table}' >>/debezium/config/application.properties
-    exec /debezium/run.sh
-  EOT
 }
 
 resource "aws_ecr_repository" "debezium" {
@@ -345,33 +293,25 @@ resource "aws_ecs_task_definition" "debezium" {
 
   container_definitions = jsonencode([{
     name      = local.container_name
-    image     = "quay.io/debezium/server:3.8.0.Final"
+    image     = "${aws_ecr_repository.debezium.repository_url}@${var.image_digest}"
     essential = true
-    user      = "0"
-    entryPoint = [
-      "/bin/bash",
-      "-lc"
-    ]
-    command = [local.bootstrap_command]
     environment = [
       { name = "AWS_REGION", value = var.region },
       { name = "AWS_DEFAULT_REGION", value = var.region },
-      { name = "SQLSERVER_HOST", value = var.sqlserver_host },
-      { name = "SQLSERVER_PORT", value = tostring(var.sqlserver_port) },
-      { name = "SQLSERVER_DATABASE", value = "bench_cdc" },
-      { name = "DEBEZIUM_TOPIC_PREFIX", value = "x2" },
-      { name = "DEBEZIUM_TABLE_INCLUDE_LIST", value = "dbo.probe,dbo.orders" },
-      { name = "DEBEZIUM_POLL_INTERVAL_MS", value = "250" },
-      { name = "DEBEZIUM_MAX_BATCH_SIZE", value = "2048" },
-      { name = "DEBEZIUM_MAX_QUEUE_SIZE", value = "8192" },
-      { name = "DEBEZIUM_OFFSET_FLUSH_INTERVAL_MS", value = "1000" },
+      { name = "DBZ_SQL_HOST", value = var.sqlserver_host },
+      { name = "DBZ_SQL_PORT", value = tostring(var.sqlserver_port) },
+      { name = "DBZ_SQL_DATABASE", value = "bench_cdc" },
+      { name = "DBZ_POLL_INTERVAL_MS", value = "250" },
+      { name = "DBZ_MAX_BATCH_SIZE", value = "2048" },
+      { name = "DBZ_MAX_QUEUE_SIZE", value = "8192" },
+      { name = "DBZ_OFFSET_FLUSH_INTERVAL_MS", value = "1000" },
       { name = "JDBC_BATCH_SIZE", value = "16" },
       { name = "JDBC_FLUSH_MAX_RETRIES", value = "12" },
       { name = "JDBC_FLUSH_RETRY_DELAY_MS", value = "1000" },
     ]
     secrets = [
-      { name = "SQLSERVER_USER", valueFrom = "${local.sqlserver_secret}:username::" },
-      { name = "SQLSERVER_PASSWORD", valueFrom = "${local.sqlserver_secret}:password::" },
+      { name = "DBZ_SQL_USER", valueFrom = "${local.sqlserver_secret}:username::" },
+      { name = "DBZ_SQL_PASSWORD", valueFrom = "${local.sqlserver_secret}:password::" },
       { name = "LAKEBASE_HOST", valueFrom = "${local.lakebase_secret}:host::" },
       { name = "LAKEBASE_DATABASE", valueFrom = "${local.lakebase_secret}:database::" },
       { name = "LAKEBASE_USER", valueFrom = "${local.lakebase_secret}:username::" },
@@ -390,6 +330,13 @@ resource "aws_ecs_task_definition" "debezium" {
         awslogs-stream-prefix = "debezium"
       }
     }
+    healthCheck = {
+      command     = ["CMD-SHELL", "curl -fsS http://localhost:8080/q/health/ready >/dev/null || exit 1"]
+      interval    = 10
+      timeout     = 5
+      retries     = 10
+      startPeriod = 60
+    }
     readonlyRootFilesystem = false
   }])
 
@@ -406,6 +353,8 @@ resource "aws_ecs_service" "debezium" {
   deployment_minimum_healthy_percent = 0
   deployment_maximum_percent         = 100
   enable_execute_command             = false
+  enable_ecs_managed_tags            = true
+  propagate_tags                     = "SERVICE"
 
   network_configuration {
     subnets          = local.private_subnets
