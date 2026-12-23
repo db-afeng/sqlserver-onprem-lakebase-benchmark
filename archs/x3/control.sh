@@ -12,12 +12,49 @@ DMS_HOURLY_USD="${DMS_HOURLY_USD:-0.176}"
 SOURCE_STATE_JSON="$STATE_DIR/archs/X3/source-state.json"
 LAST_STOP_JSON="$STATE_DIR/archs/X3/last-stop.json"
 LOCK_DIR="$STATE_DIR/archs/X3/stop.lock"
+X3_WINDOW="$STATE_DIR/X3_PROOF_WINDOW"
+AWS_UNREACHABLE_MARKER="$STATE_DIR/archs/X3/AWS_UNREACHABLE"
 STOP_DEADLINE_SECONDS="${X3_STOP_DEADLINE_SECONDS:-900}"
 STOP_DEADLINE_EPOCH=0
 STOP_LOCK_HELD=0
+LAST_CDC_START_EPOCH_MS=0
+LAST_CDC_START_UTC=""
 
 aws_dms() {
-  aws --profile "$AWS_PROFILE_BENCH" --region "$AWS_REGION_BENCH" dms "$@"
+  local rc=0
+  aws --profile "$AWS_PROFILE_BENCH" --region "$AWS_REGION_BENCH" dms "$@" || rc=$?
+  if [ "$rc" -ne 0 ] && [ -f "$SOURCE_STATE_JSON" ]; then
+    mark_aws_unreachable "AWS DMS command failed while X3 source was prepared" || true
+  fi
+  return "$rc"
+}
+
+aws_logs() {
+  local rc=0
+  aws --profile "$AWS_PROFILE_BENCH" --region "$AWS_REGION_BENCH" logs "$@" || rc=$?
+  if [ "$rc" -ne 0 ] && [ -f "$SOURCE_STATE_JSON" ]; then
+    mark_aws_unreachable "AWS CloudWatch Logs command failed while X3 source was prepared" || true
+  fi
+  return "$rc"
+}
+
+mark_aws_unreachable() {
+  mkdir -p "$(dirname "$AWS_UNREACHABLE_MARKER")"
+  jq -n \
+    --arg measured_utc "$(date -u +%FT%TZ)" \
+    --arg reason "$1" \
+    --arg recovery "Refresh AWS SSO for $AWS_PROFILE_BENCH, then run: SQLLB_STATE_DIR=$STATE_DIR X3_BUILD_SMOKE=1 archs/x3/control.sh stop" \
+    '{arch:"x3", measured_utc:$measured_utc, reason:$reason, recovery:$recovery}' \
+    >"$AWS_UNREACHABLE_MARKER"
+  {
+    echo "$1"
+    echo "X3 source may still be prepared. Recovery: refresh AWS SSO for $AWS_PROFILE_BENCH, then run:"
+    echo "  SQLLB_STATE_DIR=$STATE_DIR X3_BUILD_SMOKE=1 archs/x3/control.sh stop"
+  } >&2
+}
+
+clear_aws_unreachable() {
+  rm -f "$AWS_UNREACHABLE_MARKER"
 }
 
 task_arn_for() {
@@ -41,6 +78,14 @@ task_status_for() {
   task_status_for_arn "$(task_arn_for "$1")"
 }
 
+check_start_deadline() {
+  local deadline_epoch="$1"
+  if [ "$deadline_epoch" -gt 0 ] && [ "$(date +%s)" -ge "$deadline_epoch" ]; then
+    echo "X3 start deadline exceeded" >&2
+    return 1
+  fi
+}
+
 check_stop_deadline() {
   if [ "$STOP_DEADLINE_EPOCH" -gt 0 ] && [ "$(date +%s)" -ge "$STOP_DEADLINE_EPOCH" ]; then
     echo "X3 stop deadline exceeded" >&2
@@ -51,17 +96,21 @@ check_stop_deadline() {
 acquire_stop_lock() {
   mkdir -p "$STATE_DIR/archs/X3"
   while ! mkdir "$LOCK_DIR" 2>/dev/null; do
-    local holder
+    local holder stale_lock stale_holder
     holder="$(cat "$LOCK_DIR/pid" 2>/dev/null || true)"
-    if [ -n "$holder" ] && ! kill -0 "$holder" 2>/dev/null; then
+    if { [ -z "$holder" ] || ! kill -0 "$holder" 2>/dev/null; }; then
       if pgrep -f 'scripts/x3-source.sh|scripts/x3-restore-cdc.sh' >/dev/null 2>&1; then
         check_stop_deadline || return 1
         sleep 2
         continue
       fi
-      local stale_lock
       stale_lock="$LOCK_DIR.stale.$$"
       if mv "$LOCK_DIR" "$stale_lock" 2>/dev/null; then
+        stale_holder="$(cat "$stale_lock/pid" 2>/dev/null || true)"
+        if [ "$stale_holder" != "$holder" ]; then
+          mv "$stale_lock" "$LOCK_DIR" 2>/dev/null || rm -rf "$stale_lock"
+          continue
+        fi
         if mkdir "$LOCK_DIR" 2>/dev/null; then
           rm -rf "$stale_lock"
           break
@@ -74,7 +123,6 @@ acquire_stop_lock() {
     sleep 2
   done
   printf '%s\n' "$$" >"$LOCK_DIR/pid"
-  ps -o pgid= -p "$$" | tr -d ' ' >"$LOCK_DIR/pgid" 2>/dev/null || true
   STOP_LOCK_HELD=1
 }
 
@@ -105,7 +153,7 @@ wait_task_not_running() {
   arn="$(task_arn_for "$variant")"
   for _ in $(seq 1 300); do
     check_stop_deadline || return 1
-    status="$(task_status_for_arn "$arn")"
+    status="$(task_status_for_arn "$arn")" || return 1
     case "$status" in
       ready|stopped|failed) return 0 ;;
     esac
@@ -117,7 +165,7 @@ wait_task_not_running() {
 
 task_confirmed_stopped() {
   local variant="$1" status
-  status="$(task_status_for "$variant")"
+  status="$(task_status_for "$variant")" || return 1
   case "$status" in
     ready|stopped|failed) return 0 ;;
   esac
@@ -126,10 +174,11 @@ task_confirmed_stopped() {
 }
 
 wait_task_running() {
-  local variant="$1" status _ arn
+  local variant="$1" deadline_epoch="${2:-0}" status _ arn
   arn="$(task_arn_for "$variant")"
   for _ in $(seq 1 300); do
-    status="$(task_status_for_arn "$arn")"
+    check_start_deadline "$deadline_epoch" || return 1
+    status="$(task_status_for_arn "$arn")" || return 1
     [ "$status" = "running" ] && return 0
     [ "$status" = "failed" ] && { echo "task $variant failed while starting" >&2; return 1; }
     sleep 2
@@ -141,7 +190,7 @@ wait_task_running() {
 start_task() {
   local variant="${1:-$VARIANT}" arn status start_type
   arn="$(task_arn_for "$variant")"
-  status="$(task_status_for_arn "$arn")"
+  status="$(task_status_for_arn "$arn")" || return 1
 
   case "$status" in
     running|starting)
@@ -170,9 +219,10 @@ start_task() {
 }
 
 start_task_fresh() {
-  local variant="${1:-$VARIANT}" arn status cdc_start_time
+  local variant="${1:-$VARIANT}" deadline_epoch="${2:-0}" arn status cdc_start_time
   arn="$(task_arn_for "$variant")"
-  status="$(task_status_for_arn "$arn")"
+  check_start_deadline "$deadline_epoch" || return 1
+  status="$(task_status_for_arn "$arn")" || return 1
 
   case "$status" in
     running|starting)
@@ -180,12 +230,15 @@ start_task_fresh() {
       ;;
     creating|modifying)
       wait_task_not_running "$variant" || return 1
-      start_task_fresh "$variant"
+      start_task_fresh "$variant" "$deadline_epoch"
       return
       ;;
   esac
 
   cdc_start_time="$(date -u +%FT%TZ)"
+  LAST_CDC_START_UTC="$cdc_start_time"
+  LAST_CDC_START_EPOCH_MS="$(epoch_ms_for_utc "$cdc_start_time")"
+  check_start_deadline "$deadline_epoch" || return 1
   aws_dms start-replication-task \
     --replication-task-arn "$arn" \
     --start-replication-task-type start-replication \
@@ -200,6 +253,70 @@ task_metric_dimension() {
 utc_minutes_ago() {
   local minutes="$1"
   date -u -v-"${minutes}"M +%FT%TZ 2>/dev/null || date -u -d "$minutes minutes ago" +%FT%TZ
+}
+
+epoch_ms_for_utc() {
+  python3 - "$1" <<'PY'
+from datetime import datetime, timezone
+import sys
+
+value = sys.argv[1].replace("Z", "+00:00")
+print(int(datetime.fromisoformat(value).timestamp() * 1000))
+PY
+}
+
+require_fresh_aws_credentials() {
+  aws --profile "$AWS_PROFILE_BENCH" --region "$AWS_REGION_BENCH" sts get-caller-identity >/dev/null || return 1
+}
+
+run_in_progress_mentions_x3() {
+  [ -f "$STATE_DIR/RUN_IN_PROGRESS" ] && grep -Eqi '(^|[^[:alnum:]])x3([^[:alnum:]]|$)' "$STATE_DIR/RUN_IN_PROGRESS"
+}
+
+shared_source_windows_present() {
+  local window
+  for window in "$STATE_DIR"/*_WINDOW; do
+    [ -e "$window" ] || continue
+    printf '%s\n' "$window"
+  done
+}
+
+acquire_x3_window_if_needed() {
+  local deadline windows
+  if [ -f "$STATE_DIR/RUN_IN_PROGRESS" ]; then
+    if run_in_progress_mentions_x3; then
+      return 0
+    fi
+    echo "refusing to prepare X3: RUN_IN_PROGRESS belongs to another architecture" >&2
+    return 1
+  fi
+  if [ "${X3_BUILD_SMOKE:-0}" != "1" ]; then
+    echo "refusing to prepare X3 outside an X3 run; set X3_BUILD_SMOKE=1 for build smoke" >&2
+    return 1
+  fi
+  if [ -e "$X3_WINDOW" ] && [ -f "$SOURCE_STATE_JSON" ]; then
+    return 0
+  fi
+
+  deadline=$(($(date +%s) + ${X3_WINDOW_WAIT_SECONDS:-2700}))
+  while true; do
+    windows="$(shared_source_windows_present)"
+    if [ -z "$windows" ]; then
+      if (set -o noclobber; printf '{"arch":"x3","pid":%s,"started_utc":"%s"}\n' "$$" "$(date -u +%FT%TZ)" >"$X3_WINDOW") 2>/dev/null; then
+        return 0
+      fi
+    fi
+    if [ "$(date +%s)" -ge "$deadline" ]; then
+      echo "timed out waiting for shared-source windows to clear before X3 prepare" >&2
+      shared_source_windows_present >&2 || true
+      return 1
+    fi
+    sleep "${X3_WINDOW_POLL_SECONDS:-60}"
+  done
+}
+
+release_x3_window_if_present() {
+  rm -f "$X3_WINDOW"
 }
 
 wait_cdc_catchup() {
@@ -234,10 +351,53 @@ wait_cdc_catchup() {
   done
 }
 
+wait_dms_log_ready() {
+  local variant="$1" arn task_dim instance_id log_group log_stream deadline messages ready
+  arn="$(task_arn_for "$variant")"
+  task_dim="$(task_metric_dimension "$arn")"
+  instance_id="$(jq -r '.replication_instance_id.value' "$OUTPUTS_JSON")"
+  log_group="dms-tasks-$instance_id"
+  log_stream="dms-task-$task_dim"
+  deadline=$(($(date +%s) + ${X3_DMS_LOG_READY_DEADLINE_SECONDS:-180}))
+
+  while true; do
+    messages="$(
+      aws_logs filter-log-events \
+        --log-group-name "$log_group" \
+        --log-stream-names "$log_stream" \
+        --start-time "$LAST_CDC_START_EPOCH_MS" \
+        --query 'events[].message' \
+        --output text
+    )" || return 1
+    ready="$(
+      MESSAGES="$messages" python3 - <<'PY'
+import os
+
+seen_resumed = False
+for line in os.environ.get("MESSAGES", "").splitlines():
+    if "Reading from source is resumed" in line:
+        seen_resumed = True
+    if seen_resumed and ("Event fetched" in line or "No Event fetched" in line):
+        print("true")
+        break
+else:
+    print("false")
+PY
+    )"
+    [ "$ready" = "true" ] && return 0
+    if [ "$(date +%s)" -ge "$deadline" ]; then
+      echo "DMS log readiness not observed for $variant; falling back to fixed pad" >&2
+      sleep "${X3_DMS_LOG_READY_FALLBACK_PAD_SECONDS:-75}"
+      return 0
+    fi
+    sleep 5
+  done
+}
+
 stop_task() {
   local variant="${1:-$VARIANT}" arn status
   arn="$(task_arn_for "$variant")"
-  status="$(task_status_for_arn "$arn")"
+  status="$(task_status_for_arn "$arn")" || return 1
 
   case "$status" in
     running|starting|modifying)
@@ -259,36 +419,42 @@ current_capture_polling_interval() {
 }
 
 prepare_task() {
-  local previous_polling_interval status
-  status="$(task_status_for "$VARIANT")"
+  local previous_polling_interval status start_deadline_epoch
+  require_fresh_aws_credentials || return 1
+  acquire_x3_window_if_needed || return 1
+
+  status="$(task_status_for "$VARIANT")" || { release_x3_window_if_present; return 1; }
   if [ "$status" = "running" ] && [ -f "$SOURCE_STATE_JSON" ]; then
     return 0
   fi
 
-  if [ "${X3_BUILD_SMOKE:-0}" != "1" ]; then
-    if [ ! -f "$STATE_DIR/RUN_IN_PROGRESS" ] || ! grep -Eqi '(^|[^[:alnum:]])x3([^[:alnum:]]|$)' "$STATE_DIR/RUN_IN_PROGRESS"; then
-      echo "refusing to prepare X3 outside an X3 run; set X3_BUILD_SMOKE=1 for build smoke" >&2
-      return 1
-    fi
-  fi
   previous_polling_interval="$(current_capture_polling_interval)"
   if [ -z "$previous_polling_interval" ]; then
     echo "CDC capture job missing for bench_cdc" >&2
+    release_x3_window_if_present
     return 1
   fi
 
   # Only one X3 task may run at a time.
   for other in lowlat batch; do
     [ "$other" = "$VARIANT" ] && continue
-    stop_task "$other"
-    wait_task_not_running "$other" || return 1
+    stop_task "$other" || { release_x3_window_if_present; return 1; }
+    wait_task_not_running "$other" || { release_x3_window_if_present; return 1; }
   done
 
   if ! (cd "$REPO_ROOT" && X3_ALLOW_SOURCE_ENABLE=1 scripts/x3-source.sh enable >/dev/null); then
+    release_x3_window_if_present
     return 1
   fi
-  if ! start_task_fresh "$VARIANT" || ! wait_task_running "$VARIANT" || ! wait_cdc_catchup "$VARIANT"; then
-    stop_and_restore
+  start_deadline_epoch=$(($(date +%s) + ${X3_TASK_START_DEADLINE_SECONDS:-600}))
+  if ! start_task_fresh "$VARIANT" "$start_deadline_epoch" ||
+    ! wait_task_running "$VARIANT" "$start_deadline_epoch" ||
+    ! wait_dms_log_ready "$VARIANT" ||
+    ! wait_cdc_catchup "$VARIANT"; then
+    if [ -f "$AWS_UNREACHABLE_MARKER" ]; then
+      return 1
+    fi
+    stop_and_restore || return 1
     return 1
   fi
 }
@@ -356,7 +522,11 @@ stop_and_restore() {
       wait_task_not_running "$variant" || return 1
       task_confirmed_stopped "$variant" || return 1
     done
+    clear_aws_unreachable
+    release_x3_window_if_present
   elif [ "$dirty_rc" -eq 10 ]; then
+    release_x3_window_if_present
+    clear_aws_unreachable
     return 0
   else
     echo "failed to determine X3 source dirty state" >&2
@@ -381,7 +551,7 @@ resume_task() {
     fi
   fi
   start_task "$VARIANT" || return 1
-  wait_task_running "$VARIANT" || return 1
+  wait_task_running "$VARIANT" "$(($(date +%s) + ${X3_TASK_START_DEADLINE_SECONDS:-600}))" || return 1
 }
 
 status_json() {
