@@ -43,7 +43,7 @@ archs/d2/setup.sh pipeline      # LFC pipeline (refuses until <state>/outputs/rt
 archs/d2/setup.sh synced        # Continuous synced tables (one sync pipeline for both)
 archs/d2/setup.sh reader        # native PG role for the harness
 archs/d2/setup.sh outputs
-archs/d2/setup.sh install-state # copy control.sh/runbook.md/harness.yaml to <state>/archs/D2/ (+ repo pointer)
+archs/d2/install.sh             # self-contained control bundle in <state>/archs/D2/ (= setup.sh install-state)
 ```
 
 `utility_script.sql` is not in the repo: the docs page publishes it without a redistribution licence.
@@ -54,7 +54,7 @@ refuses a different file unless `LFC_UTILITY_ALLOW_NEW=1`.
 ## Start / stop / status
 
 ```sh
-# <state>/archs/D2/control.sh works the same (it finds the repo via <state>/archs/D2/repo or D2_REPO)
+# <state>/archs/D2/control.sh (the installed bundle, see below) works the same from any cwd
 archs/d2/control.sh start         # both pipelines, start-update full_refresh=false; returns once the probe and
                                   # orders flows of both pipelines are RUNNING (= applying), ~1.5-2 min.
                                   # Already running: returns at once if latest_updates[0] is RUNNING, >= 300 s
@@ -75,6 +75,34 @@ archs/d2/tests/test-control-no-wake.sh  # offline, fake CLI: no harness-facing c
                                         # start on a long-running pipeline decides from latest_updates
 archs/d2/tests/test-status-no-wake.sh   # live read-only: plain status never calls get-synced-table (empty cache too)
 ```
+
+## Installed control bundle (`archs/d2/install.sh`)
+
+The harness runs `<state>/archs/D2/control.sh` (cwd `<state>/archs/D2`) and calls its `stop` at the start of every
+other architecture's run, so the install is a self-contained bundle (contract §10, "Installed control bundles"):
+
+```
+<state>/archs/D2/control.sh  lib.sh  d2ctl.py  harness.yaml  runbook.md  MANIFEST
+<state>/archs/D2/scripts/lib/env.sh  mssql.sh  MAIN_CHECKOUT     # unmodified copies + the main checkout's path
+```
+
+- It reads only itself, `<state>/**`, `<main checkout>/.env` (named by `scripts/lib/MAIN_CHECKOUT`) and CLIs on
+  PATH. No path into a git worktree, no `../..`, no git calls of its own: `lib.sh` uses `./scripts/lib` when it
+  exists (and refuses to run without `MAIN_CHECKOUT`); the only git call is the bundled, unmodified `env.sh`'s
+  `git -C <main checkout>`. Removing or editing a worktree doesn't change what the harness runs.
+- `install.sh [--state DIR] [--main-checkout DIR]` refuses while `<state>/RUN_IN_PROGRESS` or any
+  `<state>/*_WINDOW` exists. It stages the bundle in a private temp dir and checks it there: `bash -n`, a Python
+  syntax check, the staged `lib.sh` resolving its helpers inside the bundle and `.env` in the main checkout (git only
+  as `git -C <main checkout>`), the harness validator on `harness.yaml`, `MANIFEST` (source ref and commit, dirty
+  flag, sha256 per file), `grep -rF` for the worktrees directory name (contract §10), and the staged `status` from
+  `/tmp`. It then replaces each file by writing a temp copy in that file's directory and renaming it into place
+  (helpers first, `control.sh` last), deletes the `repo` pointer older installs wrote, checks the sha256s and runs
+  the installed `status` from `/tmp`. Runtime files (`ids.json`, smoke and proof outputs) are left alone.
+- Re-install from main after any change to a bundled file merges. Check an install with
+  `cd <state>/archs/D2 && grep -E '^[0-9a-f]{64}  ' MANIFEST | shasum -a 256 -c`.
+- `archs/d2/tests/test-install.sh` (offline, fake CLI) installs into a temp state dir, deletes the source copy and
+  runs the installed `status` with a failing `git`; `archs/d2/tests/test-control-no-wake.sh <state>/archs/D2`
+  runs the no-wake checks against an installed bundle.
 
 Start resumes from checkpoints. LFC keeps its change-tracking position in its own state, the sync pipeline
 keeps its last processed Delta version, and neither re-snapshots (proof in the PR and

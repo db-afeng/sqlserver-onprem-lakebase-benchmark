@@ -1,6 +1,6 @@
 # Arch D2 config in the probe harness's schema (harness/src/sqllb_bench/config.py, ArchConfig).
 # Contract §9: must load with <state>/tools/validate-harness-config.sh. Installed as
-# <state>/archs/D2/harness.yaml (the harness's default config path) by `archs/d2/setup.sh install-state`.
+# <state>/archs/D2/harness.yaml (the harness's default config path), part of the bundle `archs/d2/install.sh` installs.
 # Credentials are references only ({value} literal, {env} .env, {secret,key} Secrets Manager).
 arch: d2
 capture: ct
