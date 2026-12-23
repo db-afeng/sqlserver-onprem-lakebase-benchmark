@@ -1,12 +1,14 @@
 # Cloudflare (Free plan): tunnel routes, Mesh node, device profile
 
-These scripts read `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_TUNNEL_TOKEN` from the main checkout's `.env`. They derive the account ID (`a`) and tunnel ID (`t`) from the base64 tunnel token, unless `CLOUDFLARE_ACCOUNT_ID` / `CLOUDFLARE_TUNNEL_ID` are set. The API token goes to curl through a header file descriptor, never on argv. Output is IDs and states only.
+These scripts read `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_TUNNEL_TOKEN` from the main checkout's `.env`. They derive the account ID (`a`) and tunnel ID (`t`) from the base64 tunnel token, unless `CLOUDFLARE_ACCOUNT_ID` / `CLOUDFLARE_TUNNEL_ID` are set. No secret is ever on a process's argv: `jq` reads the tokens from its environment (`env.CLOUDFLARE_API_TOKEN`), and curl gets the auth header through a file descriptor. Output is IDs and states only.
 
 ```sh
 scripts/cloudflare/setup.sh             # idempotent; safe to re-run after any fix
 scripts/cloudflare/status.sh            # read-only summary (add --json for machine-readable)
 scripts/cloudflare/status.sh connectors # tunnel connectors (should be exactly 1, linux_*)
 ```
+
+**Native-connector guard (docs/02 §8).** `status.sh connectors` and the default mode **exit 1** if any `darwin_*` connector is attached to `onprem-sqlserver`, if a cloudflared launchd plist exists (`/Library/LaunchDaemons/com.cloudflare.cloudflared.plist` or `~/Library/LaunchAgents/com.cloudflare.cloudflared.plist`), or if the connections API can't be read. `scripts/onprem.sh up` runs this check before touching Docker and refuses to start if it fails. Tests point `CF_NATIVE_PLISTS` at temp files (`scripts/tests/test-native-connector-guard.sh`).
 
 `setup.sh` steps (docs/01 §1):
 
@@ -42,7 +44,7 @@ A root launchd service, `/Library/LaunchDaemons/com.cloudflare.cloudflared.plist
 sudo cloudflared service uninstall
 # or, to keep the plist but stop it until the next reboot:
 #   sudo launchctl bootout system /Library/LaunchDaemons/com.cloudflare.cloudflared.plist
-scripts/cloudflare/status.sh connectors   # expect exactly 1 connector, arch linux_arm64
+scripts/cloudflare/status.sh connectors   # expect exit 0 and exactly 1 connector, arch linux_arm64
 ```
 
 ## Notes

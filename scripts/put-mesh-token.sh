@@ -3,7 +3,9 @@
 # (SecureString) so the AWS Mesh relay can enroll itself at boot.
 # Reads CLOUDFLARE_MESH_NODE_TOKEN from the main checkout's .env (works from any
 # worktree; override with ENV_FILE). Never prints the token or puts it on argv:
-# the value goes to the AWS CLI as a JSON input file (aws_json in scripts/lib/env.sh).
+# jq reads it from the environment (env.CLOUDFLARE_MESH_NODE_TOKEN, exported by
+# env_load) and the request reaches the AWS CLI as a 0600 JSON input file
+# (aws_json in scripts/lib/env.sh).
 set -euo pipefail
 
 # shellcheck source=lib/env.sh
@@ -17,8 +19,9 @@ if [ -z "$CLOUDFLARE_MESH_NODE_TOKEN" ]; then
 fi
 
 # put-parameter can't set tags together with Overwrite, so tag in a second call.
-jq -n --arg name "$PARAM" --arg value "$CLOUDFLARE_MESH_NODE_TOKEN" \
-  '{Name: $name, Value: $value, Type: "SecureString", Overwrite: true, Description: "Cloudflare Mesh node enrollment token (sqllb-bench)"}' \
+jq -n --arg name "$PARAM" \
+  '{Name: $name, Value: env.CLOUDFLARE_MESH_NODE_TOKEN, Type: "SecureString", Overwrite: true,
+    Description: "Cloudflare Mesh node enrollment token (sqllb-bench)"}' \
   | aws_json ssm put-parameter >/dev/null
 aws ssm add-tags-to-resource --profile "$AWS_PROFILE_BENCH" --region "$AWS_REGION_BENCH" \
   --resource-type Parameter --resource-id "$PARAM" \

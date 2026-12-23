@@ -4,22 +4,47 @@
 #   scripts/cloudflare/status.sh connectors  tunnel connectors only
 #   scripts/cloudflare/status.sh --json      machine-readable summary
 # Prints IDs and states only (no secrets).
+#
+# Native-connector guard (docs/02 §8): `connectors` and the default mode exit 1
+# if a native macOS cloudflared is attached to the tunnel (a darwin_* connector)
+# or its launchd service is installed. Only the Docker cloudflared can reach
+# 172.28.0.10; Cloudflare spreads flows across connectors, so a native one
+# blackholes part of the traffic. scripts/onprem.sh up runs the same check.
+# CF_NATIVE_PLISTS (space-separated paths) overrides the plist locations for tests.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib.sh
 . "$HERE/lib.sh"
+: "${CF_NATIVE_PLISTS:=/Library/LaunchDaemons/com.cloudflare.cloudflared.plist $HOME/Library/LaunchAgents/com.cloudflare.cloudflared.plist}"
 cf_init
 
+# connectors -> lists the tunnel's connectors; returns 1 (refuse) if a native
+# macOS connector is attached or a cloudflared launchd plist is installed, or
+# if the connections API can't be read (unknown state is not a pass).
 connectors() {
-  local r
-  r="$(cf GET "acct:cfd_tunnel/$CLOUDFLARE_TUNNEL_ID/connections")" || { echo "connections: $(cf_errors "$r")"; return 1; }
-  jq -r '.result[] | "connector \(.id) arch=\(.arch) version=\(.client_version // .version // "?") started=\(.run_at) edges=\([.conns[]?.colo_name] | join(","))"' <<<"$r"
-  local n; n="$(jq '.result | length' <<<"$r")"
-  echo "connectors: $n (expected 1: the Docker cloudflared, arch linux_*)"
-  if jq -e '.result[] | select(.arch | startswith("darwin"))' <<<"$r" >/dev/null; then
-    echo "WARNING: a native macOS connector (darwin_*) is serving this tunnel. It can't reach 172.28.0.10,"
-    echo "         so flows Cloudflare sends to it will fail. Stop it (see scripts/cloudflare/README.md)."
+  local r n p rc=0
+  for p in $CF_NATIVE_PLISTS; do
+    if [ -e "$p" ]; then
+      echo "REFUSE: native cloudflared launchd service is installed: $p"
+      rc=1
+    fi
+  done
+  if ! r="$(cf GET "acct:cfd_tunnel/$CLOUDFLARE_TUNNEL_ID/connections")"; then
+    echo "REFUSE: can't read tunnel connections: $(cf_errors "$r")"
+    return 1
   fi
+  jq -r '.result[] | "connector \(.id) arch=\(.arch) version=\(.client_version // .version // "?") started=\(.run_at) edges=\([.conns[]?.colo_name] | join(","))"' <<<"$r"
+  n="$(jq '.result | length' <<<"$r")"
+  echo "connectors: $n (expected 1: the Docker cloudflared, arch linux_*)"
+  if jq -e '.result[] | select((.arch // "") | startswith("darwin"))' <<<"$r" >/dev/null; then
+    echo "REFUSE: a native macOS connector (darwin_*) is serving this tunnel. It can't reach 172.28.0.10,"
+    echo "        so the flows Cloudflare sends to it fail."
+    rc=1
+  fi
+  if [ "$rc" != 0 ]; then
+    echo "Fix: sudo cloudflared service uninstall (scripts/cloudflare/README.md, section C), then re-run this check."
+  fi
+  return "$rc"
 }
 
 summary_json() {
