@@ -46,12 +46,34 @@ service_json() {
     --output json
 }
 
+service_rollout_failed() {
+  service_json | jq -e '.services[0].deployments[]? | select(.rolloutState == "FAILED")' >/dev/null
+}
+
 wait_stable() {
-  aws ecs wait services-stable \
-    --profile "$PROFILE" \
-    --region "$REGION" \
-    --cluster "$CLUSTER" \
-    --services "$SERVICE"
+  local timeout deadline now svc desired running pending failed_reason
+  timeout="$(start_timeout_s)"
+  deadline=$(( $(date +%s) + timeout - 30 ))
+  while :; do
+    svc="$(service_json)"
+    if echo "$svc" | jq -e '.services[0].deployments[]? | select(.rolloutState == "FAILED")' >/dev/null; then
+      failed_reason="$(echo "$svc" | jq -r '.services[0].deployments[]? | select(.rolloutState == "FAILED") | .rolloutStateReason // "deployment failed"' | head -n 1)"
+      echo "X2 ECS deployment failed: $failed_reason" >&2
+      return 1
+    fi
+    desired="$(echo "$svc" | jq -r '.services[0].desiredCount')"
+    running="$(echo "$svc" | jq -r '.services[0].runningCount')"
+    pending="$(echo "$svc" | jq -r '.services[0].pendingCount')"
+    if [ "$desired" = "$running" ] && [ "$pending" = "0" ]; then
+      return 0
+    fi
+    now="$(date +%s)"
+    if [ "$now" -ge "$deadline" ]; then
+      echo "timed out waiting for X2 ECS service stability before start_timeout_s" >&2
+      return 1
+    fi
+    sleep 5
+  done
 }
 
 running_task_arns() {
@@ -63,6 +85,15 @@ running_task_arns() {
     --desired-status RUNNING \
     --query 'taskArns' \
     --output text
+}
+
+first_running_task_arn() {
+  running_task_arns | awk '{print $1}'
+}
+
+task_id_from_arn() {
+  local arn="$1"
+  printf '%s\n' "${arn##*/}"
 }
 
 task_health_status() {
@@ -81,12 +112,12 @@ task_health_status() {
 }
 
 streaming_log_seen() {
-  local start_ms="$1"
+  local task_id="$1"
   aws logs filter-log-events \
     --profile "$PROFILE" \
     --region "$REGION" \
     --log-group-name "$LOG_GROUP" \
-    --start-time "$start_ms" \
+    --log-stream-names "debezium/debezium-server/$task_id" \
     --filter-pattern '"Starting streaming"' \
     --max-items 1 \
     --query 'events[0].message' \
@@ -94,18 +125,37 @@ streaming_log_seen() {
 }
 
 wait_streaming() {
-  local start_epoch="$1" start_ms timeout now task_arns health
-  start_ms="${start_epoch}000"
+  local start_epoch="$1" timeout now task_arn task_id health no_task_polls
   timeout="$(start_timeout_s)"
+  timeout=$((timeout - 30))
+  if [ "$timeout" -lt 60 ]; then
+    timeout=60
+  fi
+  no_task_polls=0
   while :; do
-    if streaming_log_seen "$start_ms"; then
-      return 0
+    if service_rollout_failed; then
+      echo "X2 ECS deployment rolloutState=FAILED while waiting for streaming" >&2
+      return 1
     fi
-    task_arns="$(running_task_arns)"
-    health="$(task_health_status "$task_arns")"
+    task_arn="$(first_running_task_arn)"
+    if [ -z "$task_arn" ] || [ "$task_arn" = "None" ]; then
+      no_task_polls=$((no_task_polls + 1))
+      if [ "$no_task_polls" -ge 6 ]; then
+        echo "no RUNNING X2 task found after ${no_task_polls} polls" >&2
+        return 1
+      fi
+      health="NONE"
+    else
+      no_task_polls=0
+      task_id="$(task_id_from_arn "$task_arn")"
+      if streaming_log_seen "$task_id"; then
+        return 0
+      fi
+      health="$(task_health_status "$task_arn")"
+    fi
     now="$(date +%s)"
     if [ $((now - start_epoch)) -ge "$timeout" ]; then
-      echo "timed out waiting ${timeout}s for X2 Debezium to start streaming (last healthStatus=$health)" >&2
+      echo "timed out waiting ${timeout}s for X2 Debezium to be streaming (last task=${task_id:-none} healthStatus=$health)" >&2
       return 1
     fi
     sleep 5

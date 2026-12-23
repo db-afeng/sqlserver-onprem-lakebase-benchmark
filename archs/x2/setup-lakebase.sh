@@ -80,14 +80,14 @@ databricks postgres get-endpoint "$ENDPOINT" --profile "$DBX_PROFILE" -o json >"
 databricks postgres generate-database-credential "$ENDPOINT" --profile "$DBX_PROFILE" -o json >"$cred_json"
 databricks current-user me --profile "$DBX_PROFILE" -o json >"$user_json"
 
-HOST="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["status"]["hosts"]["host"])' "$endpoint_json")"
-TOKEN="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["token"])' "$cred_json")"
-DBX_USER="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["userName"])' "$user_json")"
+HOST="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["status"]["hosts"]["host"])' "$endpoint_json")"
+TOKEN="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["token"])' "$cred_json")"
+DBX_USER="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["userName"])' "$user_json")"
 secret_json="$tmpdir/secret.json"
 if aws secretsmanager get-secret-value --profile "$AWS_PROFILE" --region "$AWS_REGION" --secret-id "$SECRET_NAME" --query SecretString --output text >"$secret_json" 2>/dev/null; then
-  APPLY_PASSWORD="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["password"])' "$secret_json")"
-  PROBE_PASSWORD="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["probe_password"])' "$secret_json")"
-  SECRET_HOST="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("host",""))' "$secret_json")"
+  APPLY_PASSWORD="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["password"])' "$secret_json")"
+  PROBE_PASSWORD="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["probe_password"])' "$secret_json")"
+  SECRET_HOST="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("host",""))' "$secret_json")"
   if [ "$SECRET_HOST" != "$HOST" ]; then
     echo "Lakebase secret host does not match endpoint host; refusing to rotate credentials" >&2
     exit 1
@@ -190,19 +190,36 @@ env_set LAKEBASE_X2_PROBE_PASSWORD "$PROBE_PASSWORD"
 check_json="$tmpdir/check.json"
 owners_csv="$tmpdir/table-owners.csv"
 databricks postgres get-endpoint "$ENDPOINT" --profile "$DBX_PROFILE" -o json >"$check_json"
-jq -e '
+if ! jq -e '
   def endpoint_min: (.status.autoscaling_limit_min_cu // .spec.autoscaling_limit_min_cu);
   def endpoint_max: (.status.autoscaling_limit_max_cu // .spec.autoscaling_limit_max_cu);
   def endpoint_suspend: (.status.suspend_timeout_duration // .spec.suspend_timeout_duration);
   (endpoint_min == 2 and endpoint_max == 16 and endpoint_suspend == "300s")
-' "$check_json" >/dev/null
+' "$check_json" >/dev/null; then
+  echo "Lakebase endpoint read-back failed; expected min_cu=2 max_cu=16 suspend_timeout=300s" >&2
+  jq -c '{
+    min_cu: (.status.autoscaling_limit_min_cu // .spec.autoscaling_limit_min_cu),
+    max_cu: (.status.autoscaling_limit_max_cu // .spec.autoscaling_limit_max_cu),
+    suspend_timeout: (.status.suspend_timeout_duration // .spec.suspend_timeout_duration)
+  }' "$check_json" >&2
+  exit 1
+fi
 
 PGPASSWORD="$TOKEN" psql "host=$HOST user=$DBX_USER dbname=databricks_postgres sslmode=require" \
   --set=ON_ERROR_STOP=1 --csv --tuples-only \
   --command "SELECT tablename, tableowner FROM pg_tables WHERE schemaname = 'bench' ORDER BY tablename;" \
   >"$owners_csv"
-if ! awk -F, 'NF != 2 {bad=1} $2 != "bench_apply" {bad=1} END {exit bad}' "$owners_csv"; then
-  echo "bench table ownership read-back failed; expected tableowner=bench_apply" >&2
+if ! python3 -I - "$owners_csv" <<'PY'
+import csv
+import sys
+
+rows = {row["tablename"]: row["tableowner"] for row in csv.DictReader(open(sys.argv[1]), fieldnames=["tablename", "tableowner"])}
+expected = {"orders": "bench_apply", "probe": "bench_apply"}
+if rows != expected:
+    raise SystemExit(f"expected exactly {expected}, got {rows}")
+PY
+then
+  echo "bench table ownership read-back failed; expected exactly orders/probe owned by bench_apply" >&2
   cat "$owners_csv" >&2
   exit 1
 fi

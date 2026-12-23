@@ -130,8 +130,8 @@ csv="$OUT_DIR/latencies.csv"
 notes="$OUT_DIR/notes.md"
 printf 'table,op,id,jitter_ms,commit_start_utc,commit_end_utc,visible_utc,latency_ms,run_id\n' >"$csv"
 
-"$HERE/control.sh" start
 trap cleanup EXIT
+"$HERE/control.sh" start
 start_psql
 
 BASE=$(( $(date +%s) * 1000 ))
@@ -208,21 +208,40 @@ PY
 "$HERE/control.sh" stop
 
 summary="$OUT_DIR/summary.json"
-python3 - "$csv" "$capture_json" "$RTT" "$restart_started_utc" >"$summary" <<'PY'
-import csv, json, statistics, sys
+python3 - "$csv" "$capture_json" "$RTT" "$restart_started_utc" "$excerpt" >"$summary" <<'PY'
+import csv, json, re, statistics, sys
+from datetime import datetime, timezone
+
+def parse_utc(value):
+    return datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(timezone.utc)
+
 rows = list(csv.DictReader(open(sys.argv[1], newline="")))
 capture = json.load(open(sys.argv[2]))
 rtt = json.load(open(sys.argv[3])).get("rtt_ms")
+streaming_times = []
+for line in open(sys.argv[5], encoding="utf-8", errors="replace"):
+    if "Starting streaming" not in line:
+        continue
+    match = re.search(r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})", line)
+    if match:
+        streaming_times.append(parse_utc(match.group(1) + "Z"))
+
 startup = []
 groups = {}
-for idx, r in enumerate(rows):
-    key = f"{r['table']}.{r['op']}"
+for r in rows:
     latency = int(r["latency_ms"])
-    if (r["table"], r["op"]) == ("probe", "insert") and not any(s["sample"] == "probe.insert.first-after-start" for s in startup):
-        startup.append({"sample": "probe.insert.first-after-start", "latency_ms": latency, "reason": "startup-bound first source write after service start"})
-        continue
-    if (r["table"], r["op"]) == ("probe", "restart-insert"):
-        startup.append({"sample": "probe.restart-insert", "latency_ms": latency, "reason": "startup-bound first source write after restart"})
+    commit_end = parse_utc(r["commit_end_utc"])
+    visible = parse_utc(r["visible_utc"])
+    startup_stream = next((t for t in streaming_times if commit_end < t <= visible), None)
+    if startup_stream:
+        startup.append({
+            "sample": f"{r['table']}.{r['op']}",
+            "id": r["id"],
+            "latency_ms": latency,
+            "commit_end_utc": r["commit_end_utc"],
+            "streaming_log_utc": startup_stream.isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+            "reason": "commit completed before this task logged Starting streaming",
+        })
         continue
     groups.setdefault((r["table"], r["op"]), []).append(int(r["latency_ms"]))
 out = {
@@ -260,7 +279,7 @@ PY
   echo "- Postgres polling: one persistent psql connection"
   echo "- Delete verification: target rows reached count 0 for both tables"
   echo "- Restart proof: service stopped and started; restart log excerpt is in restart-offset-log.txt"
-  echo "- Startup-bound samples are labeled in summary.json and excluded from steady-state p50/max: first probe insert after start and restart insert."
+  echo "- Startup-bound samples are labeled in summary.json by commit/Starting streaming timestamps and excluded from steady-state p50/max."
 } >"$notes"
 
 cat "$summary"

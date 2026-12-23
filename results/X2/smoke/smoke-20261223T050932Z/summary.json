@@ -97,14 +97,20 @@
   },
   "startup_latency_ms": [
     {
-      "sample": "probe.insert.first-after-start",
+      "sample": "probe.insert",
+      "id": "1798002624001",
       "latency_ms": 33920,
-      "reason": "startup-bound first source write after service start"
+      "commit_end_utc": "2026-12-23T05:10:25.127Z",
+      "streaming_log_utc": "2026-12-23T05:10:56.000Z",
+      "reason": "commit completed before this task logged Starting streaming"
     },
     {
       "sample": "probe.restart-insert",
+      "id": "1798002624999",
       "latency_ms": 21421,
-      "reason": "startup-bound first source write after restart"
+      "commit_end_utc": "2026-12-23T05:15:48.050Z",
+      "streaming_log_utc": "2026-12-23T05:16:07.000Z",
+      "reason": "commit completed before this task logged Starting streaming"
     }
   ]
 }
