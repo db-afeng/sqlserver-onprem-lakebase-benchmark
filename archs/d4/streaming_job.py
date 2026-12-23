@@ -206,7 +206,7 @@ def warm_up(spark: SparkSession, meta: dict[str, Any], bootstrap: str, topics: s
             cur.execute("SELECT 1")
             cur.fetchone()
     spark.table(BRONZE_TABLE).limit(1).count()
-    reader = spark.read.format("kafka").option("subscribe", topics).option("startingOffsets", "latest").option("endingOffsets", "latest")
+    reader = spark.read.format("kafka").option("subscribe", topics).option("startingOffsets", "earliest").option("endingOffsets", "latest")
     for key, value in kafka_auth_options(bootstrap).items():
         reader = reader.option(key, value)
     reader.load().limit(1).count()
