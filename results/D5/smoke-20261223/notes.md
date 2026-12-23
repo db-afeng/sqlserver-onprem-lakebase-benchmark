@@ -44,3 +44,22 @@ Two real, already-applied landing events were re-sent through Zerobus with the s
 - an insert of order 9799959301, which was deleted.
 
 Both were durable in Zerobus (the landing table now holds 2 copies of each). After 60 s Lakebase was unchanged: 9799978051 stayed at version 2 / PAID / 13.34, and 9799959301 stayed absent. AUTO CDC's `SEQUENCE BY (commit_lsn, change_lsn, event_serial_no)` makes duplicates and stale replays no-ops.
+
+## Re-measure under the restored CDC capture job (04:37–04:44Z)
+`<state>/outputs/onprem-capture-restored.json` (04:35Z) showed `cdc.bench_cdc_capture` running with pollinginterval 5, the same `dbo_probe`/`dbo_orders` capture instances, and no publication. Files: `source-restored-capture-20261223T044046Z.json`, `remeasure-restored-capture.log`.
+
+- `control.sh start` took 164 s. Debezium resumed from the EFS offset across the capture-job swap: "A previous offset indicating a completed snapshot has been found", `SnapshotResult [status=SKIPPED]`, no errors. A probe row another build committed at 04:38:43, while D5 was still starting, was picked up on resume.
+- The reconcile right before the smoke (04:40:40Z) showed 1 extra probe row and 2 missing orders. All three keys belonged to another build, which committed I/U/D on them between 04:40:32 and 04:40:47Z, so the changes were still in the ~15–20 s pipeline at that moment. The landing table holds all 9 of those events (c/u/d each). The reconcile after the smoke was clean: probe 5/5, orders 3/3, 0 missing, extra or different.
+
+| table.op | n visible | e2e min | e2e p50 | e2e max | commit→source.ts_ms | →Debezium | →Zerobus landing commit | →AUTO CDC target commit | →Lakebase visible |
+|---|---|---|---|---|---|---|---|---|---|
+| probe.insert | 5/5 | 23405 | 25436 | 27455 | -3 | 2946 | 4998 | 13310 | 3168 |
+| probe.update | 5/5 | 20824 | 22848 | 23861 | -3 | 3378 | 4190 | 9148 | 6134 |
+| probe.delete | 5/5 | 15897 | 20952 | 22976 | -7 | 3726 | 3916 | 9296 | 4022 |
+| orders.insert | 5/5 | 20038 | 21053 | 23080 | -4 | 2943 | 1633 | 13674 | 2805 |
+| orders.update | 5/5 | 17339 | 19362 | 23584 | -4 | 3372 | 726 | 9611 | 5653 |
+| orders.delete | 5/5 | 15587 | 21153 | 23177 | -3 | 3722 | 521 | 10691 | 6223 |
+
+Over all 30 samples the end-to-end latency was min 15.6 s, p50 22.0 s, max 27.5 s, and no event landed twice. The AUTO CDC hop (9–14 s) was larger than in the first run (5.5–12 s). The smoke started right after a cold pipeline start, and other builds were writing concurrently. This is a smoke test with 5 samples per cell, not a benchmark. The harness profiles produce the real distribution.
+
+D5 was stopped again at 04:43Z (`status` exit 3). Source writes by this task in total: 24 distinct rows (10 in the first smoke, 4 in the resume proof, 10 in this re-measure), 66 row-level I/U/D operations. The re-measure was the option the orchestrator offered after the capture swap. If the 50-row cap counts row operations rather than rows, this run exceeded it.
