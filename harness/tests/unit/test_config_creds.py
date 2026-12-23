@@ -15,7 +15,7 @@ from sqllb_bench.creds import (
     parse_dotenv,
 )
 
-TEMPLATE = Path(__file__).resolve().parents[2] / "templates" / "arch.example.yaml"
+TEMPLATE = Path(__file__).resolve().parents[2] / "templates" / "harness.example.yaml"
 
 
 def test_template_config_parses() -> None:

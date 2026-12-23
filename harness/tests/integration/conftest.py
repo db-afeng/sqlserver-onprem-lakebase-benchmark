@@ -184,10 +184,19 @@ def _setup_source(st: Stack) -> None:
         st.mssql_exec("bench_ct", f"ALTER TABLE dbo.{t} ENABLE CHANGE_TRACKING")
 
 
+TARGET_DBS = ("databricks_postgres", "target_b")
+
+
 def _setup_target(st: Stack) -> None:
     with pg_connect(st.pg(db="postgres")) as c, c.cursor() as cur:
-        cur.execute("CREATE DATABASE databricks_postgres")
-    with pg_connect(st.pg()) as c, c.cursor() as cur:
+        for db in TARGET_DBS:
+            cur.execute(f"CREATE DATABASE {db}")  # type: ignore[arg-type]
+    for i, db in enumerate(TARGET_DBS):
+        _setup_target_db(st, db, roles_exist=i > 0)
+
+
+def _setup_target_db(st: Stack, db: str, roles_exist: bool) -> None:
+    with pg_connect(st.pg(db=db)) as c, c.cursor() as cur:
         for stmt in pg_target_ddl("bench"):
             cur.execute(stmt)  # type: ignore[arg-type]
         cur.execute("CREATE SCHEMA hashcheck")
@@ -202,8 +211,8 @@ def _setup_target(st: Stack) -> None:
             "bench_probe",
             scram_sha256_verifier(st.apply_password),
             scram_sha256_verifier(st.probe_password),
-            False,
-            False,
+            roles_exist,
+            roles_exist,
         ):
             cur.execute(stmt)  # type: ignore[arg-type]
         for stmt in ownership_sql("bench", "bench_apply", ["probe", "orders"]):
@@ -221,19 +230,29 @@ BASE = {
 
 
 class ApplyShim:
-    """Tiny 'apply engine': mirrors bench_cdc dbo.{probe,orders} into bench.* every ``interval`` seconds as
-    the native bench_apply role. Only the base columns are copied (so a schema change is not propagated).
-    Pauses while ``pause_file`` exists (the fake control.sh creates/removes it for the outage profile)."""
+    """Tiny 'apply engine': mirrors bench_cdc dbo.{probe,orders} into <target_db>.bench.* every ``interval`` s as the
+    native bench_apply role. Pauses while ``pause_file`` exists (the fake control.sh creates/removes it for the
+    outage profile). With ``propagate_new_columns`` it also adds source columns the target lacks (schema evolution);
+    otherwise only the base columns are copied (a schema change is not propagated)."""
 
-    def __init__(self, st: Stack, pause_file: Path | None = None, interval: float = 0.1) -> None:
+    def __init__(
+        self,
+        st: Stack,
+        pause_file: Path | None = None,
+        interval: float = 0.1,
+        target_db: str = "databricks_postgres",
+        propagate_new_columns: bool = False,
+    ) -> None:
         self.st = st
         self.pause_file = pause_file
         self.interval = interval
+        self.target_db = target_db
+        self.propagate = propagate_new_columns
         self.paused = threading.Event()
         self._stop = threading.Event()
         self.cycles = 0
         self.errors: list[str] = []
-        self._t = threading.Thread(target=self._loop, daemon=True, name="apply-shim")
+        self._t = threading.Thread(target=self._loop, daemon=True, name=f"apply-shim-{target_db}")
 
     def __enter__(self) -> ApplyShim:
         self._t.start()
@@ -256,9 +275,9 @@ class ApplyShim:
                 if src is None:
                     src = mssql_connect(self.st.writer("bench_cdc"))
                 if tgt is None:
-                    tgt = pg_connect(self.st.pg("bench_apply", self.st.apply_password))
+                    tgt = pg_connect(self.st.pg("bench_apply", self.st.apply_password, db=self.target_db))
                 for table, (cols, pk) in BASE.items():
-                    self._sync(src, tgt, table, cols, pk)
+                    self._sync(src, tgt, table, self._columns(src, tgt, table, cols), pk)
                 self.cycles += 1
             except Exception as exc:
                 self.errors.append(f"{type(exc).__name__}: {exc}")
@@ -270,6 +289,26 @@ class ApplyShim:
                         pass
                 src = tgt = None
             time.sleep(self.interval)
+
+    def _columns(self, src: Any, tgt: psycopg.Connection[Any], table: str, base: list[str]) -> list[str]:
+        if not self.propagate:
+            return base
+        cur = src.cursor()
+        cur.execute(
+            "SELECT name FROM sys.columns WHERE object_id = OBJECT_ID(%s) ORDER BY column_id", (f"dbo.{table}",)
+        )
+        src_cols = [r[0] for r in cur.fetchall()]
+        extra = [c for c in src_cols if c not in base]
+        with tgt.cursor() as tc:
+            tc.execute(
+                "SELECT column_name FROM information_schema.columns WHERE table_schema = 'bench' AND table_name = %s",
+                (table,),
+            )
+            have = {r[0] for r in tc.fetchall()}
+            for c in extra:
+                if c not in have:
+                    tc.execute(f"ALTER TABLE bench.{table} ADD COLUMN {c} varchar(16)")  # type: ignore[arg-type]
+        return base + extra
 
     @staticmethod
     def _sync(src: Any, tgt: psycopg.Connection[Any], table: str, cols: list[str], pk: str) -> None:

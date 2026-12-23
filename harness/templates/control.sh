@@ -5,7 +5,7 @@
 #   control.sh stop     stop everything that costs money or reads the source; idempotent
 #   control.sh status   print a one-line state; exit 0 if running, 3 if stopped, 1 on error
 #   control.sh outage-start / outage-end   (optional) cut / restore only the apply path for profile 6;
-#                       point control.outage_start/outage_end at these in arch.yaml if you implement them
+#                       point control.outage_start/outage_end at these in harness.yaml if you implement them
 #   control.sh schema-change   (optional) manual steps after ALTER TABLE (e.g. a new CDC capture instance)
 # Environment provided by the harness: SQLLB_ARCH, SQLLB_STATE_DIR, SQLLB_RUN_ID.
 # Rules: never print secrets; load .env with a parser; always pass --profile / --region explicitly.

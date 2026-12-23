@@ -46,3 +46,8 @@ output "ecr_repository_url" {
 output "task_role_arn" {
   value = aws_iam_role.task.arn
 }
+
+output "image" {
+  description = "Image the task definition runs (repo@sha256:... when pinned)."
+  value       = local.image
+}

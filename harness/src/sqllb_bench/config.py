@@ -1,4 +1,7 @@
-"""Per-architecture config (YAML). Schema documented in harness/README.md and arch.example.yaml."""
+"""Per-architecture config (``<state>/archs/<ARCH>/harness.yaml``).
+
+Schema reference: harness/README.md, templates/harness.example.yaml and <state>/tools/harness-config-schema.md.
+"""
 
 from __future__ import annotations
 
@@ -233,14 +236,143 @@ class RunnerConfig(_Model):
     task_start_timeout_s: int = 600
 
 
+class HookCommand(_Model):
+    """A command the harness runs at a fixed point of the run.
+
+    ``control: [args]`` runs this architecture's control.sh with those args. ``exec: [argv]`` runs any program
+    (argv[0] relative to the arch's state dir unless absolute). Both get the run env (SQLLB_ARCH, SQLLB_RUN_ID,
+    SQLLB_STATE_DIR, SQLLB_VARIANT plus the variant's ``env``). A non-zero exit fails the run unless ``check`` is
+    false. In YAML a plain list of strings is shorthand for ``{control: [...]}``.
+    """
+
+    control: list[str] | None = None
+    exec_: list[str] | None = Field(default=None, alias="exec")
+    timeout_s: int = 1800
+    check: bool = True
+    description: str = ""
+
+    @model_validator(mode="after")
+    def _one(self) -> HookCommand:
+        if (self.control is None) == (self.exec_ is None):
+            raise ValueError("hook needs exactly one of 'control' or 'exec'")
+        if self.exec_ is not None and not self.exec_:
+            raise ValueError("'exec' must not be empty")
+        return self
+
+
+HookSpec = HookCommand | list[str]
+
+
+def as_hook(h: HookSpec) -> HookCommand:
+    return h if isinstance(h, HookCommand) else HookCommand(control=list(h))
+
+
+class VariantSpec(_Model):
+    """One value of the architecture's tuned knob; the full profile suite runs once per variant.
+
+    ``pollinginterval_s`` is applied by the harness itself (sp_cdc_change_job) and only for archs captured by the
+    CDC capture job. ``env`` is exported to every control.sh / hook call during the variant. ``commands`` run after
+    the arch is started and before the profiles; ``reset_commands`` run after the variant's results are written.
+    """
+
+    description: str = ""
+    pollinginterval_s: int | None = None
+    env: dict[str, str] = {}
+    commands: list[HookSpec] = []
+    reset_commands: list[HookSpec] = []
+
+    @field_validator("env")
+    @classmethod
+    def _env_keys(cls, v: dict[str, str]) -> dict[str, str]:
+        for k in v:
+            if not re.fullmatch(r"[A-Z_][A-Z0-9_]*", k):
+                raise ValueError(f"variant env key {k!r} must be an UPPER_CASE shell identifier")
+        return v
+
+    @field_validator("pollinginterval_s")
+    @classmethod
+    def _pi(cls, v: int | None) -> int | None:
+        if v is not None and not 0 <= v <= 86_400:
+            raise ValueError("pollinginterval_s must be 0..86400")
+        return v
+
+
+class GroupConfig(_Model):
+    """Architectures that share one capture and run together (G1 = D3, D4, X1 on CAPTURE-MSK).
+
+    A group run measures every member at the same time against one workload (one probe agent per member).
+    ``shared`` are registered components (``<state>/archs/<NAME>/control.sh``) that the group needs running:
+    they are started before the members and are not stopped as "other architectures".
+    """
+
+    name: str
+    members: list[str]
+    shared: list[str] = []
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, v: str) -> str:
+        if not re.fullmatch(r"[A-Za-z][A-Za-z0-9-]{0,30}", v):
+            raise ValueError(f"bad group name {v!r}")
+        return v.upper()
+
+    @field_validator("members")
+    @classmethod
+    def _members(cls, v: list[str]) -> list[str]:
+        out = [m.lower() for m in v]
+        if len(out) < 2 or len(set(out)) != len(out):
+            raise ValueError("a group needs at least two distinct members")
+        return out
+
+    @field_validator("shared")
+    @classmethod
+    def _shared(cls, v: list[str]) -> list[str]:
+        return [x.upper() for x in v]
+
+
+class CloudWatchMetric(_Model):
+    """A CloudWatch metric summarised per profile window (avg / max / min / samples) into summary.json.
+
+    Dimension values may reference ``${NAME}`` from the variant env or the process env.
+    """
+
+    namespace: str
+    name: str
+    dimensions: dict[str, str] = {}
+    stat: Literal["Average", "Maximum", "Minimum", "Sum", "SampleCount", "p50", "p95", "p99"] = "Average"
+    period_s: int = 60
+    label: str | None = None
+    unit_note: str = ""
+
+    @property
+    def key(self) -> str:
+        return self.label or self.name
+
+
+class MetricsConfig(_Model):
+    cloudwatch: list[CloudWatchMetric] = []
+
+
+CaptureAgent = Literal["cdc_capture_job", "log_reader_agent", "change_tracking"]
+
+
 class ArchConfig(_Model):
     arch: str
     capture: Literal["cdc", "ct"]
+    # What reads the source log during this arch's run. Default: cdc -> the CDC capture job, ct -> Change
+    # Tracking. X3 (AWS DMS) is captured by the replication Log Reader Agent inside its run window.
+    capture_agent: CaptureAgent | None = None
     description: str = ""
     databricks_profile: str = "sqlserver-lakebase"
     aws_profile: str | None = "aws-sandbox-field-eng_databricks-sandbox-admin"
     region: str = "us-west-2"
     check_nlb_health: bool = False  # D2 reaches SQL Server through the NLB
+    group: GroupConfig | None = None
+    variants: dict[str, VariantSpec] | None = None  # ordered; default per capture_agent (see resolved_variants)
+    pre_run: list[HookSpec] = []  # before control.sh start (e.g. X3: [prepare])
+    post_run: list[HookSpec] = []  # after control.sh stop, also on failure (e.g. X3: capture-restore check)
+    metrics: MetricsConfig = MetricsConfig()
+    caveats: list[str] = []
     source: SourceConfig = SourceConfig()
     target: TargetConfig
     control: ControlConfig = ControlConfig()
@@ -258,6 +390,49 @@ class ArchConfig(_Model):
         if not re.fullmatch(r"[a-z][a-z0-9-]{0,30}", v):
             raise ValueError(f"bad arch id {v!r}")
         return v
+
+    @field_validator("variants")
+    @classmethod
+    def _variant_names(cls, v: dict[str, VariantSpec] | None) -> dict[str, VariantSpec] | None:
+        if v is not None:
+            if not v:
+                raise ValueError("variants must not be empty (omit it for the default)")
+            for name in v:
+                if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,30}", name):
+                    raise ValueError(f"variant name {name!r} must be lowercase [a-z0-9-] (it becomes a dir suffix)")
+        return v
+
+    @model_validator(mode="after")
+    def _consistency(self) -> ArchConfig:
+        agent = self.effective_capture_agent
+        if self.capture == "ct" and agent != "change_tracking":
+            raise ValueError("capture: ct requires capture_agent: change_tracking")
+        if self.capture == "cdc" and agent == "change_tracking":
+            raise ValueError("capture: cdc cannot use capture_agent: change_tracking")
+        if self.variants and agent != "cdc_capture_job":
+            bad = [n for n, s in self.variants.items() if s.pollinginterval_s is not None]
+            if bad:
+                raise ValueError(f"pollinginterval_s only applies to the CDC capture job (variants {bad})")
+        if self.group is not None and self.arch not in self.group.members:
+            raise ValueError(f"group {self.group.name} members {self.group.members} do not include {self.arch}")
+        return self
+
+    @property
+    def effective_capture_agent(self) -> CaptureAgent:
+        if self.capture_agent is not None:
+            return self.capture_agent
+        return "cdc_capture_job" if self.capture == "cdc" else "change_tracking"
+
+    def resolved_variants(self) -> dict[str, VariantSpec]:
+        """Ordered variants. Default: CDC capture job -> pi5 then pi1 (contract §4); otherwise one 'default'."""
+        if self.variants:
+            return dict(self.variants)
+        if self.effective_capture_agent == "cdc_capture_job":
+            return {
+                "pi5": VariantSpec(pollinginterval_s=5, description="CDC capture job pollinginterval 5 s"),
+                "pi1": VariantSpec(pollinginterval_s=1, description="CDC capture job pollinginterval 1 s"),
+            }
+        return {"default": VariantSpec()}
 
     @property
     def arch_upper(self) -> str:
@@ -278,11 +453,55 @@ class ArchConfig(_Model):
         return (state or state_dir()) / "outputs" / "harness.json"
 
 
+def default_config_path(arch: str, state: Path | None = None) -> Path:
+    return (state or state_dir()) / "archs" / arch.upper() / "harness.yaml"
+
+
 def load_config(path: str | Path) -> ArchConfig:
     data = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
     if not isinstance(data, dict):
         raise ValueError(f"{path}: top level must be a mapping")
     return ArchConfig.model_validate(data)
+
+
+def validate_group(cfgs: list[ArchConfig], allow_partial: bool = False) -> GroupConfig | None:
+    """Configs for one run: a single non-group arch, or the members of one group (all of them unless partial)."""
+    if not cfgs:
+        raise ValueError("no arch config given")
+    archs = [c.arch for c in cfgs]
+    if len(set(archs)) != len(archs):
+        raise ValueError(f"duplicate arch configs: {archs}")
+    groups = {c.group.model_dump_json() if c.group else None for c in cfgs}
+    if len(groups) != 1:
+        raise ValueError("all configs of a group run must declare the same group (name, members, shared)")
+    g = cfgs[0].group
+    if g is None:
+        if len(cfgs) > 1:
+            raise ValueError("several configs were given but they do not declare a group")
+        return None
+    if not allow_partial and sorted(archs) != sorted(g.members):
+        raise ValueError(f"group {g.name} needs all members {g.members}; got {archs} (use --partial-group to debug)")
+    for attr in ("capture", "effective_capture_agent"):
+        if len({getattr(c, attr) for c in cfgs}) != 1:
+            raise ValueError(f"group members must share {attr}")
+    names = [list(c.resolved_variants()) for c in cfgs]
+    if any(n != names[0] for n in names):
+        raise ValueError(f"group members must declare the same variants in the same order: {names}")
+    pis = [[v.pollinginterval_s for v in c.resolved_variants().values()] for c in cfgs]
+    if any(p != pis[0] for p in pis):
+        raise ValueError("group members must use the same pollinginterval per variant (one shared capture)")
+    return g
+
+
+def plan_profiles(requested: list[str], variant: str, all_variants: list[str]) -> tuple[list[str], str | None]:
+    """Profiles for one variant run, enforcing contract §9: profile 7 (schema_change) runs only in the
+    architecture's (group's) LAST variant, and as the last profile. Returns (profiles, skip_reason)."""
+    if "schema_change" not in requested:
+        return list(requested), None
+    rest = [p for p in requested if p != "schema_change"]
+    if variant == all_variants[-1]:
+        return [*rest, "schema_change"], None
+    return rest, f"schema_change runs only as the last profile of the last variant ({all_variants[-1]})"
 
 
 def parse_profiles(spec: str | None) -> list[str]:

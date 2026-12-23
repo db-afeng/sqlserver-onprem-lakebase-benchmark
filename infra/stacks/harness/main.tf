@@ -14,7 +14,16 @@ data "terraform_remote_state" "shared" {
   }
 }
 
+data "aws_ecr_image" "harness" {
+  count           = var.pin_image_digest ? 1 : 0
+  repository_name = aws_ecr_repository.harness.name
+  image_tag       = var.image_tag
+}
+
 locals {
+  image = (var.pin_image_digest
+    ? "${aws_ecr_repository.harness.repository_url}@${data.aws_ecr_image.harness[0].image_digest}"
+  : "${aws_ecr_repository.harness.repository_url}:${var.image_tag}")
   account_id     = data.aws_caller_identity.current.account_id
   vpc_id         = data.terraform_remote_state.shared.outputs.vpc_id
   subnet_ids     = data.terraform_remote_state.shared.outputs.private_subnet_ids
@@ -229,7 +238,7 @@ resource "aws_ecs_task_definition" "harness" {
 
   container_definitions = jsonencode([{
     name      = local.container_name
-    image     = "${aws_ecr_repository.harness.repository_url}:${var.image_tag}"
+    image     = local.image # by digest (contract §9); re-apply after scripts/build-push.sh to pick up a new build
     essential = true
     command   = ["--help"] # overridden per run: ["agent", "--session-uri", "s3://..."] or ["smoke", ...]
     environment = [

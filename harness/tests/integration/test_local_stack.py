@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from sqllb_bench.config import ArchConfig, ProbeConfig, load_config
+from sqllb_bench.config import ProbeConfig, load_config
 from sqllb_bench.creds import Resolver
 from sqllb_bench.db import mssql_connect, pg_connect
 from sqllb_bench.marker import RunMarker
@@ -234,17 +234,16 @@ def _write_control(path: Path, pause_file: Path, log: Path) -> None:
     path.chmod(0o755)
 
 
-def test_run_end_to_end_local(stack: Stack, tmp_path: Path) -> None:
-    state = tmp_path / "state"
-    pause = tmp_path / "apply.paused"
-    calls = tmp_path / "control.log"
-    _write_control(state / "archs" / "ITEST" / "control.sh", pause, calls)
-    other = tmp_path / "other.log"
-    _write_control(state / "archs" / "OTHER" / "control.sh", tmp_path / "other.paused", other)
-    cfg_dict = {
-        "arch": "itest",
+def _member_cfg(arch: str, target_db: str) -> dict[str, object]:
+    return {
+        "arch": arch,
         "capture": "cdc",
         "aws_profile": None,
+        "caveats": [f"integration-test member {arch}"],
+        "group": {"name": "GT", "members": ["itesta", "itestb"], "shared": ["CAPTURE"]},
+        "variants": {"pi5": {"pollinginterval_s": 5, "description": "single variant, so profile 7 runs"}},
+        "pre_run": [["pre"]],
+        "post_run": [["post"]],
         "source": {
             "host": "127.0.0.1",
             "port": MSSQL_PORT,
@@ -260,6 +259,7 @@ def test_run_end_to_end_local(stack: Stack, tmp_path: Path) -> None:
             "host": "127.0.0.1",
             "port": PG_PORT,
             "sslmode": "disable",
+            "database": target_db,
             "user": {"value": "bench_probe"},
             "password": {"env": "SQLLB_TEST_PROBE_PASSWORD"},
         },
@@ -271,20 +271,33 @@ def test_run_end_to_end_local(stack: Stack, tmp_path: Path) -> None:
             "hot_row": {"rate": 100, "rows": 10, "duration_s": 3},
             "deletes": {"rows": 500, "batch": 100, "drain_timeout_s": 120},
             "outage": {"rate": 50, "warmup_s": 2, "outage_s": 5, "post_restore_s": 4},
-            "schema_change": {"rate": 50, "pre_s": 2, "post_s": 6},
+            "schema_change": {"rate": 50, "pre_s": 2, "post_s": 8},
         },
         "reconcile": {"settle_timeout_s": 60, "settle_poll_s": 1},
         "cost": {"enabled": False},
         "runner": {"kind": "local"},
     }
-    cfg_path = tmp_path / "itest.yaml"
-    cfg_path.write_text(yaml.safe_dump(cfg_dict), encoding="utf-8")
-    cfg = load_config(cfg_path)
-    assert isinstance(cfg, ArchConfig)
+
+
+def test_group_run_end_to_end_local(stack: Stack, tmp_path: Path) -> None:
+    """Two members measured together (one workload, one probe agent each), a shared component, all 8 profiles,
+    the harness-owned schema change with capture instance dbo_orders_v2 and its restore."""
+    state = tmp_path / "state"
+    logs = {a: tmp_path / f"{a}.log" for a in ("ITESTA", "ITESTB", "CAPTURE", "OTHER")}
+    pauses = {a: tmp_path / f"{a}.paused" for a in logs}
+    for a, log_path in logs.items():
+        _write_control(state / "archs" / a / "control.sh", pauses[a], log_path)
+    cfgs = []
+    for arch, db in (("itesta", "databricks_postgres"), ("itestb", "target_b")):
+        path = state / "archs" / arch.upper() / "harness.yaml"
+        path.write_text(yaml.safe_dump(_member_cfg(arch, db)), encoding="utf-8")
+        from sqllb_bench.validate import validate_file
+
+        assert validate_file(path)["ok"], validate_file(path)["errors"]
+        cfgs.append(load_config(path))
     orch = RunOrchestrator(
-        cfg,
+        cfgs,
         RunOptions(
-            pollinginterval=5,
             profiles=["idle", "steady", "burst", "hot_row", "deletes", "outage", "schema_change", "coldstart"],
             agent_title="integration test",
             run_id="itest-run",
@@ -293,66 +306,93 @@ def test_run_end_to_end_local(stack: Stack, tmp_path: Path) -> None:
         resolver=RESOLVER,
         echo=None,
     )
-    with ApplyShim(stack, pause_file=pause):
-        rc = orch.execute()
-    d = state / "results" / "ITEST" / "itest-run-pi5"
-    assert rc == 0, (d / "FAILED.md").read_text() if (d / "FAILED.md").exists() else "no FAILED.md"
-    assert not RunMarker(state).path.exists()
-    assert other.read_text().splitlines() == ["stop"]
-    # run start, outage cut + restore (profile 6), final stop; coldstart is N/A on plain Postgres (no status call)
-    assert calls.read_text().splitlines() == ["start", "stop", "start", "stop"]
-    for f in ("summary.json", "latencies.csv", "rtt.csv", "cu_timeline.csv", "workload.log", "notes.md"):
-        assert (d / f).exists(), f
-    s = json.loads((d / "summary.json").read_text())
-    for k in (
-        "arch",
-        "run_id",
-        "started_utc",
-        "ended_utc",
-        "capture",
-        "pollinginterval_s",
-        "lakebase_project",
-        "harness_version",
-        "rtt_ms",
-        "host",
-        "profiles",
-        "cost",
+    with (
+        ApplyShim(stack, pause_file=pauses["ITESTA"]),
+        ApplyShim(stack, pause_file=pauses["ITESTB"], target_db="target_b", propagate_new_columns=True),
     ):
-        assert k in s, k
-    assert s["status"] == "complete" and s["pollinginterval_s"] == 5 and s["capture"] == "cdc"
-    assert set(s["rtt_ms"]) == {"p50", "p95", "p99"} and s["rtt_ms"]["p50"] is not None
-    assert set(s["cost"]) >= {
-        "window_hours",
-        "databricks_usd",
-        "aws_usd",
-        "method",
-        "per_hour_idle_usd",
-        "per_million_changes_usd",
-        "per_month_steady_usd",
-    }
-    prof = {p["name"]: p for p in s["profiles"]}
-    assert list(prof) == ["idle", "steady", "burst", "hot_row", "deletes", "outage", "schema_change", "coldstart"]
-    for name, p in prof.items():
-        assert {"name", "n", "latency_ms", "throughput_rows_s", "notes"} <= set(p), name
-        if name != "coldstart":
-            c = p["correctness"]
-            assert c["missing"] == c["extra"] == c["different"] == 0, (name, c)
-            assert set(c) >= {"source_rows", "target_rows", "missing", "extra", "different"}
-            assert p["n"] > 0 and p["latency_ms"]["p50"] is not None, name
-    assert [ph["name"] for ph in prof["steady"]["phases"]] == ["steady_50", "steady_200"]
-    assert prof["burst"]["burst"]["time_to_last_visible_s"] is not None
-    assert prof["deletes"]["deletes"]["time_to_last_delete_s"] is not None
-    assert prof["outage"]["outage"]["catchup_s"] is not None and prof["outage"]["outage"]["data_lost"] is False
-    assert prof["outage"]["latency_ms"]["max"] > 3000  # probes written during the 5 s outage waited for restore
-    assert prof["schema_change"]["schema_change"]["outcome"] == "not_propagated_pipeline_ok"
-    assert prof["schema_change"]["schema_change"]["reverted"] is True
-    tables = {t["table"]: t for t in prof["schema_change"]["correctness"]["tables"]}
-    assert tables["orders"]["columns_missing_in_target"] == ["loyalty_tier"]
-    assert prof["coldstart"]["coldstart"]["status"] == "n/a"
-    lat = read_csv((d / "latencies.csv").read_text())
-    assert {r["profile"] for r in lat} >= {"idle", "steady_50", "steady_200", "burst", "outage", "schema_change"}
-    assert "rate_accuracy_pct" in (d / "workload.log").read_text()
-    # the source is clean for the next run
+        rc = orch.execute()
+    dirs = {a: state / "results" / a / "itest-run" for a in ("ITESTA", "ITESTB")}
+    failed = [(d / "FAILED.md").read_text() for d in dirs.values() if (d / "FAILED.md").exists()]
+    assert rc == 0, failed
+    assert not RunMarker(state).path.exists()
+    assert logs["OTHER"].read_text().splitlines() == ["stop"]
+    assert logs["CAPTURE"].read_text().splitlines() == ["start", "stop"]  # shared component kept for the group
+    for a in ("ITESTA", "ITESTB"):
+        # pre_run, start, outage cut + restore (profile 6), final stop, post_run
+        assert logs[a].read_text().splitlines() == ["pre", "start", "stop", "start", "stop", "post"], a
+
+    # the source is back to its pre-run capture state
+    inst = stack.mssql_exec(
+        "bench_cdc", "SELECT capture_instance FROM cdc.change_tables WHERE source_object_id = OBJECT_ID('dbo.orders')"
+    )
+    assert [r[0] for r in inst] == ["dbo_orders"]
     assert not stack.mssql_exec(
         "bench_cdc", "SELECT 1 FROM sys.columns WHERE object_id = OBJECT_ID('dbo.orders') AND name = 'loyalty_tier'"
     )
+
+    outcomes = {}
+    for a, d in dirs.items():
+        for f in ("summary.json", "latencies.csv", "rtt.csv", "cu_timeline.csv", "workload.log", "notes.md"):
+            assert (d / f).exists(), (a, f)
+        s = json.loads((d / "summary.json").read_text())
+        for k in (
+            "arch",
+            "run_id",
+            "started_utc",
+            "ended_utc",
+            "capture",
+            "pollinginterval_s",
+            "lakebase_project",
+            "harness_version",
+            "rtt_ms",
+            "host",
+            "profiles",
+            "cost",
+            "variant",
+            "capture_state",
+            "group",
+        ):
+            assert k in s, (a, k)
+        assert s["status"] == "complete" and s["pollinginterval_s"] == 5 and s["variant"] == "pi5"
+        assert s["captured_by"] == "cdc_capture_job" and s["capture_agent"] == "cdc_capture_job"
+        assert s["capture_state_end"]["captured_by"] == "cdc_capture_job"
+        assert s["group"]["name"] == "GT" and s["caveats"] == [f"integration-test member {a.lower()}"]
+        assert set(s["rtt_ms"]) == {"p50", "p95", "p99"} and s["rtt_ms"]["p50"] is not None
+        prof = {p["name"]: p for p in s["profiles"]}
+        # profile 7 is moved to the end, after the cold-start profile
+        assert list(prof) == ["idle", "steady", "burst", "hot_row", "deletes", "outage", "coldstart", "schema_change"]
+        for name, p in prof.items():
+            assert {"name", "n", "latency_ms", "throughput_rows_s", "notes"} <= set(p), (a, name)
+            if name != "coldstart":
+                c = p["correctness"]
+                assert c["missing"] == c["extra"] == c["different"] == 0, (a, name, c)
+                assert p["n"] > 0 and p["latency_ms"]["p50"] is not None, (a, name)
+        assert prof["burst"]["burst"]["time_to_last_visible_s"] is not None
+        assert prof["deletes"]["deletes"]["time_to_last_delete_s"] is not None
+        assert prof["outage"]["outage"]["catchup_s"] is not None and prof["outage"]["outage"]["data_lost"] is False
+        assert prof["outage"]["latency_ms"]["max"] > 3000
+        sc = prof["schema_change"]["schema_change"]
+        assert sc["capture_instance_v2"] == "dbo_orders_v2" and sc["mirrored_from"]["capture_instance"] == "dbo_orders"
+        assert sc["restore"]["verify"]["ok"] is True, sc["restore"]
+        assert [x["step"] for x in sc["restore"]["steps"]] == [
+            "add_column",
+            "enable_capture_instance",
+            "disable_capture_instance",
+            "drop_column",
+            "verify",
+        ]
+        outcomes[a] = sc["outcome"]
+        assert prof["coldstart"]["coldstart"]["status"] == "n/a"
+        lat = read_csv((d / "latencies.csv").read_text())
+        assert {r["profile"] for r in lat} >= {"idle", "steady_50", "steady_200", "burst", "outage", "schema_change"}
+        assert "rate_accuracy_pct" in (d / "workload.log").read_text()
+    assert outcomes == {"ITESTA": "not_propagated_pipeline_ok", "ITESTB": "propagated_automatically"}
+    tables = {
+        t["table"]: t
+        for t in json.loads((dirs["ITESTA"] / "summary.json").read_text())["profiles"][-1]["correctness"]["tables"]
+    }
+    assert tables["orders"]["columns_missing_in_target"] == ["loyalty_tier"]
+    # the two members measured the same workload at the same time with their own probes
+    a_ids = {r["probe_id"] for r in read_csv((dirs["ITESTA"] / "latencies.csv").read_text())}
+    b_ids = {r["probe_id"] for r in read_csv((dirs["ITESTB"] / "latencies.csv").read_text())}
+    assert a_ids and b_ids and not (a_ids & b_ids)

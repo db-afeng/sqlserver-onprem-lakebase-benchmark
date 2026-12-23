@@ -1,13 +1,43 @@
-# sqllb-bench arch config template. Copy to <state>/archs/<ARCH>/arch.yaml (and commit a copy in the arch's PR).
+# sqllb-bench harness config template. Install as <state>/archs/<ARCH>/harness.yaml (commit a copy in the arch's PR)
+# and check it with: <state>/tools/validate-harness-config.sh <state>/archs/<ARCH>/harness.yaml
+# Schema + field reference: <state>/tools/harness-config-schema.md. Unknown keys are errors (typos fail).
 # Every credential is a *reference* ({value|env|secret,key}); never put a secret value in this file.
 # Resolution order: value -> process env / main checkout .env (Mac) -> AWS Secrets Manager (ECS probe task).
 arch: x2                      # d2 | d3 | d4 | d5 | x1 | x2 | x3 (lowercase id)
 capture: cdc                  # cdc -> source DB bench_cdc ; ct -> bench_ct (D2)
+capture_agent: null           # null = from capture (cdc -> cdc_capture_job, ct -> change_tracking); X3: log_reader_agent
 description: Debezium Server (ECS, JDBC sink) -> Lakebase
 databricks_profile: sqlserver-lakebase
 aws_profile: aws-sandbox-field-eng_databricks-sandbox-admin
 region: us-west-2
 check_nlb_health: false       # true for D2 (LFC reaches SQL Server through the NLB)
+
+caveats:                      # plain-language caveats; copied into summary.json and the results page
+  - Debezium Server JDBC sink has weaker delivery semantics than Kafka Connect; target writes are idempotent upserts.
+
+# The tuned knob: the whole suite runs once per variant, in this order; results go to <run_id>-<variant>/.
+# Omit for the default: CDC capture job -> {pi5: {pollinginterval_s: 5}, pi1: {pollinginterval_s: 1}} (set by the
+# harness itself); CT / Log Reader Agent -> {default: {}}. Profile 7 runs only in the LAST variant.
+variants:
+  pi5: {pollinginterval_s: 5, description: CDC capture job pollinginterval 5 s (default)}
+  pi1: {pollinginterval_s: 1, description: CDC capture job pollinginterval 1 s (tuned)}
+  # Examples: X3   x3-lowlat: {env: {X3_VARIANT: lowlat}}
+  #                x3-batch:  {env: {X3_VARIANT: batch}, commands: [[stop], [prepare], [start]]}
+  #           D2   default: {commands: [[runmode, default]]}
+  #                speed:   {commands: [[runmode, speed]], reset_commands: [[runmode, default]]}
+
+pre_run: []                   # hooks before control.sh start, e.g. X3: [[prepare]]; a list = control.sh args,
+post_run: []                  # or {exec: [script, args...], timeout_s, check}. post_run runs after stop, also on failure
+
+# group:                      # only G1 members (D3, D4, X1): measured together against one capture
+#   name: G1
+#   members: [d3, d4, x1]
+#   shared: [CAPTURE-MSK]     # started before the members, never stopped as "another architecture"
+
+metrics:                      # optional CloudWatch metrics summarised per profile (avg/max/min) into summary.json
+  cloudwatch: []
+  # - {namespace: AWS/DMS, name: CDCLatencyTarget, stat: Average, period_s: 60,
+  #    dimensions: {ReplicationInstanceIdentifier: sqllb-bench-x3, ReplicationTaskIdentifier: "${X3_TASK_ID}"}}
 
 source:
   host: 172.28.0.10           # as seen by the ECS probe agent (Mesh route)
@@ -43,8 +73,8 @@ control:
   script: null                # null -> <state>/archs/<ARCH>/control.sh
   outage_start: [stop]        # args for control.sh that cut the apply path (profile 6, cold-start fallback)
   outage_end: [start]
-  schema_change_hook: null    # e.g. [schema-change] if the arch needs manual steps after ALTER TABLE
-  schema_revert_hook: null
+  schema_change_hook: null    # arch-specific steps AFTER the harness hook (ADD COLUMN + capture instance dbo_orders_v2)
+  schema_revert_hook: null    # arch-specific steps after the harness restore (runs in the teardown)
   start_timeout_s: 1800
   stop_timeout_s: 900
 
@@ -69,7 +99,7 @@ profiles:                     # contract §4 minimums are the defaults; shorten 
   hot_row: {rate: 200, rows: 10, duration_s: 300}
   deletes: {rows: 10000, batch: 1000}
   outage: {rate: 100, warmup_s: 60, outage_s: 600, post_restore_s: 300}
-  schema_change: {rate: 100, pre_s: 60, post_s: 300, column: loyalty_tier, revert: true}
+  schema_change: {rate: 100, pre_s: 60, post_s: 300, column: loyalty_tier, revert: true}   # last variant only
   coldstart: {max_idle_wait_s: 1200, raw_samples: 3, e2e_samples: 1, stop_apply_if_never_suspends: true}
 
 reconcile:

@@ -1,32 +1,42 @@
-"""``sqllb-bench run``: the run protocol (execution contract §5) and the eight profiles (§4).
+"""``sqllb-bench run``: the run protocol (execution contract §5, §9) and the eight profiles (§4).
 
-1. Refuse if <state>/RUN_IN_PROGRESS exists, else create it (arch, run_id, start time, agent title).
-2. control.sh stop for every other registered architecture, then control.sh start for this one.
-3. Check the shared path: probe agent preflight (tunnel RTT samples, SELECT 1 through the Mesh route,
-   a Lakebase query) and NLB target health when the arch reaches SQL Server through the NLB.
-4. Profiles 1-8 (both polling intervals for CDC architectures unless one is given), reconciling after each.
-5. Cost for the run window, results (§6), control.sh stop for this arch, remove the marker.
-6. On any failure: still stop this arch, stop the probe task, remove the marker, write FAILED.md.
+1. Refuse if <state>/RUN_IN_PROGRESS exists, else create it (arch or group, run_id, start time, agent title).
+2. ``control.sh stop`` for every other registered architecture/component. A group run (G1 = D3, D4, X1) keeps
+   its members and its ``shared`` components (CAPTURE-MSK) and starts the shared components first.
+3. ``pre_run`` hooks, then ``control.sh start`` for each member.
+4. For each selected **variant** (the tuned knob; CDC default ``pi5`` then ``pi1``): variant commands, the CDC
+   capture-job pollinginterval if the variant sets one, the **capture-state gate** (msdb.dbo.cdc_jobs and the
+   replication state are recorded in summary.json; a run captured by the CDC capture job fails fast if
+   bench_cdc is published or the capture job is missing), probe agent preflight (RTT, SELECT 1 through the
+   Mesh route, a Lakebase query; NLB health for D2), the profiles with reconcile after each, cost, results.
+   Profile 7 runs only in the last declared variant, as its last profile (once for a whole group).
+5. Teardown, always (also after a failure): ``control.sh stop`` for each member, then the shared components;
+   the harness-owned schema-change restore if profile 7 ran (after the arch is stopped); ``post_run`` hooks;
+   the end-of-run capture state; marker removed. A failure writes FAILED.md with the stage and cause.
 
-Each polling interval is its own result directory: ``<state>/results/<ARCH>/<run_id>-pi<N>/`` (CT archs: no
-suffix), because summary.json records exactly one ``pollinginterval_s``.
+A group run measures all members at the same time: one workload, one probe agent per member (each with its own
+target), results per member under ``<state>/results/<ARCH>/<run_id>[-<variant>]/``.
 """
 
 from __future__ import annotations
 
+import copy
 import json
+import os
 import shutil
 import time
 import traceback
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
 from . import harness_version
+from .capture import SchemaChange, check_capture_state, read_capture_state
 from .clock import fmt_utc, parse_utc, utcnow
-from .config import ArchConfig
+from .config import ArchConfig, GroupConfig, HookSpec, VariantSpec, as_hook, plan_profiles, validate_group
 from .control import ControlError, registered_archs, run_control
 from .creds import DEFAULT_ENV_FILE, Resolver
 from .db import mssql_connect, pg_connect, source_params, target_params
@@ -42,13 +52,15 @@ from .workload import SourceWriters, Workload, WorkloadLog
 
 @dataclass
 class RunOptions:
-    pollinginterval: int | None = None  # None: CDC runs both 5 and 1; CT runs once
+    variants: list[str] | None = None  # subset of the declared variants (default: all, in declared order)
+    pollinginterval: int | None = None  # select the variant(s) whose pollinginterval_s equals this
     profiles: list[str] = field(default_factory=list)
     agent_title: str = "sqllb-bench run"
     run_id: str | None = None
     runner_kind: str | None = None  # override cfg.runner.kind
     env_file: Path | None = None
     stop_others: bool = True
+    partial_group: bool = False
 
 
 class RunAborted(RuntimeError):
@@ -74,13 +86,50 @@ class Logger:
                 fh.write(line + "\n")
 
 
+def select_variants(declared: dict[str, VariantSpec], names: list[str] | None, pi: int | None) -> list[str]:
+    order = list(declared)
+    if names:
+        unknown = [n for n in names if n not in declared]
+        if unknown:
+            raise ValueError(f"unknown variant(s) {unknown}; declared: {order}")
+        chosen = [n for n in order if n in names]
+    else:
+        chosen = order
+    if pi is not None:
+        chosen = [n for n in chosen if declared[n].pollinginterval_s == pi]
+        if not chosen:
+            raise ValueError(
+                f"no variant with pollinginterval_s={pi} (declared: "
+                f"{ {n: v.pollinginterval_s for n, v in declared.items()} })"
+            )
+    return chosen
+
+
+def parallel[T](items: list[T], fn: Callable[[T], Any]) -> list[Any]:
+    """Run fn over items concurrently; re-raise the first failure after all have finished."""
+    if len(items) == 1:
+        return [fn(items[0])]
+    with ThreadPoolExecutor(max_workers=len(items)) as ex:
+        futs = [ex.submit(fn, it) for it in items]
+        results, first_exc = [], None
+        for f in futs:
+            try:
+                results.append(f.result())
+            except BaseException as exc:
+                results.append(None)
+                first_exc = first_exc or exc
+    if first_exc:
+        raise first_exc
+    return results
+
+
 # ------------------------------------------------------------------------------------- orchestrator ---
 
 
 class RunOrchestrator:
     def __init__(
         self,
-        cfg: ArchConfig,
+        cfgs: ArchConfig | list[ArchConfig],
         opts: RunOptions,
         *,
         state: Path,
@@ -89,121 +138,260 @@ class RunOrchestrator:
         runner_factory: Callable[[str], ProbeRunner] | None = None,
         echo: Callable[[str], None] | None = print,
     ) -> None:
-        self.cfg = cfg
+        self.cfgs = [cfgs] if isinstance(cfgs, ArchConfig) else list(cfgs)
         self.opts = opts
+        self.group: GroupConfig | None = validate_group(self.cfgs, opts.partial_group)
+        self.lead = self.cfgs[0]
+        self.label = self.group.name if self.group else self.lead.arch_upper
+        self.declared = list(self.lead.resolved_variants())
+        self.selected = select_variants(self.lead.resolved_variants(), opts.variants, opts.pollinginterval)
         self.state = state
         self.resolver = resolver or Resolver(env_file=opts.env_file or DEFAULT_ENV_FILE)
         self.manager_factory = manager_factory
         self.runner_factory = runner_factory
         self.echo = echo
         self.base_run_id = opts.run_id or new_run_id()
-        self.log = Logger(state / "logs" / f"run-{cfg.arch_upper}-{self.base_run_id}.log", echo)
+        self.log = Logger(state / "logs" / f"run-{self.label}-{self.base_run_id}.log", echo)
         self.current: SubRun | None = None
         self.completed: list[Path] = []
+        self.schema_change: SchemaChange | None = None  # pending harness-owned restore
+        self.schema_change_dirs: list[Path] = []
+        self.teardown_errors: list[str] = []
+
+    @property
+    def cfg(self) -> ArchConfig:
+        return self.lead
 
     @property
     def runner_kind(self) -> str:
-        return self.opts.runner_kind or self.cfg.runner.kind
+        return self.opts.runner_kind or self.lead.runner.kind
 
-    def intervals(self) -> list[int | None]:
-        if self.cfg.capture == "ct":
-            return [None]
-        if self.opts.pollinginterval is not None:
-            return [self.opts.pollinginterval]
-        return [5, 1]
+    def env_for(self, cfg: ArchConfig, run_id: str, variant: str) -> dict[str, str]:
+        spec = cfg.resolved_variants()[variant]
+        return {
+            "SQLLB_STATE_DIR": str(self.state),
+            "SQLLB_RUN_ID": run_id,
+            "SQLLB_ARCH": cfg.arch_upper,
+            "SQLLB_VARIANT": variant,
+            **spec.env,
+        }
 
-    def control_env(self, run_id: str) -> dict[str, str]:
-        return {"SQLLB_STATE_DIR": str(self.state), "SQLLB_RUN_ID": run_id}
+    def run_hook(self, cfg: ArchConfig, hook: HookSpec, env: dict[str, str], log: Callable[[str], None]) -> str:
+        h = as_hook(hook)
+        if h.control is not None:
+            res = run_control(
+                cfg.control_script(self.state),
+                h.control,
+                arch=cfg.arch_upper,
+                timeout_s=h.timeout_s,
+                env=env,
+                log=log,
+                check=h.check,
+            )
+            return res.output
+        assert h.exec_ is not None
+        argv = list(h.exec_)
+        base = self.state / "archs" / cfg.arch_upper
+        if not os.path.isabs(argv[0]) and (base / argv[0]).exists():
+            argv[0] = str(base / argv[0])
+        import subprocess  # noqa: PLC0415
+
+        proc = subprocess.run(
+            argv,
+            capture_output=True,
+            text=True,
+            timeout=h.timeout_s,
+            check=False,
+            env={**os.environ, **env},
+            cwd=str(base) if base.is_dir() else None,
+        )
+        out = (proc.stdout or "") + (("\n" + proc.stderr) if proc.stderr else "")
+        log(f"hook {cfg.arch_upper} exec {' '.join(h.exec_)} rc={proc.returncode}")
+        if h.check and proc.returncode != 0:
+            raise ControlError(f"{cfg.arch_upper}: hook {' '.join(h.exec_)} failed rc={proc.returncode}: {out[-2000:]}")
+        return out
+
+    def _shared_script(self, name: str) -> Path:
+        return self.state / "archs" / name / "control.sh"
 
     def execute(self) -> int:
         marker = RunMarker(self.state)
-        marker.acquire(self.cfg.arch_upper, self.base_run_id, self.opts.agent_title)  # raises MarkerExists
-        self.log(f"marker acquired: arch={self.cfg.arch_upper} run_id={self.base_run_id}")
-        own = self.cfg.control_script(self.state)
-        own_started = False
+        marker.acquire(self.label, self.base_run_id, self.opts.agent_title)  # raises MarkerExists
+        self.log(f"marker acquired: {self.label} run_id={self.base_run_id} variants={self.selected}")
+        first = self.selected[0]
+        started: list[ArchConfig] = []
+        shared_started: list[str] = []
+        pre_started = False
         rc = 0
+        base_env = {"SQLLB_STATE_DIR": str(self.state), "SQLLB_RUN_ID": self.base_run_id}
         try:
+            members = {c.arch_upper for c in self.cfgs}
+            shared = list(self.group.shared) if self.group else []
+            own_scripts = {c.control_script(self.state).resolve() for c in self.cfgs}
             if self.opts.stop_others:
                 for arch, script in registered_archs(self.state).items():
-                    if arch == self.cfg.arch_upper or script.resolve() == own.resolve():
+                    if arch in members or arch in shared or script.resolve() in own_scripts:
                         continue
                     run_control(
                         script,
                         ["stop"],
                         arch=arch,
-                        timeout_s=self.cfg.control.stop_timeout_s,
-                        env=self.control_env(self.base_run_id),
+                        timeout_s=self.lead.control.stop_timeout_s,
+                        env=base_env,
                         log=self.log,
                     )
-            own_started = True  # from here on, always try to stop it
-            run_control(
-                own,
-                ["start"],
-                arch=self.cfg.arch_upper,
-                timeout_s=self.cfg.control.start_timeout_s,
-                env=self.control_env(self.base_run_id),
-                log=self.log,
-            )
-            for pi in self.intervals():
-                run_id = self.base_run_id if pi is None else f"{self.base_run_id}-pi{pi}"
-                self.current = SubRun(self, run_id, pi)
+            for name in shared:
+                shared_started.append(name)
+                run_control(
+                    self._shared_script(name),
+                    ["start"],
+                    arch=name,
+                    timeout_s=self.lead.control.start_timeout_s,
+                    env=base_env,
+                    log=self.log,
+                )
+            pre_started = True  # from here on post_run hooks always run
+            for c in self.cfgs:
+                for h in c.pre_run:
+                    self.run_hook(c, h, self.env_for(c, self.base_run_id, first), self.log)
+            for c in self.cfgs:
+                started.append(c)  # from here on, always try to stop it
+                run_control(
+                    c.control_script(self.state),
+                    ["start"],
+                    arch=c.arch_upper,
+                    timeout_s=c.control.start_timeout_s,
+                    env=self.env_for(c, self.base_run_id, first),
+                    log=self.log,
+                )
+            for vname in self.selected:
+                self.current = SubRun(self, vname)
                 self.current.execute()
-                self.completed.append(self.current.dir)
+                self.completed += [m.dir for m in self.current.members]
                 self.current = None
-            run_control(
-                own,
-                ["stop"],
-                arch=self.cfg.arch_upper,
-                timeout_s=self.cfg.control.stop_timeout_s,
-                env=self.control_env(self.base_run_id),
-                log=self.log,
-            )
-            own_started = False
-            self.log("run complete")
+            self.log("profiles complete")
         except BaseException as exc:
             rc = 130 if isinstance(exc, KeyboardInterrupt) else 1
             self.log(f"run FAILED: {type(exc).__name__}: {exc}")
             self._write_failed(exc)
         finally:
-            if self.current is not None:
-                self.current.cleanup()
-            if own_started:
-                try:
-                    run_control(
-                        own,
-                        ["stop"],
-                        arch=self.cfg.arch_upper,
-                        timeout_s=self.cfg.control.stop_timeout_s,
-                        env=self.control_env(self.base_run_id),
-                        log=self.log,
-                    )
-                except Exception as exc:
-                    self.log(f"cleanup: control.sh stop failed: {exc}")
-                    self._append_failed(f"Cleanup: `control.sh stop` for {self.cfg.arch_upper} failed: {exc}")
+            self._teardown(started, shared_started, pre_started, first)
+            if self.teardown_errors:
+                rc = rc or 1
+                for line in self.teardown_errors:
+                    self._append_failed(line)
             removed = marker.release(self.base_run_id)
             self.log(f"marker {'removed' if removed else 'not owned / already gone'}")
         return rc
 
-    def _failed_dir(self) -> Path:
+    def _teardown(self, started: list[ArchConfig], shared_started: list[str], pre_started: bool, first: str) -> None:
         if self.current is not None:
-            return self.current.dir
-        d = self.state / "results" / self.cfg.arch_upper / self.base_run_id
-        d.mkdir(parents=True, exist_ok=True)
-        return d
+            self.current.cleanup()
+        for c in reversed(started):
+            try:
+                run_control(
+                    c.control_script(self.state),
+                    ["stop"],
+                    arch=c.arch_upper,
+                    timeout_s=c.control.stop_timeout_s,
+                    env=self.env_for(c, self.base_run_id, first),
+                    log=self.log,
+                )
+            except Exception as exc:
+                self.teardown_errors.append(f"Teardown: `control.sh stop` for {c.arch_upper} failed: {exc}")
+        for name in reversed(shared_started):
+            try:
+                run_control(
+                    self._shared_script(name),
+                    ["stop"],
+                    arch=name,
+                    timeout_s=self.lead.control.stop_timeout_s,
+                    env={"SQLLB_STATE_DIR": str(self.state), "SQLLB_RUN_ID": self.base_run_id},
+                    log=self.log,
+                )
+            except Exception as exc:
+                self.teardown_errors.append(f"Teardown: `control.sh stop` for shared {name} failed: {exc}")
+        self._restore_schema(first)
+        if pre_started:
+            for c in self.cfgs:
+                for h in c.post_run:
+                    try:
+                        self.run_hook(c, h, self.env_for(c, self.base_run_id, self.selected[-1]), self.log)
+                    except Exception as exc:
+                        self.teardown_errors.append(f"Teardown: post_run hook for {c.arch_upper} failed: {exc}")
+        self._record_capture_end()
+
+    def _admin_connect(self) -> Callable[[], Any]:
+        params = source_params(
+            self.lead, self.resolver, side="local", database="master", admin=True, appname="sqllb-capture"
+        )
+        return lambda: mssql_connect(params, autocommit=True)
+
+    def _restore_schema(self, first: str) -> None:
+        sc = self.schema_change
+        if sc is None or not (sc.applied or sc.v2_created):
+            return
+        if not self.lead.profiles.schema_change.revert:
+            self.teardown_errors.append("schema_change.revert is false: the source still has the schema change")
+            return
+        try:
+            res = sc.restore()
+            self.log(f"schema change restored: {json.dumps(res.get('verify'))}")
+            if not (res.get("verify") or {}).get("ok"):
+                self.teardown_errors.append(f"schema-change restore verification failed: {res.get('verify')}")
+            for c in self.cfgs:
+                if c.control.schema_revert_hook:
+                    self.run_hook(c, c.control.schema_revert_hook, self.env_for(c, self.base_run_id, first), self.log)
+        except Exception as exc:
+            res = {"error": f"{type(exc).__name__}: {exc}"}
+            self.teardown_errors.append(f"schema-change restore failed: {exc}; run `sqllb-bench schema-restore`")
+        res["steps"] = sc.log
+
+        def patch(summary: dict[str, Any]) -> None:
+            _set_profile_field(summary, "schema_change", "restore", res)
+
+        for d in self.schema_change_dirs:
+            _patch_summary(d, patch)
+
+    def _record_capture_end(self) -> None:
+        try:
+            conn = self._admin_connect()()
+            try:
+                st = read_capture_state(conn, self.lead.source.cdc_database, self.lead.source.ct_database)
+            finally:
+                conn.close()
+        except Exception as exc:
+            st = {"error": f"{type(exc).__name__}: {exc}"}
+        dirs = list(self.completed) or ([m.dir for m in self.current.members] if self.current else [])
+        for d in dirs:
+            _patch_summary(d, lambda s: s.__setitem__("capture_state_end", st))
+
+    def _failed_dirs(self) -> list[Path]:
+        if self.current is not None:
+            return [m.dir for m in self.current.members]
+        if self.completed:
+            return self.completed[-len(self.cfgs) :]
+        out = []
+        for c in self.cfgs:
+            d = self.state / "results" / c.arch_upper / self.base_run_id
+            d.mkdir(parents=True, exist_ok=True)
+            out.append(d)
+        return out
 
     def _write_failed(self, exc: BaseException) -> None:
-        d = self._failed_dir()
         tb = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))[-6000:]
         stage = self.current.stage if self.current else "setup"
+        done = [p.name for p in self.completed] or "none"
         text = (
-            f"# FAILED: {self.cfg.arch_upper} run {self.base_run_id}\n\n"
+            f"# FAILED: {self.label} run {self.base_run_id}\n\n"
             f"- When: {fmt_utc(utcnow())}\n- Stage: {stage}\n- Cause: `{type(exc).__name__}: {exc}`\n"
-            f"- Completed sub-runs: {[p.name for p in self.completed] or 'none'}\n\n"
-            "Cleanup performed: probe task stopped, own architecture stopped via control.sh, run marker removed "
-            "(see run log for any cleanup errors).\n\n"
+            f"- Variants selected: {self.selected}; completed result dirs: {done}\n\n"
+            "Cleanup performed: probe tasks stopped, architecture(s) stopped via control.sh, schema change restored "
+            "if profile 7 had started, post_run hooks run, run marker removed (see run log for cleanup errors).\n\n"
             f"```\n{tb}\n```\n"
         )
-        (d / "FAILED.md").write_text(text, encoding="utf-8")
+        for d in self._failed_dirs():
+            (d / "FAILED.md").write_text(text, encoding="utf-8")
         if self.current is not None:
             try:
                 self.current.write_partial(status="failed", error=f"{type(exc).__name__}: {exc}")
@@ -211,64 +399,67 @@ class RunOrchestrator:
                 self.log(f"could not write partial summary: {e2}")
 
     def _append_failed(self, line: str) -> None:
-        p = self._failed_dir() / "FAILED.md"
-        with p.open("a", encoding="utf-8") as fh:
-            fh.write(f"\n- {line}\n")
+        for d in self._failed_dirs():
+            p = d / "FAILED.md"
+            if not p.exists():
+                p.write_text(f"# FAILED (teardown): {self.label} run {self.base_run_id}\n", encoding="utf-8")
+            with p.open("a", encoding="utf-8") as fh:
+                fh.write(f"\n- {line}\n")
 
 
-# --------------------------------------------------------------------------------------------- sub-run ---
+def _patch_summary(d: Path, fn: Callable[[dict[str, Any]], None]) -> None:
+    p = d / "summary.json"
+    if not p.exists():
+        return
+    s = json.loads(p.read_text())
+    fn(s)
+    write_json(p, s)
 
 
-class SubRun:
-    """One full pass of the selected profiles at one polling interval."""
+def _set_profile_field(s: dict[str, Any], profile: str, key: str, value: Any) -> None:
+    for p in s.get("profiles", []):
+        if p.get("name") == profile:
+            p.setdefault(profile, {})[key] = value
 
-    def __init__(self, orch: RunOrchestrator, run_id: str, pollinginterval: int | None) -> None:
-        self.o = orch
-        self.cfg = orch.cfg
-        self.run_id = run_id
-        self.pi = pollinginterval
-        self.dir = orch.state / "results" / self.cfg.arch_upper / run_id
+
+# --------------------------------------------------------------------------------------------- members ---
+
+
+class Member:
+    """One architecture inside a sub-run: its own target, probe agent, CU timeline and result directory."""
+
+    def __init__(self, sr: SubRun, cfg: ArchConfig, index: int) -> None:
+        self.sr = sr
+        self.cfg = cfg
+        self.index = index
+        self.arch = cfg.arch
+        self.dir = sr.o.state / "results" / cfg.arch_upper / sr.run_id
         if self.dir.exists() and any(self.dir.iterdir()):
             raise RunAborted(f"results dir {self.dir} already exists and is not empty")
         self.dir.mkdir(parents=True, exist_ok=True)
-        self.log = Logger(self.dir / "run.log", orch.echo)
-        self.stage = "init"
-        self.started_utc = fmt_utc(utcnow())
-        self.ended_utc = ""
-        self.entries: list[dict[str, Any]] = []
-        self.extra_notes: list[str] = []
-        self.summary: dict[str, Any] = {}
+        self.log = Logger(self.dir / "run.log", sr.o.echo)
+        self.env = sr.o.env_for(cfg, sr.run_id, sr.variant)
         self.manager: Any = None
         self.timeline: Any = None
         self.runner: ProbeRunner | None = None
         self.session: SessionHandle | None = None
-        self.workload: Workload | None = None
-        self.writers: SourceWriters | None = None
-        self.pi_actual: int | None = None
         self.target_host: str | None = None
         self.preflight: dict[str, Any] = {}
         self.lakebase_config: dict[str, Any] = {}
-        self._cleaned = False
+        self.entries: list[dict[str, Any]] = []
+        self.extra_notes: list[str] = []
+        self.rtt: dict[str, Any] = {}
+        self.ended_utc = ""
 
-    # -- connections ---------------------------------------------------------------------------------
-    def src_connect(self, database: str, admin: bool = False) -> Callable[[], Any]:
-        params = source_params(
-            self.cfg, self.o.resolver, side="local", database=database, admin=admin, appname="sqllb-workload"
-        )
-        return lambda: mssql_connect(params, autocommit=True)
-
+    # connections
     def tgt_connect(self) -> Callable[[], Any]:
-        params = target_params(self.cfg, self.o.resolver, host=self.target_host, appname="sqllb-reconcile")
+        params = target_params(self.cfg, self.sr.o.resolver, host=self.target_host, appname="sqllb-reconcile")
         return lambda: pg_connect(params)
-
-    def new_writers(self) -> SourceWriters:
-        dbs = [self.cfg.source.cdc_database, self.cfg.source.ct_database]
-        return SourceWriters({db: self.src_connect(db) for db in dbs})
 
     def reconciler(self) -> Reconciler:
         t = self.cfg.target
         return Reconciler(
-            self.src_connect(self.cfg.source_database),
+            self.sr.src_connect(self.cfg.source_database),
             self.tgt_connect(),
             source_schema=self.cfg.source.db_schema,
             target_schema=t.db_schema,
@@ -280,14 +471,16 @@ class SubRun:
             log=self.log,
         )
 
-    # -- agent control -------------------------------------------------------------------------------
-    def phase(self, label: str, *, probing: bool = True, lakebase_connected: bool = True) -> None:
+    # agent
+    def set_phase(self, label: str, *, probing: bool = True, lakebase_connected: bool = True) -> None:
         assert self.session is not None
         self.session.set(phase=label, probing=probing, lakebase_connected=lakebase_connected)
         self.log(f"phase -> {label} (probing={probing}, lakebase_connected={lakebase_connected})")
 
+    def alive(self) -> bool:
+        return self.runner is not None and self.runner.alive()
+
     def sync(self, timeout_s: float = 60) -> dict[str, Any]:
-        """Wait until the agent has applied the latest control.json."""
         assert self.session is not None
         want = self.session.control.seq
         deadline = time.monotonic() + timeout_s
@@ -296,51 +489,158 @@ class SubRun:
             if int(st.get("control_seq") or 0) >= want:
                 return st
             if st.get("state") == "FAILED":
-                raise RunAborted(f"probe agent failed: {st.get('error')}")
+                raise RunAborted(f"{self.arch}: probe agent failed: {st.get('error')}")
             if self.runner and not self.runner.alive():
-                raise RunAborted("probe agent exited unexpectedly")
+                raise RunAborted(f"{self.arch}: probe agent exited unexpectedly")
             time.sleep(0.5)
-        raise RunAborted(f"probe agent did not apply control seq {want} within {timeout_s:.0f}s")
+        raise RunAborted(f"{self.arch}: probe agent did not apply control seq {want} within {timeout_s:.0f}s")
 
-    def agent_alive(self) -> bool:
-        return self.runner is not None and self.runner.alive()
+    def command(self, action: Any, **args: Any) -> str:
+        assert self.session is not None
+        return self.session.command(action, **args)
+
+    def wait(self, cid: str, timeout_s: float) -> dict[str, Any]:
+        assert self.session is not None
+        return self.session.wait_result(cid, timeout_s, alive=self.alive)
 
     def control(self, args: list[str], timeout_s: float | None = None) -> str:
         res = run_control(
-            self.cfg.control_script(self.o.state),
+            self.cfg.control_script(self.sr.o.state),
             args,
             arch=self.cfg.arch_upper,
             timeout_s=timeout_s or self.cfg.control.start_timeout_s,
-            env=self.o.control_env(self.run_id),
+            env=self.env,
             log=self.log,
         )
         return res.output
 
+
+# --------------------------------------------------------------------------------------------- sub-run ---
+
+
+class SubRun:
+    """One full pass of the selected profiles at one variant, for one arch or all members of a group."""
+
+    def __init__(self, orch: RunOrchestrator, variant: str) -> None:
+        self.o = orch
+        self.lead = orch.lead
+        self.variant = variant
+        self.vspec = self.lead.resolved_variants()[variant]
+        self.run_id = orch.base_run_id if len(orch.declared) == 1 else f"{orch.base_run_id}-{variant}"
+        self.stage = "init"
+        self.members = [Member(self, c, i) for i, c in enumerate(orch.cfgs)]
+        requested = orch.opts.profiles or list(_all_profiles())
+        self.profiles, self.skip_reason = plan_profiles(requested, variant, orch.declared)
+        self.started_utc = fmt_utc(utcnow())
+        self.workload: Workload | None = None
+        self.writers: SourceWriters | None = None
+        self.pi_actual: int | None = None
+        self.capture_state: dict[str, Any] = {}
+        self._cleaned = False
+        self.log = (
+            self.members[0].log
+            if len(self.members) == 1
+            else Logger(orch.state / "logs" / f"run-{orch.label}-{self.run_id}.log", orch.echo)
+        )
+
+    @property
+    def cfg(self) -> ArchConfig:
+        return self.lead
+
+    def each(self, fn: Callable[[Member], Any]) -> dict[str, Any]:
+        return dict(zip([m.arch for m in self.members], parallel(self.members, fn), strict=True))
+
+    def src_connect(self, database: str, admin: bool = False) -> Callable[[], Any]:
+        params = source_params(
+            self.lead, self.o.resolver, side="local", database=database, admin=admin, appname="sqllb-workload"
+        )
+        return lambda: mssql_connect(params, autocommit=True)
+
+    def new_writers(self) -> SourceWriters:
+        dbs = [self.lead.source.cdc_database, self.lead.source.ct_database]
+        return SourceWriters({db: self.src_connect(db) for db in dbs})
+
+    def phase(self, label: str, *, probing: bool = True, lakebase_connected: bool = True) -> None:
+        for m in self.members:
+            m.set_phase(label, probing=probing, lakebase_connected=lakebase_connected)
+
+    def sync(self, timeout_s: float = 60) -> None:
+        for m in self.members:
+            m.sync(timeout_s)
+
+    def agent_alive(self) -> bool:
+        return all(m.alive() for m in self.members)
+
     # -- setup ---------------------------------------------------------------------------------------
     def setup(self) -> None:
-        cfg = self.cfg
-        self.stage = "setup:polling-interval"
-        if cfg.capture == "cdc" and self.pi is not None:
-            from .polling import set_polling_interval  # noqa: PLC0415
+        cfg = self.lead
+        self.stage = "setup:variant"
+        for m in self.members:
+            for h in m.cfg.resolved_variants()[self.variant].commands:
+                self.o.run_hook(m.cfg, h, m.env, m.log)
 
-            conn = self.src_connect(cfg.source.cdc_database, admin=True)()
-            try:
-                self.pi_actual = set_polling_interval(conn, self.pi, cfg.source.cdc_database)
-            finally:
-                conn.close()
-            self.log(f"pollinginterval requested={self.pi} in effect={self.pi_actual}")
-            if self.pi_actual != self.pi:
-                raise RunAborted(f"pollinginterval is {self.pi_actual}, wanted {self.pi}")
+        self.stage = "setup:capture"
+        admin = self.o._admin_connect()
+        conn = admin()
+        try:
+            if self.vspec.pollinginterval_s is not None:
+                from .polling import set_polling_interval  # noqa: PLC0415
+
+                self.pi_actual = set_polling_interval(conn, self.vspec.pollinginterval_s, cfg.source.cdc_database)
+                self.log(f"pollinginterval requested={self.vspec.pollinginterval_s} in effect={self.pi_actual}")
+                if self.pi_actual != self.vspec.pollinginterval_s:
+                    raise RunAborted(f"pollinginterval is {self.pi_actual}, wanted {self.vspec.pollinginterval_s}")
+            self.capture_state = read_capture_state(
+                conn, cfg.source.cdc_database, cfg.source.ct_database, cfg.source.db_schema, cfg.source.orders_table
+            )
+        finally:
+            conn.close()
+        if self.pi_actual is None:
+            jobs = [r for r in self.capture_state.get("cdc_jobs", []) if r.get("job_type") == "capture"]
+            self.pi_actual = int(jobs[0]["pollinginterval"]) if jobs else None
+        problems = check_capture_state(
+            self.capture_state,
+            cfg.effective_capture_agent,
+            cfg.source.cdc_database,
+            cfg.source.ct_database,
+            cfg.profiles.schema_change.column,
+            cfg.source.orders_table,
+        )
+        self.log(f"capture state: captured_by={self.capture_state.get('captured_by')} problems={problems}")
+        if problems:
+            raise RunAborted("capture-state gate: " + "; ".join(problems))
 
         self.stage = "setup:lakebase"
+        for m in self.members:
+            self._setup_target(m)
+
+        self.stage = "setup:probe-agent"
+        for m in self.members:
+            self._start_agent(m)
+        self.stage = "setup:preflight"
+        self.each(self._preflight)
+
+        self.stage = "setup:workload"
+        self.writers = self.new_writers()
+        self.workload = Workload(
+            self.writers,
+            schema=cfg.source.db_schema,
+            table=cfg.source.orders_table,
+            batch_interval_ms=cfg.workload.batch_interval_ms,
+            seed=cfg.workload.seed,
+            note_unicode=cfg.workload.note_unicode,
+            log=WorkloadLog(self.members[0].dir / "workload.log"),
+        )
+        self.workload.init_state()
+
+    def _setup_target(self, m: Member) -> None:
+        cfg = m.cfg
         if cfg.target.kind == "lakebase":
             from .lakebase import CuTimeline, LakebaseManager  # noqa: PLC0415
 
-            self.manager = (
-                self.o.manager_factory() if self.o.manager_factory else LakebaseManager(cfg.databricks_profile)
-            )
-            chk = self.manager.check_endpoint(cfg.target.endpoint_name)
-            self.lakebase_config = {
+            m.manager = self.o.manager_factory() if self.o.manager_factory else LakebaseManager(cfg.databricks_profile)
+            chk = m.manager.check_endpoint(cfg.target.endpoint_name)
+            m.lakebase_config = {
                 "endpoint": chk.endpoint,
                 "min_cu": chk.min_cu,
                 "max_cu": chk.max_cu,
@@ -348,33 +648,33 @@ class SubRun:
                 "check": chk.detail,
             }
             if not chk.ok:
-                self.extra_notes.append(f"Lakebase endpoint config differs from the contract: {chk.detail}")
-            self.target_host = cfg.target.host or self.manager.endpoint_host(cfg.target.endpoint_name)
-            self.timeline = CuTimeline(self.manager, cfg.target.endpoint_name, interval_s=5)
-            self.timeline.start()
+                m.extra_notes.append(f"Lakebase endpoint config differs from the contract: {chk.detail}")
+            m.target_host = cfg.target.host or m.manager.endpoint_host(cfg.target.endpoint_name)
+            m.timeline = CuTimeline(m.manager, cfg.target.endpoint_name, interval_s=5)
+            m.timeline.start()
         else:
-            self.target_host = cfg.target.host
+            m.target_host = cfg.target.host
 
-        self.stage = "setup:probe-agent"
+    def _start_agent(self, m: Member) -> None:
+        cfg = m.cfg
         kind = self.o.runner_kind
         if kind == "ecs":
-            outputs = HarnessOutputs.load(cfg.harness_outputs(self.o.state))
+            outputs: HarnessOutputs | None = HarnessOutputs.load(cfg.harness_outputs(self.o.state))
+            assert outputs is not None
             uri = f"s3://{outputs.results_bucket}/sessions/{cfg.arch_upper}/{self.run_id}/"
             store = open_store(uri, region=outputs.region, profile=cfg.aws_profile)
             src_host, src_port = cfg.source.host, cfg.source.port
         else:
             outputs = None
-            sess_dir = self.o.state / "sessions" / cfg.arch_upper / self.run_id
-            uri = f"file://{sess_dir}"
+            uri = f"file://{self.o.state / 'sessions' / cfg.arch_upper / self.run_id}"
             store = open_store(uri)
             src_host, src_port = cfg.source.local_host, cfg.source.local_port
-        assert self.target_host
-        assert cfg.target.user is not None and cfg.target.password is not None
+        assert m.target_host and cfg.target.user is not None and cfg.target.password is not None
         spec = AgentSpec(
             run_id=self.run_id,
             arch=cfg.arch,
             harness_version=harness_version(),
-            probe_id_base=int(time.time()) * 1_000_000,
+            probe_id_base=int(time.time()) * 1_000_000 + m.index * 100_000,
             probe=cfg.probe,
             region=cfg.region,
             source=SourceConn(
@@ -387,7 +687,7 @@ class SubRun:
                 probe_table=cfg.source.probe_table,
             ),
             target=TargetConn(
-                host=self.target_host,
+                host=m.target_host,
                 port=cfg.target.port,
                 database=cfg.target.database,
                 user=cfg.target.user,
@@ -401,32 +701,32 @@ class SubRun:
             control_poll_s=1.0 if kind == "ecs" else 0.2,
             heartbeat_s=5 if kind == "ecs" else 0.5,
         )
-        self.session = SessionHandle(store)
-        self.session.write_spec(spec)
+        m.session = SessionHandle(store)
+        m.session.write_spec(spec)
         if self.o.runner_factory:
-            self.runner = self.o.runner_factory(kind)
+            m.runner = self.o.runner_factory(kind)
         elif kind == "ecs":
             assert outputs is not None
-            self.runner = EcsProbeRunner(outputs, aws_profile=cfg.aws_profile, arch=cfg.arch, run_id=self.run_id)
+            m.runner = EcsProbeRunner(outputs, aws_profile=cfg.aws_profile, arch=cfg.arch, run_id=self.run_id)
         else:
-            self.runner = LocalProbeRunner(self.o.resolver)
-        ref = self.runner.start(uri)
-        self.log(f"probe agent started ({kind}): {ref} session={uri}")
-        if isinstance(self.runner, EcsProbeRunner):
-            self.runner.wait_running(cfg.runner.task_start_timeout_s)
+            m.runner = LocalProbeRunner(self.o.resolver)
+        ref = m.runner.start(uri)
+        m.log(f"probe agent started ({kind}): {ref} session={uri}")
 
-        self.stage = "setup:preflight"
-        st = self.session.wait_state(
-            {"READY", "RUNNING"},
-            timeout_s=cfg.runner.task_start_timeout_s,
-            poll_s=1.0 if kind == "ecs" else 0.2,
-            alive=self.agent_alive,
+    def _preflight(self, m: Member) -> None:
+        cfg = m.cfg
+        assert m.session is not None and m.runner is not None
+        if isinstance(m.runner, EcsProbeRunner):
+            m.runner.wait_running(cfg.runner.task_start_timeout_s)
+        poll = 1.0 if self.o.runner_kind == "ecs" else 0.2
+        st = m.session.wait_state(
+            {"READY", "RUNNING"}, timeout_s=cfg.runner.task_start_timeout_s, poll_s=poll, alive=m.alive
         )
         deadline = time.monotonic() + 120
         while (st.get("rtt_samples_ok") or 0) < 3 and time.monotonic() < deadline:
             time.sleep(1.0)
-            st = self.session.status() or st
-        self.preflight = {
+            st = m.session.status() or st
+        m.preflight = {
             "agent_state": st.get("state"),
             "rtt_samples_ok": st.get("rtt_samples_ok"),
             "rtt_last_ms": st.get("rtt_last_ms"),
@@ -434,25 +734,12 @@ class SubRun:
             "lakebase_query": True,
         }
         if (st.get("rtt_samples_ok") or 0) < 1:
-            raise RunAborted(f"preflight: no successful SELECT 1 from the probe agent: {st}")
+            raise RunAborted(f"{m.arch} preflight: no successful SELECT 1 from the probe agent: {st}")
         if cfg.check_nlb_health:
-            self.preflight["nlb"] = self._nlb_health()
-        self.log(f"preflight ok: {self.preflight}")
+            m.preflight["nlb"] = self._nlb_health(cfg)
+        m.log(f"preflight ok: {m.preflight}")
 
-        self.stage = "setup:workload"
-        self.writers = self.new_writers()
-        self.workload = Workload(
-            self.writers,
-            schema=cfg.source.db_schema,
-            table=cfg.source.orders_table,
-            batch_interval_ms=cfg.workload.batch_interval_ms,
-            seed=cfg.workload.seed,
-            note_unicode=cfg.workload.note_unicode,
-            log=WorkloadLog(self.dir / "workload.log"),
-        )
-        self.workload.init_state()
-
-    def _nlb_health(self) -> dict[str, Any]:
+    def _nlb_health(self, cfg: ArchConfig) -> dict[str, Any]:
         """Target health of the SQL Server NLB (found by the DNS name in the shared-network outputs)."""
         import boto3  # noqa: PLC0415
 
@@ -462,7 +749,7 @@ class SubRun:
             dns = (raw.get("sqlserver_nlb_dns") or {}).get("value")
             if not dns:
                 return {"checked": False, "reason": "no sqlserver_nlb_dns in shared-network outputs"}
-            elb = boto3.Session(profile_name=self.cfg.aws_profile, region_name=self.cfg.region).client("elbv2")
+            elb = boto3.Session(profile_name=cfg.aws_profile, region_name=cfg.region).client("elbv2")
             lbs = [lb for lb in elb.describe_load_balancers()["LoadBalancers"] if lb["DNSName"] == dns]
             if not lbs:
                 return {"checked": False, "reason": f"NLB {dns} not found"}
@@ -481,89 +768,108 @@ class SubRun:
     # -- main ----------------------------------------------------------------------------------------
     def execute(self) -> None:
         self.setup()
-        from .config import parse_profiles  # noqa: PLC0415
-
-        profiles = self.o.opts.profiles or parse_profiles(None)
-        for name in profiles:
+        if self.skip_reason:
+            self.log(f"profiles: {self.profiles} ({self.skip_reason})")
+        for name in self.profiles:
             self.stage = f"profile:{name}"
-            self.log(f"=== profile {name} ===")
-            entry = PROFILES[name](self)
-            if name != "coldstart" or entry.get("reconcile", True):
+            self.log(f"=== profile {name} (variant {self.variant}) ===")
+            by_arch = PROFILES[name](self)
+            reconcile = any(e.pop("reconcile", True) for e in by_arch.values())
+            if reconcile:
                 self.stage = f"reconcile:{name}"
                 self.phase(f"{name}:settle", probing=name != "coldstart")
-                res = self.reconciler().settle_and_reconcile(
-                    settle_timeout_s=self.cfg.reconcile.settle_timeout_s,
-                    poll_s=self.cfg.reconcile.settle_poll_s,
-                )
-                entry["correctness"] = res.correctness()
-                self.log(
-                    f"reconcile {name}: {json.dumps({k: v for k, v in entry['correctness'].items() if k != 'tables'})}"
-                )
-            entry.pop("reconcile", None)
-            if name == "schema_change":
-                schema_revert(self, entry)
-            self.entries.append(entry)
-            self.write_partial(status="running")
+
+                def rec(m: Member) -> dict[str, Any]:
+                    res = m.reconciler().settle_and_reconcile(
+                        settle_timeout_s=m.cfg.reconcile.settle_timeout_s, poll_s=m.cfg.reconcile.settle_poll_s
+                    )
+                    return res.correctness()
+
+                for arch, corr in self.each(rec).items():
+                    by_arch[arch]["correctness"] = corr
+            for m in self.members:
+                m.entries.append(by_arch[m.arch])
+                c = by_arch[m.arch].get("correctness") or {}
+                m.log(f"reconcile {name}: {json.dumps({k: v for k, v in c.items() if k != 'tables'})}")
+                self.write_partial_member(m, status="running")
         self.finish()
+        self.stage = "variant:reset"
+        for m in self.members:
+            for h in m.cfg.resolved_variants()[self.variant].reset_commands:
+                self.o.run_hook(m.cfg, h, m.env, m.log)
 
     def finish(self) -> None:
         self.stage = "collect:probe-agent"
-        assert self.session is not None and self.runner is not None
-        self.session.set(stop=True, probing=False, lakebase_connected=True)
-        try:
-            self.session.wait_state({"DONE", "FAILED"}, timeout_s=self.cfg.probe.drain_timeout_s + 300, alive=None)
-        except TimeoutError as exc:
-            self.extra_notes.append(f"Probe agent did not finish cleanly: {exc}")
-        self.runner.wait_exit(300)
-        self._download_outputs()
-        self.ended_utc = fmt_utc(utcnow())
-        self._stop_timeline()
-        self.stage = "collect:cost"
-        self._post_process()
-        self.summary = self._summary(status="complete")
-        self.summary["cost"], detail = self._cost()
-        write_json(self.dir / "cost_detail.json", detail)
-        write_json(self.dir / "summary.json", self.summary)
-        (self.dir / "notes.md").write_text(notes_markdown(self.summary, self.extra_notes), encoding="utf-8")
+
+        def stop_agent(m: Member) -> None:
+            assert m.session is not None and m.runner is not None
+            m.session.set(stop=True, probing=False, lakebase_connected=True)
+            try:
+                m.session.wait_state({"DONE", "FAILED"}, timeout_s=m.cfg.probe.drain_timeout_s + 300, alive=None)
+            except TimeoutError as exc:
+                m.extra_notes.append(f"Probe agent did not finish cleanly: {exc}")
+            m.runner.wait_exit(300)
+            self._download_outputs(m)
+
+        self.each(stop_agent)
+        ended = fmt_utc(utcnow())
+        for m in self.members:
+            m.ended_utc = ended
+            self._stop_timeline(m)
+        self.stage = "collect:results"
+        shared_log = self.members[0].dir / "workload.log"
+        for m in self.members:
+            if m.index and shared_log.exists():
+                shutil.copy2(shared_log, m.dir / "workload.log")
+            self._post_process(m)
+            self._metrics(m)
+            summary = self._summary(m, status="complete")
+            self.stage = "collect:cost"
+            summary["cost"], detail = self._cost(m)
+            write_json(m.dir / "cost_detail.json", detail)
+            write_json(m.dir / "summary.json", summary)
+            notes = list(m.extra_notes)
+            if self.skip_reason:
+                notes.append(f"Profile 7 skipped in this variant: {self.skip_reason}.")
+            (m.dir / "notes.md").write_text(notes_markdown(summary, notes), encoding="utf-8")
+            m.log(f"results written to {m.dir}")
         self.stage = "done"
         self._cleaned = True
         self._close_writers()
-        self.log(f"results written to {self.dir}")
 
     # -- outputs -------------------------------------------------------------------------------------
-    def _download_outputs(self) -> None:
-        if self.session is None:
+    def _download_outputs(self, m: Member) -> None:
+        if m.session is None:
             return
         for name in ("latencies.csv", "rtt.csv", "events.csv"):
-            text = self.session.store.get_text(name)
+            text = m.session.store.get_text(name)
             if text is not None:
-                (self.dir / name).write_text(text, encoding="utf-8")
-        status = self.session.status()
+                (m.dir / name).write_text(text, encoding="utf-8")
+        status = m.session.status()
         if status:
-            write_json(self.dir / "agent_status.json", status)
+            write_json(m.dir / "agent_status.json", status)
         results = {}
-        for cmd in self.session.control.commands:
-            r = self.session.result(cmd.id)
+        for cmd in m.session.control.commands:
+            r = m.session.result(cmd.id)
             if r:
                 results[cmd.id] = r
         if results:
-            write_json(self.dir / "agent_commands.json", results)
+            write_json(m.dir / "agent_commands.json", results)
 
-    def _stop_timeline(self) -> None:
-        if self.timeline is not None:
-            self.timeline.stop()
-            (self.dir / "cu_timeline.csv").write_text(self.timeline.to_csv(), encoding="utf-8")
-        elif not (self.dir / "cu_timeline.csv").exists():
+    def _stop_timeline(self, m: Member) -> None:
+        if m.timeline is not None:
+            m.timeline.stop()
+            (m.dir / "cu_timeline.csv").write_text(m.timeline.to_csv(), encoding="utf-8")
+        elif not (m.dir / "cu_timeline.csv").exists():
             from .lakebase import cu_timeline_csv  # noqa: PLC0415
 
-            (self.dir / "cu_timeline.csv").write_text(cu_timeline_csv([]), encoding="utf-8")
+            (m.dir / "cu_timeline.csv").write_text(cu_timeline_csv([]), encoding="utf-8")
 
-    def _post_process(self) -> None:
-        lat_rows = read_csv((self.dir / "latencies.csv").read_text() if (self.dir / "latencies.csv").exists() else "")
-        for e in self.entries:
+    def _post_process(self, m: Member) -> None:
+        lat_rows = read_csv((m.dir / "latencies.csv").read_text() if (m.dir / "latencies.csv").exists() else "")
+        for e in m.entries:
             labels = e.pop("labels", [e["name"]])
             ls = latency_stats(lat_rows, labels)
-            e.setdefault("n", ls["n"])
             e["n"] = ls["n"]
             e["latency_ms"] = ls["latency_ms"]
             e["latency_by_op"] = ls["by_op"]
@@ -580,61 +886,84 @@ class SubRun:
                 e["outage"]["data_lost"] = bool((corr.get("missing") or 0) or (corr.get("different") or 0))
             if post.get("kind") == "schema_change" and post.get("altered_utc"):
                 e["schema_change"]["probes_after_change"] = probes_after(lat_rows, labels, post["altered_utc"])
-            if self.timeline is not None and e.get("started_utc") and e.get("ended_utc"):
-                e["cu"] = self.timeline.window(e["started_utc"], e["ended_utc"])
-        rtt_text = (self.dir / "rtt.csv").read_text() if (self.dir / "rtt.csv").exists() else ""
-        self.rtt = rtt_summary_from_csv(rtt_text)
-        cold = next((e for e in self.entries if e["name"] == "coldstart"), None)
-        if cold is not None and self.timeline is not None:
-            scale: dict[str, Any] = {}
-            for e in self.entries:
-                if e["name"] in ("steady", "burst") and e.get("cu"):
-                    scale[e["name"]] = e["cu"]
+            if m.timeline is not None and e.get("started_utc") and e.get("ended_utc"):
+                e["cu"] = m.timeline.window(e["started_utc"], e["ended_utc"])
+        rtt_text = (m.dir / "rtt.csv").read_text() if (m.dir / "rtt.csv").exists() else ""
+        m.rtt = rtt_summary_from_csv(rtt_text)
+        cold = next((e for e in m.entries if e["name"] == "coldstart"), None)
+        if cold is not None and m.timeline is not None:
+            scale = {e["name"]: e["cu"] for e in m.entries if e["name"] in ("steady", "burst") and e.get("cu")}
             cold.setdefault("coldstart", {})["scale_up_down"] = scale or "n/a (steady/burst not run)"
 
-    def _summary(self, status: str, error: str | None = None) -> dict[str, Any]:
+    def _metrics(self, m: Member) -> None:
+        if not m.cfg.metrics.cloudwatch:
+            return
+        from .metrics import collect  # noqa: PLC0415
+
+        windows = {
+            e["name"]: (e["started_utc"], e["ended_utc"])
+            for e in m.entries
+            if e.get("started_utc") and e.get("ended_utc")
+        }
+        try:
+            per, text, errors = collect(m.cfg.metrics.cloudwatch, windows, m.env, m.cfg.region, m.cfg.aws_profile)
+        except Exception as exc:
+            m.extra_notes.append(f"CloudWatch metrics not collected: {type(exc).__name__}: {exc}")
+            return
+        if text:
+            (m.dir / "metrics.csv").write_text(text, encoding="utf-8")
+        for e in m.entries:
+            if e["name"] in per:
+                e["metrics"] = per[e["name"]]
+        m.extra_notes += [f"CloudWatch metric: {err}" for err in errors]
+
+    def _summary(self, m: Member, status: str, error: str | None = None) -> dict[str, Any]:
         s: dict[str, Any] = {
-            "arch": self.cfg.arch_upper,
+            "arch": m.cfg.arch_upper,
             "run_id": self.run_id,
             "status": status,
             "started_utc": self.started_utc,
-            "ended_utc": self.ended_utc or fmt_utc(utcnow()),
-            "capture": self.cfg.capture,
-            "pollinginterval_s": self.pi_actual if self.cfg.capture == "cdc" else None,
-            "pollinginterval_requested_s": self.pi,
-            "lakebase_project": self.cfg.target.lakebase_project,
-            "lakebase_config": self.lakebase_config,
+            "ended_utc": m.ended_utc or fmt_utc(utcnow()),
+            "capture": m.cfg.capture,
+            "capture_agent": m.cfg.effective_capture_agent,
+            "captured_by": self.capture_state.get("captured_by"),
+            "pollinginterval_s": self.pi_actual if m.cfg.capture == "cdc" else None,
+            "variant": self.variant,
+            "variant_spec": self.vspec.model_dump(mode="json", by_alias=True),
+            "variants_declared": self.o.declared,
+            "group": self.o.group.model_dump() if self.o.group else None,
+            "lakebase_project": m.cfg.target.lakebase_project,
+            "lakebase_config": m.lakebase_config,
             "harness_version": harness_version(),
             "probe_runner": self.o.runner_kind,
-            "rtt_ms": getattr(self, "rtt", None) or {"p50": None, "p95": None, "p99": None},
+            "rtt_ms": m.rtt or {"p50": None, "p95": None, "p99": None},
             "host": host_info(),
-            "preflight": self.preflight,
-            "profiles": self.entries,
+            "preflight": m.preflight,
+            "capture_state": self.capture_state,
+            "profiles": m.entries,
+            "profiles_skipped": {"schema_change": self.skip_reason} if self.skip_reason else {},
             "changes": (self.workload.total_changes if self.workload else 0),
+            "caveats": m.cfg.caveats,
         }
         if error:
             s["error"] = error
         return s
 
-    def _cost(self) -> tuple[dict[str, Any], dict[str, Any]]:
+    def _cost(self, m: Member) -> tuple[dict[str, Any], dict[str, Any]]:
         from .cost import collect_cost  # noqa: PLC0415
 
-        cold = next((e for e in self.entries if e["name"] == "coldstart"), None)
+        cold = next((e for e in m.entries if e["name"] == "coldstart"), None)
         suspends = None
         if cold and isinstance(cold.get("coldstart"), dict):
             suspends = (cold["coldstart"].get("suspendability") or {}).get("suspended")
-        probes = sum(int(e.get("n") or 0) for e in self.entries)
+        probes = sum(int(e.get("n") or 0) for e in m.entries)
         changes = (self.workload.total_changes if self.workload else 0) + probes
         try:
             return collect_cost(
-                self.cfg,
-                start_utc=self.started_utc,
-                end_utc=self.ended_utc,
-                changes=changes,
-                suspends=suspends,
+                m.cfg, start_utc=self.started_utc, end_utc=m.ended_utc, changes=changes, suspends=suspends
             )
         except Exception as exc:
-            self.extra_notes.append(f"Cost collection failed: {type(exc).__name__}: {exc}")
+            m.extra_notes.append(f"Cost collection failed: {type(exc).__name__}: {exc}")
             return (
                 {
                     "window_hours": None,
@@ -648,9 +977,12 @@ class SubRun:
                 {},
             )
 
+    def write_partial_member(self, m: Member, status: str, error: str | None = None) -> None:
+        write_json(m.dir / "summary.json", self._summary(m, status, error))
+
     def write_partial(self, status: str, error: str | None = None) -> None:
-        s = self._summary(status, error)
-        write_json(self.dir / "summary.json", s)
+        for m in self.members:
+            self.write_partial_member(m, status, error)
 
     # -- cleanup -------------------------------------------------------------------------------------
     def _close_writers(self) -> None:
@@ -659,31 +991,39 @@ class SubRun:
             self.writers = None
 
     def cleanup(self) -> None:
-        """Best-effort: stop the probe agent, stop the CU timeline, close connections, save what we have."""
+        """Best-effort: stop the probe agents, stop the CU timelines, close connections, save what we have."""
         if self._cleaned:
             return
         self._cleaned = True
-        try:
-            if self.session is not None:
-                self.session.set(stop=True, probing=False)
-        except Exception as exc:
-            self.log(f"cleanup: could not signal agent stop: {exc}")
-        if self.runner is not None:
+        for m in self.members:
             try:
-                if self.runner.wait_exit(60) is None:
-                    self.runner.stop("sqllb-bench run aborted")
-                    self.runner.wait_exit(120)
+                if m.session is not None:
+                    m.session.set(stop=True, probing=False)
             except Exception as exc:
-                self.log(f"cleanup: could not stop probe agent: {exc}")
-        try:
-            self._download_outputs()
-        except Exception as exc:
-            self.log(f"cleanup: could not download agent outputs: {exc}")
-        try:
-            self._stop_timeline()
-        except Exception as exc:
-            self.log(f"cleanup: timeline: {exc}")
+                m.log(f"cleanup: could not signal agent stop: {exc}")
+        for m in self.members:
+            if m.runner is not None:
+                try:
+                    if m.runner.wait_exit(60) is None:
+                        m.runner.stop("sqllb-bench run aborted")
+                        m.runner.wait_exit(120)
+                except Exception as exc:
+                    m.log(f"cleanup: could not stop probe agent: {exc}")
+            try:
+                self._download_outputs(m)
+            except Exception as exc:
+                m.log(f"cleanup: could not download agent outputs: {exc}")
+            try:
+                self._stop_timeline(m)
+            except Exception as exc:
+                m.log(f"cleanup: timeline: {exc}")
         self._close_writers()
+
+
+def _all_profiles() -> list[str]:
+    from .config import PROFILE_ORDER  # noqa: PLC0415
+
+    return list(PROFILE_ORDER)
 
 
 # -------------------------------------------------------------------------------------------- profiles ---
@@ -693,7 +1033,7 @@ def _sleep(sr: SubRun, seconds: float) -> None:
     end = time.monotonic() + seconds
     while time.monotonic() < end:
         if not sr.agent_alive():
-            raise RunAborted("probe agent exited during a profile")
+            raise RunAborted("a probe agent exited during a profile")
         time.sleep(min(1.0, max(0.0, end - time.monotonic())))
 
 
@@ -709,27 +1049,35 @@ def _seconds_between(a: str, b: str) -> float | None:
     return round((parse_utc(b) - parse_utc(a)).total_seconds(), 3)
 
 
-def profile_idle(sr: SubRun) -> dict[str, Any]:
-    p = sr.cfg.profiles.idle
+def _same(sr: SubRun, entry: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    return {m.arch: copy.deepcopy(entry) for m in sr.members}
+
+
+def profile_idle(sr: SubRun) -> dict[str, dict[str, Any]]:
+    p = sr.lead.profiles.idle
     sr.phase("idle")
     t0 = fmt_utc(utcnow())
     _sleep(sr, p.duration_s)
-    return {
-        "name": "idle",
-        "started_utc": t0,
-        "ended_utc": fmt_utc(utcnow()),
-        "throughput_rows_s": 0.0,
-        "notes": f"1 probe/s for {p.duration_s:.0f}s, no workload",
-        "labels": ["idle"],
-    }
+    return _same(
+        sr,
+        {
+            "name": "idle",
+            "started_utc": t0,
+            "ended_utc": fmt_utc(utcnow()),
+            "throughput_rows_s": 0.0,
+            "notes": f"1 probe/s for {p.duration_s:.0f}s, no workload",
+            "labels": ["idle"],
+        },
+    )
 
 
-def profile_steady(sr: SubRun) -> dict[str, Any]:
+def profile_steady(sr: SubRun) -> dict[str, dict[str, Any]]:
     assert sr.workload is not None
-    p = sr.cfg.profiles.steady
+    p = sr.lead.profiles.steady
     t0 = fmt_utc(utcnow())
     phases = []
     total_ops, total_s = 0, 0.0
+    notes: list[str] = []
     for ph in p.phases:
         label = f"steady_{int(ph.rate)}"
         sr.phase(label)
@@ -745,189 +1093,222 @@ def profile_steady(sr: SubRun) -> dict[str, Any]:
             }
         )
         if st.target_rate and st.achieved_rate < 0.95 * st.target_rate:
-            sr.extra_notes.append(f"{label}: workload reached only {st.achieved_rate:.1f} rows/s of {st.target_rate}.")
-    return {
-        "name": "steady",
-        "started_utc": t0,
-        "ended_utc": fmt_utc(utcnow()),
-        "throughput_rows_s": round(total_ops / total_s, 2) if total_s else 0.0,
-        "phases": phases,
-        "labels": [ph["name"] for ph in phases],
-        "notes": "mixed I/U/D " + f"{p.mix.insert}/{p.mix.update}/{p.mix.delete}",
-    }
+            notes.append(f"{label}: workload reached only {st.achieved_rate:.1f} rows/s of {st.target_rate}")
+    return _same(
+        sr,
+        {
+            "name": "steady",
+            "started_utc": t0,
+            "ended_utc": fmt_utc(utcnow()),
+            "throughput_rows_s": round(total_ops / total_s, 2) if total_s else 0.0,
+            "phases": phases,
+            "labels": [ph["name"] for ph in phases],
+            "notes": "; ".join([f"mixed I/U/D {p.mix.insert}/{p.mix.update}/{p.mix.delete}", *notes]),
+        },
+    )
 
 
-def profile_burst(sr: SubRun) -> dict[str, Any]:
-    assert sr.workload is not None and sr.session is not None
-    p = sr.cfg.profiles.burst
+def profile_burst(sr: SubRun) -> dict[str, dict[str, Any]]:
+    assert sr.workload is not None
+    p = sr.lead.profiles.burst
     sr.phase("burst")
     t0 = fmt_utc(utcnow())
     lo, hi = sr.workload.reserve_ids(p.rows)
-    cid = sr.session.command(
-        "watch_count",
-        table="orders",
-        lo=lo,
-        hi=hi,
-        expect=p.rows,
-        mode="eq",
-        timeout_s=p.drain_timeout_s,
-        interval_ms=100,
-    )
+    cids = {
+        m.arch: m.command(
+            "watch_count",
+            table="orders",
+            lo=lo,
+            hi=hi,
+            expect=p.rows,
+            mode="eq",
+            timeout_s=p.drain_timeout_s,
+            interval_ms=100,
+        )
+        for m in sr.members
+    }
     sr.sync()
     info = sr.workload.burst_range(lo, p.rows, tag="burst")
-    res = sr.session.wait_result(cid, p.drain_timeout_s + 120, alive=sr.agent_alive)
+    res = sr.each(lambda m: m.wait(cids[m.arch], p.drain_timeout_s + 120))
     _sleep(sr, p.post_s)
-    ack = _ack_for_db(info, sr.cfg.source_database)
-    t_last = _seconds_between(ack, res.get("satisfied_utc", ""))
-    t_first = _seconds_between(ack, res.get("first_change_utc", ""))
-    notes = f"{p.rows} rows in one transaction per DB"
-    if res.get("satisfied_on_first_poll"):
-        notes += "; WARNING: rows were already visible at the first watch poll (upper bound only)"
-    if not res.get("satisfied"):
-        notes += f"; last row NOT visible within {p.drain_timeout_s:.0f}s (final count {res.get('final_count')})"
-    return {
-        "name": "burst",
-        "started_utc": t0,
-        "ended_utc": fmt_utc(utcnow()),
-        "throughput_rows_s": round(p.rows / t_last, 1) if t_last else None,
-        "burst": {
-            "rows": p.rows,
-            "order_id_range": [lo, hi],
-            "commit_ack_utc": ack,
-            "first_visible_utc": res.get("first_change_utc"),
-            "last_visible_utc": res.get("satisfied_utc"),
-            "time_to_first_visible_s": t_first,
-            "time_to_last_visible_s": t_last,
-            "txn_ms": info["txn_ms"],
-            "watch": res,
-        },
-        "notes": notes,
-        "labels": ["burst"],
-    }
+    ack = _ack_for_db(info, sr.lead.source_database)
+    out = {}
+    for m in sr.members:
+        r = res[m.arch]
+        t_last = _seconds_between(ack, r.get("satisfied_utc", ""))
+        t_first = _seconds_between(ack, r.get("first_change_utc", ""))
+        notes = f"{p.rows} rows in one transaction per DB"
+        if r.get("satisfied_on_first_poll"):
+            notes += "; WARNING: rows were already visible at the first watch poll (upper bound only)"
+        if not r.get("satisfied"):
+            notes += f"; last row NOT visible within {p.drain_timeout_s:.0f}s (final count {r.get('final_count')})"
+        out[m.arch] = {
+            "name": "burst",
+            "started_utc": t0,
+            "ended_utc": fmt_utc(utcnow()),
+            "throughput_rows_s": round(p.rows / t_last, 1) if t_last else None,
+            "burst": {
+                "rows": p.rows,
+                "order_id_range": [lo, hi],
+                "commit_ack_utc": ack,
+                "first_visible_utc": r.get("first_change_utc"),
+                "last_visible_utc": r.get("satisfied_utc"),
+                "time_to_first_visible_s": t_first,
+                "time_to_last_visible_s": t_last,
+                "txn_ms": info["txn_ms"],
+                "watch": r,
+            },
+            "notes": notes,
+            "labels": ["burst"],
+        }
+    return out
 
 
-def profile_hot_row(sr: SubRun) -> dict[str, Any]:
+def profile_hot_row(sr: SubRun) -> dict[str, dict[str, Any]]:
     assert sr.workload is not None
-    p = sr.cfg.profiles.hot_row
+    p = sr.lead.profiles.hot_row
     sr.phase("hot_row")
     t0 = fmt_utc(utcnow())
     lo, hi = sr.workload.reserve_ids(p.rows)
     ids = list(range(lo, hi + 1))
     sr.workload.ensure_rows(ids)
     st = sr.workload.run_rate("hot_row", p.rate, p.duration_s, hot_ids=ids)
-    return {
-        "name": "hot_row",
-        "started_utc": t0,
-        "ended_utc": fmt_utc(utcnow()),
-        "throughput_rows_s": round(st.achieved_rate, 2),
-        "hot_row": {"rows": p.rows, "order_ids": ids, "updates": st.updates, "workload": st.summary()},
-        "notes": f"{p.rate:.0f} updates/s over {p.rows} rows; final-state correctness is the key result",
-        "labels": ["hot_row"],
-    }
+    return _same(
+        sr,
+        {
+            "name": "hot_row",
+            "started_utc": t0,
+            "ended_utc": fmt_utc(utcnow()),
+            "throughput_rows_s": round(st.achieved_rate, 2),
+            "hot_row": {"rows": p.rows, "order_ids": ids, "updates": st.updates, "workload": st.summary()},
+            "notes": f"{p.rate:.0f} updates/s over {p.rows} rows; final-state correctness is the key result",
+            "labels": ["hot_row"],
+        },
+    )
 
 
-def profile_deletes(sr: SubRun) -> dict[str, Any]:
-    assert sr.workload is not None and sr.session is not None
-    p = sr.cfg.profiles.deletes
+def profile_deletes(sr: SubRun) -> dict[str, dict[str, Any]]:
+    assert sr.workload is not None
+    p = sr.lead.profiles.deletes
     sr.phase("deletes")
     t0 = fmt_utc(utcnow())
     lo, hi = sr.workload.reserve_ids(p.rows)
-    seed_cid = sr.session.command(
-        "watch_count",
-        table="orders",
-        lo=lo,
-        hi=hi,
-        expect=p.rows,
-        mode="eq",
-        timeout_s=p.drain_timeout_s,
-        interval_ms=250,
-    )
+    seed = {
+        m.arch: m.command(
+            "watch_count",
+            table="orders",
+            lo=lo,
+            hi=hi,
+            expect=p.rows,
+            mode="eq",
+            timeout_s=p.drain_timeout_s,
+            interval_ms=250,
+        )
+        for m in sr.members
+    }
     sr.sync()
     sr.workload.burst_range(lo, p.rows, tag="delseed")
-    seeded = sr.session.wait_result(seed_cid, p.drain_timeout_s + 120, alive=sr.agent_alive)
-    if not seeded.get("satisfied"):
-        raise RunAborted(f"deletes: seed rows never became visible in the target ({seeded})")
-    cid = sr.session.command(
-        "watch_count",
-        table="orders",
-        lo=lo,
-        hi=hi,
-        expect=0,
-        mode="eq",
-        timeout_s=p.drain_timeout_s,
-        interval_ms=100,
-    )
+    seeded = sr.each(lambda m: m.wait(seed[m.arch], p.drain_timeout_s + 120))
+    missing = [a for a, r in seeded.items() if not r.get("satisfied")]
+    if missing:
+        raise RunAborted(f"deletes: seed rows never became visible in {missing}")
+    cids = {
+        m.arch: m.command(
+            "watch_count",
+            table="orders",
+            lo=lo,
+            hi=hi,
+            expect=0,
+            mode="eq",
+            timeout_s=p.drain_timeout_s,
+            interval_ms=100,
+        )
+        for m in sr.members
+    }
     sr.sync()
     info = sr.workload.delete_range(lo, hi, p.batch)
-    res = sr.session.wait_result(cid, p.drain_timeout_s + 120, alive=sr.agent_alive)
-    t_last = _seconds_between(info["last_ack_utc"], res.get("satisfied_utc", ""))
-    return {
-        "name": "deletes",
-        "started_utc": t0,
-        "ended_utc": fmt_utc(utcnow()),
-        "throughput_rows_s": round(
-            p.rows / max(1e-3, _seconds_between(info["first_send_utc"], res.get("satisfied_utc", "")) or 0), 1
-        )
-        if res.get("satisfied")
-        else None,
-        "deletes": {
-            "rows": p.rows,
-            "batch": p.batch,
-            "order_id_range": [lo, hi],
-            **info,
-            "last_delete_visible_utc": res.get("satisfied_utc"),
-            "time_to_last_delete_s": t_last,
-            "watch": res,
-        },
-        "notes": f"{p.rows} deletes in {info['txns']} transactions"
-        + ("" if res.get("satisfied") else f"; NOT fully applied within {p.drain_timeout_s:.0f}s"),
-        "labels": ["deletes"],
-    }
+    res = sr.each(lambda m: m.wait(cids[m.arch], p.drain_timeout_s + 120))
+    out = {}
+    for m in sr.members:
+        r = res[m.arch]
+        t_last = _seconds_between(info["last_ack_utc"], r.get("satisfied_utc", ""))
+        span = _seconds_between(info["first_send_utc"], r.get("satisfied_utc", "")) or 0
+        out[m.arch] = {
+            "name": "deletes",
+            "started_utc": t0,
+            "ended_utc": fmt_utc(utcnow()),
+            "throughput_rows_s": round(p.rows / max(1e-3, span), 1) if r.get("satisfied") else None,
+            "deletes": {
+                "rows": p.rows,
+                "batch": p.batch,
+                "order_id_range": [lo, hi],
+                **info,
+                "last_delete_visible_utc": r.get("satisfied_utc"),
+                "time_to_last_delete_s": t_last,
+                "watch": r,
+            },
+            "notes": f"{p.rows} deletes in {info['txns']} transactions"
+            + ("" if r.get("satisfied") else f"; NOT fully applied within {p.drain_timeout_s:.0f}s"),
+            "labels": ["deletes"],
+        }
+    return out
 
 
-def profile_outage(sr: SubRun) -> dict[str, Any]:
+def profile_outage(sr: SubRun) -> dict[str, dict[str, Any]]:
     assert sr.workload is not None
-    p = sr.cfg.profiles.outage
+    p = sr.lead.profiles.outage
     sr.phase("outage")
     t0 = fmt_utc(utcnow())
     bg = sr.workload.start_background("outage", p.rate, p.warmup_s + p.outage_s + p.post_restore_s + 3600, mix=p.mix)
+    cut: dict[str, Any] = {}
+    restored: dict[str, Any] = {}
     try:
         _sleep(sr, p.warmup_s)
-        t_out = fmt_utc(utcnow())
-        out_stop = sr.control(sr.cfg.control.outage_start, timeout_s=sr.cfg.control.stop_timeout_s)
-        t_out_done = fmt_utc(utcnow())
+
+        def outage_start(m: Member) -> dict[str, str]:
+            t = fmt_utc(utcnow())
+            out = m.control(m.cfg.control.outage_start, timeout_s=m.cfg.control.stop_timeout_s)
+            return {"outage_start_utc": t, "outage_cmd_done_utc": fmt_utc(utcnow()), "stop_output": out[-500:]}
+
+        cut = sr.each(outage_start)
         _sleep(sr, p.outage_s)
-        t_restore = fmt_utc(utcnow())
-        out_start = sr.control(sr.cfg.control.outage_end, timeout_s=sr.cfg.control.start_timeout_s)
-        t_restore_done = fmt_utc(utcnow())
+
+        def outage_end(m: Member) -> dict[str, str]:
+            t = fmt_utc(utcnow())
+            out = m.control(m.cfg.control.outage_end, timeout_s=m.cfg.control.start_timeout_s)
+            return {"restore_utc": t, "restore_cmd_done_utc": fmt_utc(utcnow()), "start_output": out[-500:]}
+
+        restored = sr.each(outage_end)
         _sleep(sr, p.post_restore_s)
     finally:
         st = bg.stop()
-    return {
-        "name": "outage",
-        "started_utc": t0,
-        "ended_utc": fmt_utc(utcnow()),
-        "throughput_rows_s": round(st.achieved_rate, 2),
-        "outage": {
-            "outage_start_utc": t_out,
-            "outage_cmd_done_utc": t_out_done,
-            "restore_utc": t_restore,
-            "restore_cmd_done_utc": t_restore_done,
-            "outage_s": p.outage_s,
-            "control_output": {"stop": out_stop[-500:], "start": out_start[-500:]},
-            "workload": st.summary(),
-        },
-        "_post": {"kind": "outage", "restore_utc": t_restore},
-        "notes": f"apply path stopped for {p.outage_s:.0f}s under {p.rate:.0f} rows/s; catch-up = last pre-restore "
-        "probe visible minus restore time",
-        "labels": ["outage"],
-    }
+    out = {}
+    for m in sr.members:
+        c, r = cut.get(m.arch, {}), restored.get(m.arch, {})
+        out[m.arch] = {
+            "name": "outage",
+            "started_utc": t0,
+            "ended_utc": fmt_utc(utcnow()),
+            "throughput_rows_s": round(st.achieved_rate, 2),
+            "outage": {
+                **{k: v for k, v in c.items() if k != "stop_output"},
+                **{k: v for k, v in r.items() if k != "start_output"},
+                "outage_s": p.outage_s,
+                "control_output": {"stop": c.get("stop_output", ""), "start": r.get("start_output", "")},
+                "workload": st.summary(),
+            },
+            "_post": {"kind": "outage", "restore_utc": r.get("restore_utc")},
+            "notes": f"apply path cut for {p.outage_s:.0f}s under {p.rate:.0f} rows/s; catch-up = last "
+            "pre-restore probe visible minus restore time",
+            "labels": ["outage"],
+        }
+    return out
 
 
-def _target_column_state(sr: SubRun, column: str) -> dict[str, Any]:
-    t = sr.cfg.target
+def _target_column_state(m: Member, column: str) -> dict[str, Any]:
+    t = m.cfg.target
     try:
-        conn = sr.tgt_connect()()
+        conn = m.tgt_connect()()
     except Exception as exc:
         return {"error": f"{type(exc).__name__}: {exc}"}
     try:
@@ -951,96 +1332,101 @@ def _target_column_state(sr: SubRun, column: str) -> dict[str, Any]:
         conn.close()
 
 
-def profile_schema_change(sr: SubRun) -> dict[str, Any]:
-    assert sr.workload is not None and sr.session is not None
-    p = sr.cfg.profiles.schema_change
-    col = p.column
-    notes: list[str] = []
-    if sr.workload.has_column(col):
-        notes.append(f"{col} already existed on the source (previous run not reverted); dropped it first")
-        sr.workload.drop_column(col)
+def profile_schema_change(sr: SubRun) -> dict[str, dict[str, Any]]:
+    """Contract §9. CDC source: ADD COLUMN, capture instance dbo_orders_v2 (same role / filegroup / net changes as
+    dbo_orders), rows that use the column. CT source: ADD, rows. The restore runs in the run teardown, after the
+    architecture is stopped (CDC: disable dbo_orders_v2, DROP COLUMN, verify; CT: DROP after the last run)."""
+    assert sr.workload is not None
+    lead = sr.lead
+    p = lead.profiles.schema_change
+    db = lead.source_database
+    sc = SchemaChange(
+        connect=sr.o._admin_connect(),
+        capture=lead.capture,
+        database=db,
+        schema=lead.source.db_schema,
+        table=lead.source.orders_table,
+        column=p.column,
+    )
+    sr.o.schema_change = sc  # registered before apply: the teardown restores whatever got applied
+    sr.o.schema_change_dirs = [m.dir for m in sr.members]
     sr.phase("schema_change")
     t0 = fmt_utc(utcnow())
     bg = sr.workload.start_background("schema_change", p.rate, p.pre_s + p.post_s + 3600, mix=p.mix)
-    observations: list[dict[str, Any]] = []
-    hook_out = None
+    observations: dict[str, list[dict[str, Any]]] = {m.arch: [] for m in sr.members}
+    hooks: dict[str, str] = {}
+    before: dict[str, dict[str, Any]] = {}
     try:
         _sleep(sr, p.pre_s)
-        before = sr.session.status() or {}
-        ddl = sr.new_writers()
-        try:
-            alter = sr.workload.add_column(col, writers=ddl)
-        finally:
-            ddl.close()
-        if sr.cfg.control.schema_change_hook:
-            hook_out = sr.control(sr.cfg.control.schema_change_hook)
+        before = {m.arch: (m.session.status() if m.session else None) or {} for m in sr.members}
+        applied = sc.apply()
+        sr.workload.enable_loyalty({db})
+        for m in sr.members:
+            if m.cfg.control.schema_change_hook:
+                hooks[m.arch] = m.control(m.cfg.control.schema_change_hook)[-500:]
         end = time.monotonic() + p.post_s
         while time.monotonic() < end:
             _sleep(sr, min(10.0, max(0.0, end - time.monotonic())))
-            obs = {"ts_utc": fmt_utc(utcnow()), **_target_column_state(sr, col)}
-            st = sr.session.status() or {}
-            obs["probes_completed"] = st.get("completed")
-            obs["last_visible_utc"] = st.get("last_visible_utc")
-            observations.append(obs)
+            for m in sr.members:
+                obs = {"ts_utc": fmt_utc(utcnow()), **_target_column_state(m, p.column)}
+                st = (m.session.status() if m.session else None) or {}
+                obs["probes_completed"] = st.get("completed")
+                obs["last_visible_utc"] = st.get("last_visible_utc")
+                observations[m.arch].append(obs)
     finally:
         st_w = bg.stop()
-    after = sr.session.status() or {}
-    final = observations[-1] if observations else {}
-    flowing = int(after.get("completed") or 0) > int(before.get("completed") or 0) and bool(
-        after.get("last_visible_utc") and after["last_visible_utc"] > alter["altered_utc"]
-    )
-    if final.get("present") and (final.get("non_null_rows") or 0) > 0:
-        outcome = "propagated_with_manual_steps" if sr.cfg.control.schema_change_hook else "propagated_automatically"
-    elif final.get("present"):
-        outcome = "column_added_no_values_yet"
-    elif flowing:
-        outcome = "not_propagated_pipeline_ok"
-    else:
-        outcome = "pipeline_broken"
-    first_present = next((o["ts_utc"] for o in observations if o.get("present")), None)
-    return {
-        "name": "schema_change",
-        "started_utc": t0,
-        "ended_utc": fmt_utc(utcnow()),
-        "throughput_rows_s": round(st_w.achieved_rate, 2),
-        "schema_change": {
-            "column": col,
-            "outcome": outcome,
-            "altered_utc": alter["altered_utc"],
-            "column_visible_in_target_utc": first_present,
-            "time_to_column_visible_s": _seconds_between(alter["altered_utc"], first_present or ""),
-            "manual_hook": sr.cfg.control.schema_change_hook,
-            "hook_output": (hook_out or "")[-500:],
-            "observations": observations,
-            "workload": st_w.summary(),
-        },
-        "_post": {"kind": "schema_change", "altered_utc": alter["altered_utc"]},
-        "notes": "; ".join([f"outcome: {outcome}", *notes]),
-        "labels": ["schema_change"],
-    }
-
-
-def schema_revert(sr: SubRun, entry: dict[str, Any]) -> None:
-    p = sr.cfg.profiles.schema_change
-    if not p.revert or sr.workload is None:
-        return
-    try:
-        sr.workload.drop_column(p.column)
-        if sr.cfg.control.schema_revert_hook:
-            sr.control(sr.cfg.control.schema_revert_hook)
-        entry["schema_change"]["reverted"] = True
-    except Exception as exc:
-        entry["schema_change"]["reverted"] = False
-        sr.extra_notes.append(
-            f"schema_change revert failed ({type(exc).__name__}: {exc}); "
-            f"drop {p.column} from both source DBs before the next run"
+    out = {}
+    for m in sr.members:
+        after = (m.session.status() if m.session else None) or {}
+        obs_m = observations[m.arch]
+        final = obs_m[-1] if obs_m else {}
+        flowing = int(after.get("completed") or 0) > int(before.get(m.arch, {}).get("completed") or 0) and bool(
+            after.get("last_visible_utc") and after["last_visible_utc"] > applied["altered_utc"]
         )
+        if final.get("present") and (final.get("non_null_rows") or 0) > 0:
+            outcome = "propagated_with_manual_steps" if m.cfg.control.schema_change_hook else "propagated_automatically"
+        elif final.get("present"):
+            outcome = "column_added_no_values_yet"
+        elif flowing:
+            outcome = "not_propagated_pipeline_ok"
+        else:
+            outcome = "pipeline_broken"
+        first_present = next((o["ts_utc"] for o in obs_m if o.get("present")), None)
+        out[m.arch] = {
+            "name": "schema_change",
+            "started_utc": t0,
+            "ended_utc": fmt_utc(utcnow()),
+            "throughput_rows_s": round(st_w.achieved_rate, 2),
+            "schema_change": {
+                "column": p.column,
+                "database": db,
+                "capture": lead.capture,
+                "outcome": outcome,
+                "altered_utc": applied["altered_utc"],
+                "capture_instance_v2": applied.get("capture_instance_v2"),
+                "mirrored_from": applied.get("mirrored_from"),
+                "column_visible_in_target_utc": first_present,
+                "time_to_column_visible_s": _seconds_between(applied["altered_utc"], first_present or ""),
+                "arch_hook": m.cfg.control.schema_change_hook,
+                "hook_output": hooks.get(m.arch, ""),
+                "restore": "pending: runs in the teardown after the architecture is stopped",
+                "observations": obs_m,
+                "workload": st_w.summary(),
+            },
+            "_post": {"kind": "schema_change", "altered_utc": applied["altered_utc"]},
+            "notes": f"outcome: {outcome}; harness hook on {db}"
+            + (
+                f" with capture instance {applied['capture_instance_v2']}" if applied.get("capture_instance_v2") else ""
+            ),
+            "labels": ["schema_change"],
+        }
+    return out
 
 
-def profile_coldstart(sr: SubRun) -> dict[str, Any]:
-    p = sr.cfg.profiles.coldstart
+def _coldstart_member(sr: SubRun, m: Member) -> dict[str, Any]:
+    p = m.cfg.profiles.coldstart
     t0 = fmt_utc(utcnow())
-    if sr.cfg.target.kind != "lakebase" or sr.manager is None:
+    if m.cfg.target.kind != "lakebase" or m.manager is None:
         return {
             "name": "coldstart",
             "started_utc": t0,
@@ -1051,70 +1437,57 @@ def profile_coldstart(sr: SubRun) -> dict[str, Any]:
             "labels": ["coldstart"],
             "reconcile": False,
         }
-    assert sr.session is not None
+    assert m.session is not None
     from .lakebase import wait_for_state  # noqa: PLC0415
 
-    ep = sr.cfg.target.endpoint_name
+    ep = m.cfg.target.endpoint_name
     samples: list[str] = []
 
     def state() -> str:
-        return str(sr.manager.endpoint_state(ep).get("current_state", ""))
+        return str(m.manager.endpoint_state(ep).get("current_state", ""))
 
-    def on_sample(s: str) -> None:
-        samples.append(s)
-
-    # Quiesce: stop probes, let in-flight ones land, then disconnect the agent from Lakebase.
-    sr.phase("coldstart", probing=False, lakebase_connected=True)
+    m.set_phase("coldstart", probing=False, lakebase_connected=True)
     deadline = time.monotonic() + 600
-    while time.monotonic() < deadline and int((sr.session.status() or {}).get("pending") or 0) > 0:
+    while time.monotonic() < deadline and int((m.session.status() or {}).get("pending") or 0) > 0:
         time.sleep(2)
-    sr.phase("coldstart", probing=False, lakebase_connected=False)
-    sr.sync()
-    t_quiet = fmt_utc(utcnow())
-    result: dict[str, Any] = {"quiesced_utc": t_quiet}
-
-    # 1. suspendability with the apply engine running
-    reached, el, last = wait_for_state(state, {"IDLE"}, p.max_idle_wait_s, p.state_poll_s, on_sample)
+    m.set_phase("coldstart", probing=False, lakebase_connected=False)
+    m.sync()
+    result: dict[str, Any] = {"quiesced_utc": fmt_utc(utcnow())}
+    reached, el, last = wait_for_state(state, {"IDLE"}, p.max_idle_wait_s, p.state_poll_s, samples.append)
     susp: dict[str, Any] = {
         "apply_engine": "running",
         "suspended": reached,
         "after_s": round(el, 1) if reached else None,
         "last_state": last,
-        "api_last_active_time": sr.manager.endpoint_state(ep).get("last_active_time"),
+        "api_last_active_time": m.manager.endpoint_state(ep).get("last_active_time"),
     }
     apply_stopped = False
     if not reached:
         susp["note"] = f"compute did not suspend within {p.max_idle_wait_s:.0f}s with the apply engine running"
         if p.stop_apply_if_never_suspends:
-            sr.control(sr.cfg.control.outage_start, timeout_s=sr.cfg.control.stop_timeout_s)
+            m.control(m.cfg.control.outage_start, timeout_s=m.cfg.control.stop_timeout_s)
             apply_stopped = True
-            r2, el2, _l2 = wait_for_state(state, {"IDLE"}, p.max_idle_wait_s, p.state_poll_s, on_sample)
+            r2, el2, _l2 = wait_for_state(state, {"IDLE"}, p.max_idle_wait_s, p.state_poll_s, samples.append)
             susp["with_apply_stopped"] = {"suspended": r2, "after_s": round(el2, 1) if r2 else None}
     result["suspendability"] = susp
     can_raw = reached or bool(susp.get("with_apply_stopped", {}).get("suspended"))
-
-    # 2. raw cold start x N
     raw: list[dict[str, Any]] = []
     if can_raw:
         for i in range(p.raw_samples):
-            ok, el_w, _ = wait_for_state(state, {"IDLE"}, p.max_idle_wait_s, p.state_poll_s, on_sample)
+            ok, el_w, _ = wait_for_state(state, {"IDLE"}, p.max_idle_wait_s, p.state_poll_s, samples.append)
             if not ok:
                 raw.append({"sample": i + 1, "skipped": "compute did not re-suspend"})
                 continue
-            cid = sr.session.command("raw_coldstart", timeout_s=300)
-            r = sr.session.wait_result(cid, 420, alive=sr.agent_alive)
+            r = m.wait(m.command("raw_coldstart", timeout_s=300), 420)
             raw.append({"sample": i + 1, "waited_for_suspend_s": round(el_w, 1), **r})
     result["raw_cold_start"] = raw if can_raw else "n/a (compute never suspended)"
     result["raw_cold_start_ms"] = [r.get("total_ms") for r in raw if r.get("ok")]
     result["raw_cold_start_apply_engine"] = "stopped" if apply_stopped else "running"
-
-    # 3. end-to-end cold start (apply engine running, probe written while suspended)
     if apply_stopped:
-        sr.control(sr.cfg.control.outage_end, timeout_s=sr.cfg.control.start_timeout_s)
-        apply_stopped = False
+        m.control(m.cfg.control.outage_end, timeout_s=m.cfg.control.start_timeout_s)
     e2e: list[dict[str, Any]] = []
     for i in range(p.e2e_samples):
-        ok, el_w, last_w = wait_for_state(state, {"IDLE"}, p.max_idle_wait_s, p.state_poll_s, on_sample)
+        ok, el_w, last_w = wait_for_state(state, {"IDLE"}, p.max_idle_wait_s, p.state_poll_s, samples.append)
         if not ok:
             e2e.append(
                 {
@@ -1124,18 +1497,16 @@ def profile_coldstart(sr: SubRun) -> dict[str, Any]:
                 }
             )
             continue
-        cid = sr.session.command("e2e_coldstart", timeout_s=p.e2e_timeout_s)
-        r = sr.session.wait_result(cid, p.e2e_timeout_s + 120, alive=sr.agent_alive)
+        r = m.wait(m.command("e2e_coldstart", timeout_s=p.e2e_timeout_s), p.e2e_timeout_s + 120)
         e2e.append({"sample": i + 1, "waited_for_suspend_s": round(el_w, 1), **r})
     result["e2e_cold_start"] = e2e
     try:
-        status_out = sr.control(["status"], timeout_s=120)
-        result["apply_engine_status_after"] = status_out[-800:]
+        result["apply_engine_status_after"] = m.control(["status"], timeout_s=120)[-800:]
     except ControlError as exc:
         result["apply_engine_status_after"] = f"status failed: {exc}"
     result["states_seen"] = sorted(set(samples))
     result["status"] = "measured" if can_raw else "n/a"
-    sr.phase("coldstart:done", probing=False, lakebase_connected=True)
+    m.set_phase("coldstart:done", probing=False, lakebase_connected=True)
     n_ok = [x.get("latency_ms") for x in e2e if x.get("latency_ms") is not None]
     notes = (
         "N/A: compute never suspended, so idle cost reflects the 2 CU floor"
@@ -1155,7 +1526,12 @@ def profile_coldstart(sr: SubRun) -> dict[str, Any]:
     }
 
 
-PROFILES: dict[str, Callable[[SubRun], dict[str, Any]]] = {
+def profile_coldstart(sr: SubRun) -> dict[str, dict[str, Any]]:
+    """Per member, concurrently: each member's compute suspends and wakes independently."""
+    return sr.each(lambda m: _coldstart_member(sr, m))
+
+
+PROFILES: dict[str, Callable[[SubRun], dict[str, dict[str, Any]]]] = {
     "idle": profile_idle,
     "steady": profile_steady,
     "burst": profile_burst,
@@ -1165,10 +1541,3 @@ PROFILES: dict[str, Callable[[SubRun], dict[str, Any]]] = {
     "schema_change": profile_schema_change,
     "coldstart": profile_coldstart,
 }
-
-
-def copy_into(src: Path, dst: Path) -> None:
-    dst.mkdir(parents=True, exist_ok=True)
-    for p in src.iterdir():
-        if p.is_file():
-            shutil.copy2(p, dst / p.name)

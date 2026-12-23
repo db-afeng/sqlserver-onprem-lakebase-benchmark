@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -23,9 +24,9 @@ def _script(path: Path, log: Path, fail_on: str = "") -> None:
     path.chmod(0o755)
 
 
-def _cfg(capture: str = "cdc") -> ArchConfig:
+def _cfg(capture: str = "cdc", **extra: object) -> ArchConfig:
     return ArchConfig.model_validate(
-        {"arch": "x2", "capture": capture, "target": {"kind": "postgres", "host": "localhost"}}
+        {"arch": "x2", "capture": capture, "target": {"kind": "postgres", "host": "localhost"}, **extra}
     )
 
 
@@ -65,7 +66,7 @@ def test_success_order_and_marker_removed(state: tuple[Path, Path], monkeypatch:
 def test_ct_runs_once_and_explicit_interval(state: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch) -> None:
     st, _log = state
     seen: list[tuple[str, int | None]] = []
-    monkeypatch.setattr(runmod.SubRun, "execute", lambda self: seen.append((self.run_id, self.pi)))
+    monkeypatch.setattr(runmod.SubRun, "execute", lambda self: seen.append((self.run_id, self.vspec.pollinginterval_s)))
     assert _orch(st, _cfg("ct")).execute() == 0
     assert seen == [("20261223T000000Z", None)]
     seen.clear()
@@ -135,3 +136,134 @@ def test_own_stop_failure_on_cleanup_is_recorded(tmp_path: Path, monkeypatch: py
     failed = (tmp_path / "results" / "X2" / "20261223T000000Z-pi5" / "FAILED.md").read_text()
     assert "control.sh stop" in failed
     assert not RunMarker(tmp_path).path.exists()
+
+
+def _member(arch: str, **extra: object) -> ArchConfig:
+    return ArchConfig.model_validate(
+        {
+            "arch": arch,
+            "capture": "cdc",
+            "target": {"kind": "postgres", "host": "localhost"},
+            "group": {"name": "G1", "members": ["d3", "d4", "x1"], "shared": ["CAPTURE-MSK"]},
+            **extra,
+        }
+    )
+
+
+def test_group_run_keeps_members_and_shared_component(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    log = tmp_path / "calls.log"
+    for a in ("D3", "D4", "X1", "CAPTURE-MSK", "X2", "D2"):
+        _script(tmp_path / "archs" / a / "control.sh", log)
+    seen: list[tuple[str, list[str]]] = []
+    monkeypatch.setattr(
+        runmod.SubRun, "execute", lambda self: seen.append((self.run_id, [m.arch for m in self.members]))
+    )
+    cfgs = [_member("d3"), _member("d4"), _member("x1")]
+    o = RunOrchestrator(
+        cfgs,
+        RunOptions(run_id="g", agent_title="unit"),
+        state=tmp_path,
+        resolver=Resolver(env_file=None, use_secrets_manager=False),
+        echo=None,
+    )
+    assert o.label == "G1" and o.execute() == 0
+    calls = log.read_text().splitlines()
+    assert set(calls[:2]) == {"D2 stop", "X2 stop"}  # non-members stopped, CAPTURE-MSK is not
+    assert calls[2:6] == ["CAPTURE-MSK start", "D3 start", "D4 start", "X1 start"]
+    assert calls[6:] == ["X1 stop", "D4 stop", "D3 stop", "CAPTURE-MSK stop"]
+    assert seen == [("g-pi5", ["d3", "d4", "x1"]), ("g-pi1", ["d3", "d4", "x1"])]  # all members together
+    assert (
+        json.loads((tmp_path / "RUN_IN_PROGRESS").read_text() if (tmp_path / "RUN_IN_PROGRESS").exists() else "{}")
+        == {}
+    )
+
+
+def test_group_validation_errors() -> None:
+    from sqllb_bench.config import validate_group
+
+    with pytest.raises(ValueError, match="needs all members"):
+        validate_group([_member("d3"), _member("d4")])
+    assert validate_group([_member("d3"), _member("d4")], allow_partial=True) is not None
+    with pytest.raises(ValueError, match="same variants"):
+        validate_group([_member("d3"), _member("d4", variants={"pi5": {"pollinginterval_s": 5}}), _member("x1")])
+    with pytest.raises(ValueError, match="do not declare a group"):
+        validate_group([_cfg(), _cfg().model_copy(update={"arch": "x3"})])
+    with pytest.raises(ValueError, match="do not include"):
+        ArchConfig.model_validate(
+            {
+                "arch": "x2",
+                "capture": "cdc",
+                "target": {"kind": "postgres", "host": "h"},
+                "group": {"name": "G1", "members": ["d3", "x1"]},
+            }
+        )
+
+
+def test_hooks_order_and_post_run_on_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    log = tmp_path / "calls.log"
+    _script(tmp_path / "archs" / "X3" / "control.sh", log)
+    (tmp_path / "archs" / "X3" / "check.sh").write_text(f'#!/usr/bin/env bash\necho "check $X3_VARIANT" >> {log}\n')
+    (tmp_path / "archs" / "X3" / "check.sh").chmod(0o755)
+    cfg = ArchConfig.model_validate(
+        {
+            "arch": "x3",
+            "capture": "cdc",
+            "capture_agent": "log_reader_agent",
+            "target": {"kind": "postgres", "host": "localhost"},
+            "variants": {
+                "x3-lowlat": {"env": {"X3_VARIANT": "lowlat"}},
+                "x3-batch": {"env": {"X3_VARIANT": "batch"}, "commands": [["stop"], ["prepare"], ["start"]]},
+            },
+            "pre_run": [["prepare"]],
+            "post_run": [{"exec": ["check.sh"]}],
+        }
+    )
+
+    def boom(self: runmod.SubRun) -> None:
+        for m in self.members:
+            for h in m.cfg.resolved_variants()[self.variant].commands:
+                self.o.run_hook(m.cfg, h, m.env, m.log)
+        if self.variant == "x3-batch":
+            raise RuntimeError("variant 2 failed")
+
+    monkeypatch.setattr(runmod.SubRun, "execute", boom)
+    o = RunOrchestrator(
+        cfg,
+        RunOptions(run_id="h", agent_title="unit"),
+        state=tmp_path,
+        resolver=Resolver(env_file=None, use_secrets_manager=False),
+        echo=None,
+    )
+    assert o.execute() == 1
+    assert log.read_text().splitlines() == [
+        "X3 prepare",
+        "X3 start",  # pre_run, then start (first variant env)
+        "X3 stop",
+        "X3 prepare",
+        "X3 start",  # x3-batch variant commands
+        "X3 stop",  # teardown stop
+        "check batch",  # post_run runs even though the run failed (last variant env)
+    ]
+    assert (tmp_path / "results" / "X3" / "h-x3-batch" / "FAILED.md").exists()
+    assert not RunMarker(tmp_path).path.exists()
+
+
+def test_variant_selection_and_profile7_placement() -> None:
+    from sqllb_bench.config import PROFILE_ORDER, plan_profiles
+    from sqllb_bench.run import select_variants
+
+    declared = _cfg().resolved_variants()
+    assert list(declared) == ["pi5", "pi1"]
+    assert select_variants(declared, None, None) == ["pi5", "pi1"]
+    assert select_variants(declared, None, 1) == ["pi1"]
+    assert select_variants(declared, ["pi1", "pi5"], None) == ["pi5", "pi1"]  # declared order wins
+    with pytest.raises(ValueError):
+        select_variants(declared, ["fast"], None)
+    with pytest.raises(ValueError):
+        select_variants(_cfg("ct").resolved_variants(), None, 5)
+    allp = list(PROFILE_ORDER)
+    first, why = plan_profiles(allp, "pi5", ["pi5", "pi1"])
+    assert "schema_change" not in first and "last variant (pi1)" in (why or "")
+    last, why2 = plan_profiles(allp, "pi1", ["pi5", "pi1"])
+    assert last[-1] == "schema_change" and last[-2] == "coldstart" and why2 is None
+    assert plan_profiles(["idle"], "pi5", ["pi5", "pi1"]) == (["idle"], None)

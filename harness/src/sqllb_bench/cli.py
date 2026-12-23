@@ -42,13 +42,23 @@ def main(log_level: str) -> None:
 
 
 @main.command()
-@click.option("--arch", required=True, help="Architecture id (d2, d3, ..., x3); must match the config.")
-@click.option("--config", "config_path", required=True, type=click.Path(exists=True, dir_okay=False))
+@click.option(
+    "--arch", default=None, help="Architecture id (d2, x2, ...). Default config: <state>/archs/<ARCH>/harness.yaml"
+)
+@click.option("--group", "group_name", default=None, help="Run a whole group together (e.g. G1 = D3, D4, X1)")
+@click.option(
+    "--config",
+    "config_paths",
+    multiple=True,
+    type=click.Path(exists=True, dir_okay=False),
+    help="harness.yaml; repeat once per group member. Default: from --arch / --group",
+)
+@click.option("--variant", "variants", default=None, help="Comma-separated subset of the declared variants")
 @click.option(
     "--pollinginterval",
     type=click.Choice(["5", "1"]),
     default=None,
-    help="CDC capture pollinginterval for this run. Omit to run both (5 then 1). Ignored for CT.",
+    help="Run only the variant with this CDC capture-job pollinginterval (CDC archs: pi5 / pi1)",
 )
 @click.option("--profiles", default="all", show_default=True, help="e.g. 1-8, 1,2,5 or idle,steady")
 @click.option("--agent-title", default="sqllb-bench run", show_default=True, help="Recorded in RUN_IN_PROGRESS.")
@@ -57,9 +67,12 @@ def main(log_level: str) -> None:
 @click.option("--state-dir", type=click.Path(file_okay=False), default=None)
 @click.option("--env-file", type=click.Path(dir_okay=False), default=str(DEFAULT_ENV_FILE), show_default=True)
 @click.option("--no-stop-others", is_flag=True, help="Do not stop other registered archs (debug only).")
+@click.option("--partial-group", is_flag=True, help="Allow a subset of a group's members (debug only).")
 def run(
-    arch: str,
-    config_path: str,
+    arch: str | None,
+    group_name: str | None,
+    config_paths: tuple[str, ...],
+    variants: str | None,
     pollinginterval: str | None,
     profiles: str,
     agent_title: str,
@@ -68,14 +81,17 @@ def run(
     state_dir: str | None,
     env_file: str,
     no_stop_others: bool,
+    partial_group: bool,
 ) -> None:
-    """Execute the run protocol (contract §5) for one architecture."""
+    """Execute the run protocol (contract §5, §9) for one architecture or one group."""
+    from .config import default_config_path  # noqa: PLC0415
     from .marker import MarkerExists  # noqa: PLC0415
     from .run import RunOptions, RunOrchestrator  # noqa: PLC0415
 
-    cfg = _cfg(config_path, arch)
     st = Path(state_dir) if state_dir else _state()
+    cfgs = _run_configs(st, arch, group_name, config_paths, default_config_path)
     opts = RunOptions(
+        variants=[v.strip() for v in variants.split(",")] if variants else None,
         pollinginterval=int(pollinginterval) if pollinginterval else None,
         profiles=parse_profiles(profiles),
         agent_title=agent_title,
@@ -83,8 +99,12 @@ def run(
         runner_kind=runner,
         env_file=Path(env_file),
         stop_others=not no_stop_others,
+        partial_group=partial_group,
     )
-    orch = RunOrchestrator(cfg, opts, state=st)
+    try:
+        orch = RunOrchestrator(cfgs, opts, state=st)
+    except ValueError as exc:
+        raise click.UsageError(str(exc)) from None
     try:
         rc = orch.execute()
     except MarkerExists as exc:
@@ -93,6 +113,138 @@ def run(
     for d in orch.completed:
         click.echo(f"results: {d}")
     sys.exit(rc)
+
+
+def _run_configs(
+    st: Path, arch: str | None, group_name: str | None, paths: tuple[str, ...], default_path: Any
+) -> list[ArchConfig]:
+    if paths:
+        cfgs = [load_config(p) for p in paths]
+    elif group_name:
+        cfgs = []
+        for p in sorted((st / "archs").glob("*/harness.yaml")):
+            try:
+                c = load_config(p)
+            except Exception:  # noqa: S112 - other archs' files may not validate; they are not members then
+                continue
+            if c.group and c.group.name == group_name.upper():
+                cfgs.append(c)
+        if not cfgs:
+            raise click.UsageError(f"no valid harness.yaml under {st / 'archs'} declares group {group_name}")
+    elif arch:
+        cfgs = [load_config(default_path(arch, st))]
+    else:
+        raise click.UsageError("give --arch, --group or --config")
+    if arch and len(cfgs) == 1 and cfgs[0].arch != arch.lower():
+        raise click.UsageError(f"--arch {arch} does not match config arch {cfgs[0].arch}")
+    if group_name and any(c.group is None or c.group.name != group_name.upper() for c in cfgs):
+        raise click.UsageError(f"every config must declare group {group_name}")
+    if cfgs[0].group and not group_name and len(cfgs) == 1:
+        g = cfgs[0].group
+        raise click.UsageError(
+            f"{cfgs[0].arch} belongs to group {g.name} ({', '.join(g.members)}); run the group "
+            f"with --group {g.name} (or --partial-group --config ... to debug one member)"
+        )
+    return cfgs
+
+
+@main.command("validate-config")
+@click.argument("paths", nargs=-1, required=True, type=click.Path(dir_okay=False))
+@click.option("--json", "as_json", is_flag=True, help="Machine-readable output")
+def validate_config(paths: tuple[str, ...], as_json: bool) -> None:
+    """Load harness.yaml file(s) with the harness's own loader; print OK or the validation errors."""
+    from .validate import validate_file  # noqa: PLC0415
+
+    results = [validate_file(Path(p)) for p in paths]
+    if as_json:
+        _echo_json(results)
+    else:
+        for r in results:
+            click.echo(r["text"])
+    sys.exit(0 if all(r["ok"] for r in results) else 1)
+
+
+@main.command("config-schema")
+@click.option("--format", "fmt", type=click.Choice(["md", "json"]), default="md", show_default=True)
+def config_schema(fmt: str) -> None:
+    """Print the harness.yaml field reference (markdown) or JSON Schema, generated from the loader's models."""
+    if fmt == "json":
+        _echo_json(ArchConfig.model_json_schema(by_alias=True))
+    else:
+        from .validate import schema_reference  # noqa: PLC0415
+
+        click.echo(schema_reference())
+
+
+@main.command("capture-state")
+@click.option("--config", "config_path", type=click.Path(exists=True, dir_okay=False), default=None)
+@click.option("--env-file", type=click.Path(dir_okay=False), default=str(DEFAULT_ENV_FILE), show_default=True)
+@click.option(
+    "--capture-agent",
+    type=click.Choice(["cdc_capture_job", "log_reader_agent", "change_tracking"]),
+    default="cdc_capture_job",
+    show_default=True,
+    help="Which gate to evaluate",
+)
+def capture_state_cmd(config_path: str | None, env_file: str, capture_agent: str) -> None:
+    """Read-only: what captures bench_cdc right now (CDC job vs Log Reader Agent), capture instances, CT."""
+    from .capture import check_capture_state, read_capture_state  # noqa: PLC0415
+    from .db import mssql_connect, source_params  # noqa: PLC0415
+
+    cfg = _cfg_or_default(config_path)
+    conn = mssql_connect(
+        source_params(cfg, Resolver(env_file=Path(env_file)), side="local", database="master", admin=True)
+    )
+    try:
+        st = read_capture_state(conn, cfg.source.cdc_database, cfg.source.ct_database)
+    finally:
+        conn.close()
+    problems = check_capture_state(st, capture_agent, cfg.source.cdc_database, cfg.source.ct_database)
+    _echo_json({"state": st, "gate": capture_agent, "problems": problems})
+    sys.exit(0 if not problems else 1)
+
+
+@main.command("schema-restore")
+@click.option(
+    "--source",
+    "capture",
+    type=click.Choice(["cdc", "ct"]),
+    required=True,
+    help="cdc: disable dbo_orders_v2 + DROP COLUMN on bench_cdc; ct: DROP COLUMN on bench_ct",
+)
+@click.option("--config", "config_path", type=click.Path(exists=True, dir_okay=False), default=None)
+@click.option("--env-file", type=click.Path(dir_okay=False), default=str(DEFAULT_ENV_FILE), show_default=True)
+@click.option("--yes", is_flag=True, help="Required: this changes the shared source")
+def schema_restore(capture: str, config_path: str | None, env_file: str, yes: bool) -> None:
+    """Undo an unfinished profile-7 schema change (the run teardown normally does this itself)."""
+    from .capture import SchemaChange  # noqa: PLC0415
+    from .db import mssql_connect, source_params  # noqa: PLC0415
+    from .marker import RunMarker  # noqa: PLC0415
+
+    if not yes:
+        raise click.ClickException("refusing to change the shared source without --yes")
+    m = RunMarker(_state()).read()
+    if m:
+        raise click.ClickException(f"RUN_IN_PROGRESS exists ({m.get('arch')} {m.get('run_id')}); let that run restore")
+    cfg = _cfg_or_default(config_path)
+    params = source_params(cfg, Resolver(env_file=Path(env_file)), side="local", database="master", admin=True)
+    sc = SchemaChange(
+        connect=lambda: mssql_connect(params),
+        capture=capture,
+        database=cfg.source.cdc_database if capture == "cdc" else cfg.source.ct_database,
+        schema=cfg.source.db_schema,
+        table=cfg.source.orders_table,
+        column=cfg.profiles.schema_change.column,
+    )
+    res = sc.restore()
+    _echo_json({**res, "steps": sc.log})
+    sys.exit(0 if (res.get("verify") or {}).get("ok") else 1)
+
+
+def _cfg_or_default(config_path: str | None) -> ArchConfig:
+    if config_path:
+        return load_config(config_path)
+    return ArchConfig.model_validate({"arch": "x1", "capture": "cdc", "target": {"kind": "postgres", "host": "unused"}})
 
 
 def _state() -> Path:
@@ -113,15 +265,15 @@ def _state() -> Path:
 def set_polling_interval_cmd(seconds: int, config_path: str | None, database: str, env_file: str) -> None:
     """Set the CDC capture job pollinginterval on bench_cdc (sys.sp_cdc_change_job) and restart the job."""
     from .db import mssql_connect, source_params  # noqa: PLC0415
+    from .marker import RunMarker  # noqa: PLC0415
     from .polling import get_polling_interval, set_polling_interval  # noqa: PLC0415
 
-    cfg = (
-        load_config(config_path)
-        if config_path
-        else ArchConfig.model_validate(
-            {"arch": "x1", "capture": "cdc", "target": {"kind": "postgres", "host": "unused"}}
+    marker = RunMarker(_state()).read()
+    if marker:
+        raise click.ClickException(
+            f"RUN_IN_PROGRESS exists ({marker.get('arch')} {marker.get('run_id')}); the capture job is that run's"
         )
-    )
+    cfg = _cfg_or_default(config_path)
     resolver = Resolver(env_file=Path(env_file))
     conn = mssql_connect(source_params(cfg, resolver, side="local", database=database, admin=True))
     try:

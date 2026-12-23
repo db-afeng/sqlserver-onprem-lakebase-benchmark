@@ -22,7 +22,7 @@ from typing import Any
 from .clock import fmt_mssql, fmt_utc, utcnow
 from .config import Mix
 from .db import drain_results
-from .sqlident import mssql_ident, mssql_table
+from .sqlident import mssql_table
 from .stats import summarize
 
 STATUSES = ("new", "paid", "packed", "shipped", "delivered", "cancelled", "returned")
@@ -308,6 +308,11 @@ class SourceWriters:
         futs = {db: self._pool.submit(self._exec_one, db, sql, params, fetch) for db in self._connects}
         return {db: f.result() for db, f in futs.items()}
 
+    def execute_each(self, batches: dict[str, tuple[str, tuple[Any, ...]]]) -> dict[str, tuple[float, list[Any]]]:
+        """A different statement per DB (only used while a schema change exists on one DB)."""
+        futs = {db: self._pool.submit(self._exec_one, db, sql, params, False) for db, (sql, params) in batches.items()}
+        return {db: f.result() for db, f in futs.items()}
+
     def query_one(self, db: str, sql: str) -> list[Any]:
         _ms, rows = self._exec_one(db, sql, None, True)
         return rows
@@ -358,6 +363,7 @@ class Workload:
         self.log = log or WorkloadLog(None)
         self.gen = OpGenerator(self.rng, LiveSet(), 1, mix or Mix(), note_unicode)
         self.total_changes = 0
+        self.loyalty_dbs: set[str] = set()
         self._initialized = False
 
     # -- state -------------------------------------------------------------------------------------
@@ -378,23 +384,35 @@ class Workload:
             )
         self.gen.live = LiveSet(sorted(common))
         self.gen.next_id = max_id + 1
-        self.gen.use_loyalty = self.has_column("loyalty_tier")
+        self.loyalty_dbs = {db for db in self.writers.databases if self.has_column("loyalty_tier", db)}
+        self.gen.use_loyalty = bool(self.loyalty_dbs)
         self._initialized = True
         self.log.write(
             f"init live_rows={len(common)} next_order_id={self.gen.next_id} "
-            f"loyalty_tier={'present' if self.gen.use_loyalty else 'absent'} dbs={self.writers.databases}"
+            f"loyalty_tier_on={sorted(self.loyalty_dbs)} dbs={self.writers.databases}"
         )
 
-    def has_column(self, column: str) -> bool:
+    def has_column(self, column: str, db: str | None = None) -> bool:
+        """True if ``column`` exists on the table in ``db`` (or in every source DB when db is None)."""
         found = []
-        for db in self.writers.databases:
+        for d in [db] if db else self.writers.databases:
             rows = self.writers.query_one(
-                db,
+                d,
                 f"SELECT COUNT(*) FROM sys.columns WHERE object_id = OBJECT_ID(N'{self.schema}.{self.table}') "
                 f"AND name = N'{column}'",
             )
             found.append(int(rows[0][0]) > 0)
         return all(found)
+
+    def enable_loyalty(self, dbs: set[str]) -> None:
+        """Start writing loyalty_tier on these DBs (after the harness hook added the column there)."""
+        self.loyalty_dbs = set(dbs)
+        self.gen.use_loyalty = bool(dbs)
+        self.log.write(f"schema-change: writing loyalty_tier on {sorted(dbs)}")
+
+    def disable_loyalty(self) -> None:
+        self.loyalty_dbs = set()
+        self.gen.use_loyalty = False
 
     def reserve_ids(self, n: int) -> tuple[int, int]:
         lo = self.gen.next_id
@@ -403,8 +421,18 @@ class Workload:
 
     # -- rate-controlled phases ---------------------------------------------------------------------
     def _apply(self, ops: list[WOp], st: PhaseStats) -> None:
-        sql, params = build_batch(ops, self.schema, self.table, datetime.now(UTC), self.gen.use_loyalty)
-        res = self.writers.execute(sql, params)
+        now = datetime.now(UTC)
+        if self.loyalty_dbs:
+            # Same operations and values everywhere; the new column is only written where it exists.
+            res = self.writers.execute_each(
+                {
+                    db: build_batch(ops, self.schema, self.table, now, db in self.loyalty_dbs)
+                    for db in self.writers.databases
+                }
+            )
+        else:
+            sql, params = build_batch(ops, self.schema, self.table, now, False)
+            res = self.writers.execute(sql, params)
         st.txns += 1
         st.txn_ms.append(max(ms for ms, _ in res.values()))
         st.ops += len(ops)
@@ -548,29 +576,6 @@ class Workload:
         self._apply(ops, st)
         for i in missing:
             self.gen.live.add(i)
-
-    def add_column(
-        self, column: str = "loyalty_tier", sqltype: str = "VARCHAR(16)", writers: SourceWriters | None = None
-    ) -> dict[str, Any]:
-        """ALTER on every source DB (on ``writers`` when a background workload owns ``self.writers``), then
-        switch the generator to write the new column."""
-        t = mssql_table(self.schema, self.table)
-        if sqltype not in ("VARCHAR(16)",):
-            raise ValueError("unsupported column type")
-        t0 = utcnow()
-        res = (writers or self.writers).execute(f"ALTER TABLE {t} ADD {mssql_ident(column)} {sqltype} NULL;")
-        self.gen.use_loyalty = True
-        self.log.write(
-            f"schema-change add column={column} type={sqltype} ms={ {d: round(m, 1) for d, (m, _) in res.items()} }"
-        )
-        return {"altered_utc": fmt_utc(t0), "ack_utc": fmt_utc(utcnow())}
-
-    def drop_column(self, column: str = "loyalty_tier") -> dict[str, Any]:
-        t = mssql_table(self.schema, self.table)
-        self.gen.use_loyalty = False
-        res = self.writers.execute(f"ALTER TABLE {t} DROP COLUMN {mssql_ident(column)};")
-        self.log.write(f"schema-revert drop column={column}")
-        return {"dropped_utc": fmt_utc(utcnow()), "dbs": list(res)}
 
 
 class BackgroundWorkload:

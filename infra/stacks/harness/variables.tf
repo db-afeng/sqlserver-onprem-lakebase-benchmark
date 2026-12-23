@@ -41,6 +41,12 @@ variable "image_tag" {
   default     = "latest"
 }
 
+variable "pin_image_digest" {
+  description = "Contract §9: pin the task definition image by digest (resolved from image_tag at apply time). Set false only to bootstrap a stack whose ECR repo is still empty."
+  type        = bool
+  default     = true
+}
+
 variable "task_cpu" {
   type    = number
   default = 1024
