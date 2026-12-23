@@ -2,6 +2,16 @@
 # "on-prem" Docker network (172.28.0.0/24) through Cloudflare to the
 # onprem-sqlserver tunnel. Enrollment token is read from SSM at boot; the
 # instance waits for the parameter, so infra can be applied before the token exists.
+#
+# Known exception to "no secrets on argv" (docs/02 §1): warp-cli 2026.9 takes the
+# enrollment token only as a positional argument (`warp-cli connector new <TOKEN>`;
+# `--help` lists no stdin/file option, and Cloudflare documents no MDM key for
+# Mesh/connector tokens). The token is therefore on that one process's argv for
+# the second or so the enrollment takes, on this single-purpose relay. It runs
+# once per instance (marker /var/lib/sqllb-mesh-enrolled); later boots only
+# `warp-cli connect`. The token itself is long-lived. To rotate it, delete and
+# recreate the node (scripts/cloudflare/README.md). Revisit when warp-cli gains
+# a non-argv option. Changing the user-data template replaces this instance.
 
 data "aws_ssm_parameter" "ubuntu_2404_amd64" {
   name = "/aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id"

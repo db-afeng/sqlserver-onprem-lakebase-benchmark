@@ -4,8 +4,10 @@ The simulated on-prem source for the benchmark (docs/01 §0 decision 2, §1). It
 
 | Container | Image | Address | Notes |
 |---|---|---|---|
-| `sqllb-sqlserver` | `mcr.microsoft.com/mssql/server:2022-latest` (linux/amd64, under Rosetta) | `172.28.0.10:1433`, plus `127.0.0.1:1433` on the Mac | Developer edition, `MSSQL_AGENT_ENABLED=true`, 4 GB memory cap, named volume `sqllb-onprem-mssql-data` |
-| `sqllb-cloudflared` | `cloudflare/cloudflared:2026.12.2` | `172.28.0.20` | Remote-managed tunnel `onprem-sqlserver` (token as a compose secret), `--protocol http2` |
+| `sqllb-sqlserver` | `mcr.microsoft.com/mssql/server:2022-latest@sha256:aa8b3d8c…` (CU28, linux/amd64, under Rosetta) | `172.28.0.10:1433`, plus `127.0.0.1:1433` on the Mac | Developer edition, `MSSQL_AGENT_ENABLED=true`, 4 GB memory cap, named volume `sqllb-onprem-mssql-data` |
+| `sqllb-cloudflared` | `cloudflare/cloudflared:2026.12.2@sha256:1984c699…` | `172.28.0.20` | Remote-managed tunnel `onprem-sqlserver` (token as a compose secret), `--protocol http2` |
+
+Both images are pinned to the digests of the images the containers were started from, so a rebuild gets the same bytes. **The first `scripts/onprem.sh up` after the pin went in (2026-12-23) recreates both containers once**: compose sees a changed image reference, though the image is identical. Data stays in the named volume, but SQL Server and the tunnel are down for a minute or two, so do it outside any run window (no `RUN_IN_PROGRESS`). To upgrade, change tag and digest together.
 
 The network `sqllb-onprem` is a bridge on `172.28.0.0/24` (gateway `.1`). Both containers use `restart: unless-stopped`. Nothing is bind-mounted from a worktree.
 
@@ -14,7 +16,8 @@ The network `sqllb-onprem` is a bridge on `172.28.0.0/24` (gateway `.1`). Both c
 ## Control
 
 ```sh
-scripts/onprem.sh up                 # start, init/repair DBs (idempotent), caffeinate on, write outputs/onprem.json
+scripts/onprem.sh up                 # preflight, start, init/repair DBs (idempotent), caffeinate on, write outputs/onprem.json
+scripts/onprem.sh preflight          # exit 1 if a native macOS cloudflared is attached to the tunnel or installed (launchd)
 scripts/onprem.sh status             # containers, version, Agent, CDC/CT state, capture job, tunnel connectors, keep-awake
 scripts/onprem.sh down               # stop + remove containers (the named volume and data stay), caffeinate off
 scripts/onprem.sh init               # re-run onprem/sql/*.sql (safe at any time)
@@ -89,4 +92,5 @@ Left to the architecture tasks, because each is tool-specific server setup rathe
 ## Notes
 - **Rosetta, not QEMU.** Docker Desktop registers both handlers. `outputs/onprem.json` records the interpreter of the running `sqlservr` process (`/run/rosetta/rosetta`). If emulation becomes unstable, docs/01 §1 names an x86 EC2 "on-prem" VM as the fallback.
 - **cloudflared protocol.** QUIC (UDP 7844) times out through Docker Desktop's NAT, so the container uses HTTP/2 to the edge. HTTP/2 carries private-network TCP, which is all TDS needs. UDP and ICMP over the tunnel would need QUIC.
-- **One connector only.** The Docker `cloudflared` must be the tunnel's only connector. A native macOS `cloudflared` can't reach `172.28.0.10` (Docker Desktop doesn't route bridge IPs to the host), so flows Cloudflare sends to it fail. `scripts/cloudflare/status.sh connectors` warns if a `darwin_*` connector is attached. See `scripts/cloudflare/README.md`.
+- **One connector only.** The Docker `cloudflared` must be the tunnel's only connector. A native macOS `cloudflared` can't reach `172.28.0.10` (Docker Desktop doesn't route bridge IPs to the host), so flows Cloudflare sends to it fail. `scripts/cloudflare/status.sh connectors` exits 1 if a `darwin_*` connector is attached or a cloudflared launchd plist exists, and `scripts/onprem.sh up` runs the same check first and refuses to start (docs/02 §8). Uninstall steps: `scripts/cloudflare/README.md`, section C.
+- **Tests.** `scripts/tests/run.sh` runs hermetic tests (fake `.env`, fake `aws`/`curl`/`docker`, no real secrets or services) for the native-connector guard, for "no secret on any argv", and for `peering-check.sh --fix`.

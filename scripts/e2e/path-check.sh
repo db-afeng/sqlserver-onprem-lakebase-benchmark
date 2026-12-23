@@ -129,6 +129,10 @@ cleanup() {
 if [ "$RELAY_ONLY" = 0 ]; then
   trap cleanup EXIT
   acct="$(aws sts get-caller-identity "${A[@]}" --query Account --output text)"
+  # IAM tags: only "Owner". IAM tag keys are case-insensitive, so adding "owner"
+  # as well fails with InvalidInput "Duplicate tag keys found" (the same reason
+  # infra/aws tags IAM resources through the aws.iam provider alias). In IAM,
+  # "Owner" also answers for the contract's "owner". EC2/SG tags carry both.
   TAGS='Key=project,Value=sqllb-bench Key=Owner,Value=alex.feng@databricks.com Key=architecture,Value=shared Key=managed_by,Value=script Key=purpose,Value=e2e-path-check'
   log "creating IAM role/profile $PROBE_NAME"
   if ! aws iam get-role --profile "$AWS_PROFILE_BENCH" --role-name "$PROBE_NAME" >/dev/null 2>&1; then

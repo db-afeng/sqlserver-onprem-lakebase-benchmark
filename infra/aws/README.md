@@ -5,6 +5,7 @@ Account `332745928618`, region `us-west-2`, profile `aws-sandbox-field-eng_datab
 ## What it creates
 - VPC `10.20.0.0/16`: three public `/24`s and three private `/20`s (us-west-2a/b/c), one NAT gateway (a single stable egress IP).
 - **Cloudflare Mesh node** (`c7i.xlarge`, Ubuntu 24.04, src/dst check off) in a public subnet. The private route table sends `172.28.0.0/24` (the Mac's Docker network) and `100.96.0.0/12` (Mesh IPs) to it. Bootstrap (`templates/mesh_node_user_data.sh.tftpl`) turns on IP forwarding, clamps forwarded TCP MSS to 1240, and installs `cloudflare-mesh`. It also installs `sqllb-mesh-enroll.service`, which waits with no time limit for the enrollment token in SSM, enrolls, and connects. Later boots just reconnect.
+  - **Exception to "no secrets on argv" (docs/02 §1):** `warp-cli` 2026.9 takes the enrollment token only as a positional argument. `warp-cli connector new --help` lists no stdin or file option, and Cloudflare documents no MDM key for Mesh tokens. The token is on that one process's argv for the second or so the enrollment takes, once per instance, on a relay with no other users. The token itself is long-lived. Rotate it by deleting and recreating the Mesh node, then running `scripts/put-mesh-token.sh` and replacing the relay. Any change to the user-data template replaces the relay instance, so this will be revisited at the next planned relay rebuild or when `warp-cli` gains a non-argv option.
 - **D2 PrivateLink:** an internal NLB on `:1433` → IP target `172.28.0.10` (AZ `all`), and a VPC endpoint service (acceptance required, Databricks us-west-2 serverless role allowed, PrivateLink SG enforcement off).
 - IAM for the relay: SSM core, read on the token parameter, and read on secret `sqllb-bench/sqlserver/bench-reader` (path checks run `SELECT 1` on the relay without passing the password through SSM).
 - **Workspace VPC peering** (`enable_workspace_peering`, default **true** since 2026-12-23) to the Databricks workspace VPC `10.28.0.0/16` for D3/D4 (Spark → MSK). See "Workspace peering" below.
@@ -61,8 +62,9 @@ Security groups and NACLs: both VPCs use the default allow-all NACLs. The worksp
 
 **Risk (docs/01 §5 item 5):** `rtb-03e5b17d602f1e47e` belongs to another Terraform stack (tags `Terraform=Yes`, `Resource=lakebase-sqlserver`). If that stack manages its routes inline (`route {}` blocks in `aws_route_table`), its next apply deletes `10.20.0.0/16 → pcx`. D3/D4 then lose MSK with no error on this side. Check before every D3/D4 run, and re-add the route in one command:
 ```sh
-scripts/peering-check.sh          # peering active + both routes (exit 1 if not)
-scripts/peering-check.sh --fix    # re-create the workspace route if missing
+scripts/peering-check.sh          # peering active + both routes -> pcx and active (exit 1 if not)
+scripts/peering-check.sh --fix    # create a missing route, or repoint one with the wrong/inactive target
+                                  # (only while the peering itself is active)
 # or: cd infra/aws && TF_VAR_owner=alex.feng@databricks.com terraform apply -target=aws_route.workspace_to_bench
 ```
 Setting `enable_workspace_peering = false` removes the peering and both routes.

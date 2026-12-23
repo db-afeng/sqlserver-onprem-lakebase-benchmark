@@ -1,6 +1,8 @@
 # D3/D4: Databricks classic compute (workspace VPC 10.28.0.0/16) -> MSK in the
-# benchmark VPC. Off by default: the workspace route table belongs to another
-# Terraform stack, so enable only when D3/D4 are built.
+# benchmark VPC. On by default (enable_workspace_peering = true since
+# 2026-12-23). The workspace route table belongs to another Terraform stack,
+# whose next apply may strip aws_route.workspace_to_bench; check it with
+# scripts/peering-check.sh and repair with --fix (README "Workspace peering").
 
 resource "aws_vpc_peering_connection" "workspace" {
   count       = var.enable_workspace_peering ? 1 : 0

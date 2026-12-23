@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 # Verify the benchmark VPC <-> Databricks workspace VPC peering (D3/D4) and,
-# with --fix, re-add the workspace-side route if something removed it.
-#   scripts/peering-check.sh          # exit 0 if peering active and both routes present
-#   scripts/peering-check.sh --fix    # re-create a missing 10.20.0.0/16 -> pcx route
+# with --fix, repair either peering route if something removed or broke it.
+#   scripts/peering-check.sh          # exit 0 if peering active and both routes -> pcx, active
+#   scripts/peering-check.sh --fix    # create a missing route, or repoint one whose target is
+#                                     # wrong or not active (e.g. blackhole) at the peering
+# --fix only touches routes while the peering itself is active; a deleted or
+# pending peering needs `terraform apply` in infra/aws.
 # The workspace route table (rtb-03e5b17d602f1e47e) belongs to another
 # Terraform stack (lakebase-sqlserver), whose next apply may strip routes it
 # doesn't know about (docs/01 §5 item 5). `terraform apply` in infra/aws also
@@ -31,13 +34,33 @@ route_state() {
     | jq -r --arg c "$2" '[.RouteTables[0].Routes[] | select(.DestinationCidrBlock == $c)][0]
         | if . == null then "missing" else "\(.VpcPeeringConnectionId // .GatewayId // .NatGatewayId // "?") \(.State)" end'
 }
-b="$(route_state "$BENCH_RT" "$WS_CIDR")"; echo "bench $BENCH_RT: $WS_CIDR -> $b"
-[ "$b" = "$PCX active" ] || ok=0
-w="$(route_state "$WS_RT" "$BENCH_CIDR")"; echo "workspace $WS_RT: $BENCH_CIDR -> $w"
-if [ "$w" != "$PCX active" ] && [ "$FIX" = 1 ] && [ "$w" = missing ]; then
-  aws ec2 create-route "${A[@]}" --route-table-id "$WS_RT" --destination-cidr-block "$BENCH_CIDR" \
-    --vpc-peering-connection-id "$PCX" >/dev/null
-  w="$(route_state "$WS_RT" "$BENCH_CIDR")"; echo "re-added: $BENCH_CIDR -> $w"
-fi
-[ "$w" = "$PCX active" ] || ok=0
+
+# check_route LABEL RT CIDR -> prints the route; with --fix (and an active
+# peering) creates it if missing or repoints it if its target/state is wrong.
+# Returns 0 only if the route ends up as "<pcx> active".
+check_route() {
+  local label="$1" rt="$2" cidr="$3" cur
+  cur="$(route_state "$rt" "$cidr")"
+  echo "$label $rt: $cidr -> $cur"
+  [ "$cur" = "$PCX active" ] && return 0
+  [ "$FIX" = 1 ] || return 1
+  if [ "$st" != active ]; then
+    echo "  not fixing: peering $PCX is $st (run terraform apply in infra/aws)"
+    return 1
+  fi
+  if [ "$cur" = missing ]; then
+    aws ec2 create-route "${A[@]}" --route-table-id "$rt" --destination-cidr-block "$cidr" \
+      --vpc-peering-connection-id "$PCX" >/dev/null
+    echo "  re-added"
+  else
+    aws ec2 replace-route "${A[@]}" --route-table-id "$rt" --destination-cidr-block "$cidr" \
+      --vpc-peering-connection-id "$PCX" >/dev/null
+    echo "  repointed (was: $cur)"
+  fi
+  cur="$(route_state "$rt" "$cidr")"
+  echo "$label $rt: $cidr -> $cur"
+  [ "$cur" = "$PCX active" ]
+}
+check_route bench "$BENCH_RT" "$WS_CIDR" || ok=0
+check_route workspace "$WS_RT" "$BENCH_CIDR" || ok=0
 if [ "$ok" = 1 ]; then echo "peering: OK"; else echo "peering: NOT OK" >&2; exit 1; fi
