@@ -55,31 +55,39 @@ refuses a different file unless `LFC_UTILITY_ALLOW_NEW=1`.
 
 ```sh
 # <state>/archs/D2/control.sh works the same (it finds the repo via <state>/archs/D2/repo or D2_REPO)
-archs/d2/control.sh start         # both pipelines, start-update full_refresh=false; waits until the updates are RUNNING
+archs/d2/control.sh start         # both pipelines, start-update full_refresh=false; returns once the probe and
+                                  # orders flows of both pipelines are RUNNING (= applying), ~1.5-2 min
 archs/d2/control.sh stop          # sync pipeline then LFC; waits for IDLE
-archs/d2/control.sh status        # one JSON line; doesn't touch Lakebase
+archs/d2/control.sh status        # one JSON line; exit 0 running / 3 stopped / 1 error; never touches Lakebase
+                                  # (sync pipeline id from ids.json, outputs or the pipeline list; never get-synced-table)
 archs/d2/control.sh status --tables   # + synced-table states: WAKES a suspended Lakebase endpoint
-archs/d2/control.sh stop-apply    # outage profile: stop only the Lakebase writer (sync pipeline)
-archs/d2/control.sh start-apply
+archs/d2/control.sh stop-apply    # outage profile: stop only the Lakebase writer (sync pipeline); alias outage-start
+archs/d2/control.sh start-apply   # alias outage-end
 archs/d2/control.sh stop-capture  # alternative: stop LFC; CT changes back up on SQL Server (2-day retention)
 archs/d2/control.sh start-capture
 archs/d2/control.sh runmode [default|speed]   # tuned variant (speed = runMode SPEED, Beta)
-archs/d2/smoke.sh --probes 5 --orders 3 --label default   # I/U/D smoke with per-hop timing
+archs/d2/control.sh preflight     # NCC rule ESTABLISHED, NLB target healthy, CT intact on bench_ct (harness pre_run)
+archs/d2/smoke.sh --probes 5 --orders 3 [--variant default|speed]   # I/U/D smoke -> results/D2/smoke/<run_id>/
+archs/d2/tests/test-status-no-wake.sh   # proves plain status never calls get-synced-table (empty cache too)
 ```
 
 Start resumes from checkpoints. LFC keeps its change-tracking position in its own state, the sync pipeline
 keeps its last processed Delta version, and neither re-snapshots (proof in the PR and
-`<state>/archs/D2/restart-proof-*.json`). A full refresh happens only if you ask for one
+`archs/d2/evidence/restart-proof.json`). A full refresh happens only if you ask for one
 (`full_refresh`/`full_refresh_selection`) or if CT retention (2 days) is exceeded while LFC is stopped.
 **Don't leave LFC stopped for more than about 2 days**, or the CT window rolls over and LFC needs a full refresh.
 
-## Smoke results (2026-12-23, `archs/d2/evidence/`)
+## Smoke results (2026-12-23, `results/D2/smoke/`, `"kind": "smoke"`)
 
-Seconds from source commit (midpoint of send/ack) to visible. Delta = CDF `_commit_timestamp`,
-which is whole seconds here, so the split is ±1 s. Lakebase = first 250 ms poll from the Mac that sees it.
-Tunnel RTT at the time: p50 170 ms.
+Build-time smoke tests: 1–5 samples per (table, op). They show that the path works and give the order of
+magnitude; **they are not performance results** (the orchestrated run is), and the SPEED rows in particular are
+n = 1–3, not a comparison. End-to-end = first 250 ms poll from the Mac that sees the change in Lakebase, minus the
+midpoint of the sqlcmd send/ack (both Mac clock). **The per-hop split is approximate (±1 s):** it subtracts a
+Databricks-clock Delta `_commit_timestamp` (whole seconds here) from Mac-clock times. Capture agent: Change
+Tracking read by LFC; pollinginterval not applicable. Tunnel RTT at the time: p50 170 ms.
+Run dirs: `results/D2/smoke/d2-smoke-default-20261223T041716Z/`, `results/D2/smoke/d2-smoke-speed-20261223T043713Z/`.
 
-| Run mode | Table.op (n) | End-to-end p50 [min–max] | Source → Delta p50 | Delta → Lakebase p50 |
+| Run mode | Table.op (n) | End-to-end p50 [min–max] | Source → Delta p50 (≈) | Delta → Lakebase p50 (≈) |
 |---|---|---|---|---|
 | default | probe.insert (5) | 33.9 [27.6–39.0] | 28.7 | 5.2 |
 | default | probe.update (5) | 39.1 [33.5–45.5] | 34.8 | 4.4 |
@@ -90,11 +98,11 @@ Tunnel RTT at the time: p50 170 ms.
 | speed | probe.delete (3) | 28.0 [24.8–29.5] | 24.2 | 3.8 |
 | speed | orders.insert/update/delete (1 each) | 32.5 / 29.5 / 26.5 | 29.2 / 27.1 / 23.6 | 3.3 / 2.5 / 2.9 |
 
-- **Most of the latency is LFC** (CT extract → staging volume → Auto Loader → MERGE). In default mode LFC commits a
-  MERGE about every 15–17 s, and changes sit about 20–40 s before they show in Delta. SPEED (the pipeline logs
-  "Update optimized for latency." where default logs "optimized for large number of tables") shaved a few
-  seconds on this tiny sample, but source → Delta still never went under about 21 s.
-- **The synced table adds 2.5–6 s** (Delta commit → Lakebase row).
+- **Most of the latency is LFC** (CT extract → staging volume → Auto Loader → MERGE): roughly 21–42 s (approximate
+  split). In default mode LFC committed a MERGE about every 15–17 s. SPEED (the pipeline logs "Update optimized for
+  latency." where default logs "optimized for large number of tables") looked a few seconds faster on n = 1–3,
+  which says nothing reliable; the orchestrated run measures both variants.
+- **The synced table adds roughly 2.5–6 s** (approximate split, Delta commit → Lakebase row).
 - Deletes are applied in both layers: a CDF `delete` row in Delta, then the row is gone in Postgres.
 - Initial snapshot: 2 pre-existing `orders` rows were snapshotted on the first successful update (about 70 s
   from extractor start to snapshot complete for these tiny tables). The synced tables did their own initial
@@ -102,6 +110,23 @@ Tunnel RTT at the time: p50 170 ms.
 - Stop → start: the rows written while stopped were visible **125 s** after `control.sh start`, mostly
   serverless start-up (extractor connected about 25 s in, applier flows running about 100 s in). Restart proof:
   `evidence/restart-proof.json` (all 7 checks pass).
+
+## Profile 7 (schema change) on the CT source
+
+Contract §9: the harness runs `ALTER TABLE dbo.orders ADD loyalty_tier VARCHAR(16) NULL` on `bench_ct`, writes rows
+that use it, and drops the column after D2's last run. No manual step is configured (`schema_change_hook: null`):
+- **ADD:** LFC ingests new source columns automatically, and integrated CDC pipelines always ingest all columns
+  ([sql-server-limits, Schema evolution](https://docs.databricks.com/aws/en/ingestion/lakeflow-connect/sql-server-limits#schema-evolution)).
+  With utility script v1.7, CT needs no DDL support objects for automatic schema evolution
+  ([utility reference](https://docs.databricks.com/aws/en/ingestion/lakeflow-connect/sql-server-utility-reference)).
+  Continuous mode applies schema changes by cancel-and-restart
+  ([continuous-integrated-cdc, Limitations](https://docs.databricks.com/aws/en/ingestion/lakeflow-connect/continuous-integrated-cdc#limitations)),
+  so expect a 1.5–2 min latency spike. Synced tables support additive changes in Continuous mode
+  ([sync-tables](https://docs.databricks.com/aws/en/oltp/projects/sync-tables)). Not exercised at build time.
+- **Not allowed:** a column with a DEFAULT, or a computed or identity column, stops LFC for that table until a full refresh.
+- **DROP (revert):** LFC marks the column `inactive` instead of dropping it, and the synced table keeps it. Adding
+  `loyalty_tier` again later fails LFC until `start-update` with `full_refresh_selection: ["orders"]`,
+  `refresh_selection: ["*"]` (or a manual drop of the inactive column).
 
 ## Destroy (teardown phase only)
 
@@ -142,6 +167,8 @@ belong to the shared stack.
   has no tags. Serverless billing tags need a budget policy, and creating one needs `CreateBudgetPolicyPermission`
   on the account, which this principal lacks. Until a human creates one, attribute cost with
   `system.billing.usage.usage_metadata.dlt_pipeline_id` (both pipelines) and `usage_metadata.project_id` (Lakebase).
+- **Contract §9, capture mechanism.** D2 never enables or disables CT or CDC and never touches replication or the recovery model. `setup.sh sqlserver` refuses to run unless CT is already on for `bench_ct` and both tables, because `lakeflowSetupChangeTracking` would otherwise enable it. Every smoke result records `is_cdc_enabled` / `is_published` for `bench_ct` (both false) and the CT retention (2 DAYS).
+- **Contract §9, target ownership.** The synced tables are owned by the identity that created them, which is also the identity the sync pipeline (the apply engine) runs as. Don't `ALTER OWNER`: the sync pipeline must own them.
 - **Grants.** `lfc_ingest` has exactly the "Non-Azure databases" list from the privileges page, plus what
   `lakeflowSetupChangeTracking @User` grants (VIEW DEFINITION, VIEW CHANGE TRACKING on the two tables).
   `VIEW SERVER STATE` is not granted, because the page recommends it only for SCD type 2 on CT. EXECUTE on

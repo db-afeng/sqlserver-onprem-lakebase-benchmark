@@ -31,6 +31,15 @@ require_path_up() {
 step_sqlserver() {
   mssql_load_secrets
   env_require MSSQL_SA_PASSWORD
+  # Contract §9: no task may enable or disable CT/CDC on the shared SQL Server.
+  # lakeflowSetupChangeTracking would enable CT if it were off, so require the
+  # foundation's CT setup (database + both tables) to be in place already.
+  local ct
+  ct="$(d2_sql_sa "$SRC_DB" -h -1 -W -Q "SET NOCOUNT ON; SELECT CONCAT(
+      (SELECT COUNT(*) FROM sys.change_tracking_databases WHERE database_id = DB_ID()), ':',
+      (SELECT COUNT(*) FROM sys.change_tracking_tables WHERE object_id IN (OBJECT_ID('dbo.probe'), OBJECT_ID('dbo.orders'))))" \
+    </dev/null | head -1 | tr -d '[:space:]')"
+  [ "$ct" = "1:2" ] || die "Change Tracking is not on for $SRC_DB and both tables (got $ct); the foundation owns CT (onprem/sql/31-ct.sql), D2 must not enable it (contract §9)"
   env_load MSSQL_LFC_INGEST_PASSWORD
   if [ -z "${MSSQL_LFC_INGEST_PASSWORD:-}" ]; then
     env_set MSSQL_LFC_INGEST_PASSWORD "$(gen_password)"
