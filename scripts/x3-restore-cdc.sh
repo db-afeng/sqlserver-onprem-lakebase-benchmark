@@ -1,0 +1,276 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+. scripts/lib/env.sh
+. scripts/lib/mssql.sh
+
+mssql_load_secrets
+
+OUT="${1:-$SQLLB_STATE_DIR/outputs/onprem-capture-restored.json}"
+RESTORE_POLLING_INTERVAL="${X3_RESTORE_POLLING_INTERVAL:-5}"
+mkdir -p "$(dirname "$OUT")"
+
+restore_sql="$(mktemp)"
+chmod 600 "$restore_sql"
+cat >"$restore_sql" <<'SQL'
+SET NOCOUNT ON;
+
+DECLARE @expected TABLE (capture_instance sysname PRIMARY KEY);
+INSERT INTO @expected VALUES (N'dbo_probe'), (N'dbo_orders');
+
+DECLARE @missing nvarchar(max);
+
+DECLARE @check nvarchar(64) = N'precheck';
+IF DB_ID(N'bench_cdc') IS NULL
+  THROW 51000, 'bench_cdc missing', 1;
+IF (SELECT is_cdc_enabled FROM sys.databases WHERE name = N'bench_cdc') <> 1
+  THROW 51000, 'bench_cdc CDC is not enabled', 1;
+SELECT @missing = STRING_AGG(e.capture_instance, N',')
+FROM @expected e
+WHERE NOT EXISTS (
+  SELECT 1
+  FROM bench_cdc.cdc.change_tables ct
+  WHERE ct.capture_instance = e.capture_instance
+);
+IF @missing IS NOT NULL
+  THROW 51000, 'CDC capture instances missing before restore', 1;
+
+USE bench_cdc;
+
+DECLARE @publication sysname;
+DECLARE @publications TABLE (name sysname PRIMARY KEY);
+IF OBJECT_ID(N'dbo.syspublications', N'U') IS NOT NULL
+BEGIN
+  INSERT INTO @publications (name)
+  SELECT name FROM dbo.syspublications WHERE name LIKE N'AR_PUBLICATION_%';
+END
+
+DECLARE publication_cursor CURSOR LOCAL FAST_FORWARD FOR
+  SELECT name FROM @publications;
+OPEN publication_cursor;
+FETCH NEXT FROM publication_cursor INTO @publication;
+WHILE @@FETCH_STATUS = 0
+BEGIN
+  EXEC sys.sp_droppublication @publication = @publication;
+  FETCH NEXT FROM publication_cursor INTO @publication;
+END
+CLOSE publication_cursor;
+DEALLOCATE publication_cursor;
+
+USE master;
+IF (SELECT is_cdc_enabled FROM sys.databases WHERE name = N'bench_cdc') <> 1
+  THROW 51000, 'bench_cdc CDC disabled after dropping publications', 1;
+SELECT @missing = STRING_AGG(e.capture_instance, N',')
+FROM @expected e
+WHERE NOT EXISTS (
+  SELECT 1
+  FROM bench_cdc.cdc.change_tables ct
+  WHERE ct.capture_instance = e.capture_instance
+);
+IF @missing IS NOT NULL
+  THROW 51000, 'CDC capture instances missing after dropping publications', 1;
+
+BEGIN TRY
+  EXEC sys.sp_replicationdboption @dbname = N'bench_cdc', @optname = N'publish', @value = N'false';
+END TRY
+BEGIN CATCH
+  IF ERROR_NUMBER() NOT IN (14013, 14050, 20030)
+    THROW;
+END CATCH;
+
+IF (SELECT is_cdc_enabled FROM sys.databases WHERE name = N'bench_cdc') <> 1
+  THROW 51000, 'bench_cdc CDC disabled after unpublishing', 1;
+SELECT @missing = STRING_AGG(e.capture_instance, N',')
+FROM @expected e
+WHERE NOT EXISTS (
+  SELECT 1
+  FROM bench_cdc.cdc.change_tables ct
+  WHERE ct.capture_instance = e.capture_instance
+);
+IF @missing IS NOT NULL
+  THROW 51000, 'CDC capture instances missing after unpublishing', 1;
+
+IF DB_ID(N'distribution') IS NOT NULL
+BEGIN
+  BEGIN TRY
+    EXEC sys.sp_dropdistpublisher @publisher = @@SERVERNAME;
+  END TRY
+  BEGIN CATCH
+    IF ERROR_NUMBER() NOT IN (14080, 20032, 21043)
+      PRINT CONCAT('sp_dropdistpublisher skipped: ', ERROR_NUMBER(), ' ', ERROR_MESSAGE());
+  END CATCH;
+
+  BEGIN TRY
+    EXEC sys.sp_dropdistributiondb @database = N'distribution';
+  END TRY
+  BEGIN CATCH
+    PRINT CONCAT('sp_dropdistributiondb skipped: ', ERROR_NUMBER(), ' ', ERROR_MESSAGE());
+  END CATCH;
+END
+
+BEGIN TRY
+  EXEC sys.sp_dropdistributor @no_checks = 1, @ignore_distributor = 1;
+END TRY
+BEGIN CATCH
+  PRINT CONCAT('sp_dropdistributor skipped: ', ERROR_NUMBER(), ' ', ERROR_MESSAGE());
+END CATCH;
+
+IF (SELECT is_cdc_enabled FROM sys.databases WHERE name = N'bench_cdc') <> 1
+  THROW 51000, 'bench_cdc CDC disabled after distributor cleanup', 1;
+SELECT @missing = STRING_AGG(e.capture_instance, N',')
+FROM @expected e
+WHERE NOT EXISTS (
+  SELECT 1
+  FROM bench_cdc.cdc.change_tables ct
+  WHERE ct.capture_instance = e.capture_instance
+);
+IF @missing IS NOT NULL
+  THROW 51000, 'CDC capture instances missing after distributor cleanup', 1;
+
+USE bench_cdc;
+IF NOT EXISTS (
+  SELECT 1
+  FROM msdb.dbo.cdc_jobs
+  WHERE database_id = DB_ID(N'bench_cdc')
+    AND job_type = N'capture'
+)
+BEGIN
+  EXEC sys.sp_cdc_add_job @job_type = N'capture';
+END
+GO
+SQL
+
+sql_sa master <"$restore_sql"
+rm -f "$restore_sql"
+
+scripts/onprem.sh pollinginterval "$RESTORE_POLLING_INTERVAL" >/dev/null
+
+before_session="$(sql_val sa bench_cdc "SELECT ISNULL(MAX(session_id), 0) FROM sys.dm_cdc_log_scan_sessions;")"
+sql_sa bench_cdc >/dev/null <<'SQL'
+SET NOCOUNT ON;
+DECLARE @probe_id bigint = -1 * DATEDIFF_BIG(MILLISECOND, '19700101', SYSUTCDATETIME());
+INSERT INTO dbo.probe (probe_id, run_id, op_seq, client_sent_utc, db_commit_utc, payload)
+VALUES (@probe_id, 'x3-restore-cdc', 0, SYSUTCDATETIME(), SYSUTCDATETIME(), 'advance dm_cdc_log_scan_sessions');
+DELETE FROM dbo.probe WHERE probe_id = @probe_id;
+SQL
+python3 - <<'PY'
+import time
+time.sleep(12)
+PY
+after_session="$(sql_val sa bench_cdc "SELECT ISNULL(MAX(session_id), 0) FROM sys.dm_cdc_log_scan_sessions;")"
+
+scripts/onprem.sh logbackup >/dev/null
+
+evidence_sql="$(mktemp)"
+chmod 600 "$evidence_sql"
+cat >"$evidence_sql" <<'SQL'
+SET NOCOUNT ON;
+USE bench_cdc;
+DECLARE @json nvarchar(max);
+SELECT @json = (
+  SELECT
+    SYSUTCDATETIME() AS measured_utc,
+    (SELECT is_cdc_enabled, is_published, log_reuse_wait_desc
+     FROM sys.databases
+     WHERE name = N'bench_cdc'
+     FOR JSON PATH, WITHOUT_ARRAY_WRAPPER) AS bench_cdc,
+    (SELECT capture_instance,
+            OBJECT_SCHEMA_NAME(source_object_id, DB_ID(N'bench_cdc')) AS source_schema,
+            OBJECT_NAME(source_object_id, DB_ID(N'bench_cdc')) AS source_table,
+            supports_net_changes
+     FROM bench_cdc.cdc.change_tables
+     ORDER BY capture_instance
+     FOR JSON PATH) AS change_tables,
+    (SELECT job_type, pollinginterval, maxtrans, maxscans, continuous
+     FROM msdb.dbo.cdc_jobs
+     WHERE database_id = DB_ID(N'bench_cdc')
+     ORDER BY job_type
+     FOR JSON PATH) AS cdc_jobs,
+    (SELECT CASE WHEN EXISTS (
+       SELECT 1
+       FROM msdb.dbo.sysjobs j
+       JOIN msdb.dbo.sysjobactivity ja ON ja.job_id = j.job_id
+       WHERE j.name = N'cdc.bench_cdc_capture'
+         AND ja.session_id = (SELECT MAX(session_id) FROM msdb.dbo.syssessions)
+         AND ja.start_execution_date IS NOT NULL
+         AND ja.stop_execution_date IS NULL
+     ) THEN CAST(1 AS bit) ELSE CAST(0 AS bit) END AS running
+     FOR JSON PATH, WITHOUT_ARRAY_WRAPPER) AS capture_job,
+    (SELECT TOP (5) session_id, start_time, end_time, latency, error_count
+     FROM sys.dm_cdc_log_scan_sessions
+     ORDER BY session_id DESC
+     FOR JSON PATH) AS recent_log_scan_sessions,
+    (SELECT j.name, c.name AS category
+     FROM msdb.dbo.sysjobs j
+     LEFT JOIN msdb.dbo.syscategories c ON c.category_id = j.category_id
+     WHERE (c.name = N'REPL-LogReader' OR j.name LIKE N'%LogReader%')
+     ORDER BY j.name
+     FOR JSON PATH) AS repl_logreader_jobs,
+    (SELECT name FROM sys.databases WHERE name = N'distribution' FOR JSON PATH) AS distribution_databases,
+    (SELECT name, is_distributor FROM sys.servers WHERE is_distributor = 1 FOR JSON PATH) AS distributors
+  FOR JSON PATH, WITHOUT_ARRAY_WRAPPER
+);
+SELECT @json;
+SQL
+
+raw_json="$(
+  SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" docker exec -i -e SQLCMDPASSWORD "$MSSQL_CONTAINER" \
+    "$SQLCMD" -C -S localhost -U sa -d master -b -I -y 0 -Y 0 <"$evidence_sql" |
+    python3 -c 'import sys; print("".join(line.strip() for line in sys.stdin if line.strip().startswith("{")))'
+)"
+rm -f "$evidence_sql"
+
+RAW_JSON="$raw_json" BEFORE_SESSION="$before_session" AFTER_SESSION="$after_session" RESTORE_POLLING_INTERVAL="$RESTORE_POLLING_INTERVAL" python3 - "$OUT" <<'PY'
+import json
+import os
+import sys
+
+out = sys.argv[1]
+data = json.loads(os.environ["RAW_JSON"])
+for key in ["bench_cdc", "change_tables", "cdc_jobs", "capture_job", "recent_log_scan_sessions", "repl_logreader_jobs", "distribution_databases", "distributors"]:
+    value = data.get(key)
+    if isinstance(value, str) and value:
+        data[key] = json.loads(value)
+    elif value is None:
+        data[key] = [] if key.endswith("s") or key in {"change_tables", "cdc_jobs"} else {}
+data["log_scan_session_before_wait"] = int(os.environ["BEFORE_SESSION"] or 0)
+data["log_scan_session_after_wait"] = int(os.environ["AFTER_SESSION"] or 0)
+data["log_scan_sessions_advanced"] = data["log_scan_session_after_wait"] > data["log_scan_session_before_wait"]
+
+errors = []
+bench = data.get("bench_cdc") or {}
+if bench.get("is_cdc_enabled") != True:
+    errors.append("bench_cdc is_cdc_enabled is not 1")
+if bench.get("log_reuse_wait_desc") == "REPLICATION":
+    errors.append("log_reuse_wait_desc is still REPLICATION")
+captures = {(ct.get("capture_instance"), ct.get("source_schema"), ct.get("source_table")) for ct in data.get("change_tables", [])}
+if ("dbo_probe", "dbo", "probe") not in captures:
+    errors.append("dbo_probe capture instance missing")
+if ("dbo_orders", "dbo", "orders") not in captures:
+    errors.append("dbo_orders capture instance missing")
+capture_jobs = [j for j in data.get("cdc_jobs", []) if j.get("job_type") == "capture"]
+if len(capture_jobs) != 1:
+    errors.append("expected one capture cdc_jobs row")
+elif capture_jobs[0].get("pollinginterval") != int(os.environ.get("RESTORE_POLLING_INTERVAL", "5")):
+    errors.append(f"capture pollinginterval is not {os.environ.get('RESTORE_POLLING_INTERVAL', '5')}")
+if not (data.get("capture_job") or {}).get("running"):
+    errors.append("capture job is not running")
+if not data.get("log_scan_sessions_advanced"):
+    errors.append("dm_cdc_log_scan_sessions did not advance")
+leftover_repl = [
+    job for job in data.get("repl_logreader_jobs", [])
+    if job.get("name") != "cdc.bench_cdc_capture"
+]
+data["leftover_non_cdc_repl_logreader_jobs"] = leftover_repl
+if leftover_repl:
+    errors.append("leftover non-CDC REPL-LogReader jobs exist")
+
+data["ok"] = not errors
+data["errors"] = errors
+with open(out, "w", encoding="utf-8") as f:
+    json.dump(data, f, indent=2, default=str)
+    f.write("\n")
+print(json.dumps({"ok": data["ok"], "errors": errors, "out": out}, indent=2))
+if errors:
+    sys.exit(1)
+PY

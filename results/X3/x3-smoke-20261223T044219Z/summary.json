@@ -1,0 +1,131 @@
+{
+  "arch": "x3",
+  "run_id": "x3-smoke-20261223T044219Z",
+  "started_utc": "2026-12-23T04:43:41.558955Z",
+  "ended_utc": "2026-12-23T04:47:15.072803Z",
+  "variant": "lowlat",
+  "row_operations": 12,
+  "latency_samples": [
+    {
+      "label": "probe insert 1798001024001",
+      "commit_est_utc": "2026-12-23T04:43:44.355000Z",
+      "visible_utc": "2026-12-23T04:45:26.730000Z",
+      "latency_ms": 102375
+    },
+    {
+      "label": "probe insert 1798001024002",
+      "commit_est_utc": "2026-12-23T04:45:26.808000Z",
+      "visible_utc": "2026-12-23T04:45:29.847000Z",
+      "latency_ms": 3039
+    },
+    {
+      "label": "probe update 1798001024001",
+      "commit_est_utc": "2026-12-23T04:45:29.944000Z",
+      "visible_utc": "2026-12-23T04:45:31.348000Z",
+      "latency_ms": 1404
+    },
+    {
+      "label": "probe update 1798001024002",
+      "commit_est_utc": "2026-12-23T04:45:31.429000Z",
+      "visible_utc": "2026-12-23T04:45:32.778000Z",
+      "latency_ms": 1349
+    },
+    {
+      "label": "probe delete 1798001024001",
+      "commit_est_utc": "2026-12-23T04:45:32.860000Z",
+      "visible_utc": "2026-12-23T04:45:34.264000Z",
+      "latency_ms": 1404
+    },
+    {
+      "label": "probe delete 1798001024002",
+      "commit_est_utc": "2026-12-23T04:45:34.338000Z",
+      "visible_utc": "2026-12-23T04:45:35.714000Z",
+      "latency_ms": 1376
+    },
+    {
+      "label": "orders insert 1798001024101",
+      "commit_est_utc": "2026-12-23T04:45:35.792000Z",
+      "visible_utc": "2026-12-23T04:45:37.162000Z",
+      "latency_ms": 1370
+    },
+    {
+      "label": "orders insert 1798001024102",
+      "commit_est_utc": "2026-12-23T04:45:37.254000Z",
+      "visible_utc": "2026-12-23T04:45:38.720000Z",
+      "latency_ms": 1466
+    },
+    {
+      "label": "orders update 1798001024101",
+      "commit_est_utc": "2026-12-23T04:45:38.798000Z",
+      "visible_utc": "2026-12-23T04:45:41.759000Z",
+      "latency_ms": 2961
+    },
+    {
+      "label": "orders update 1798001024102",
+      "commit_est_utc": "2026-12-23T04:45:41.847000Z",
+      "visible_utc": "2026-12-23T04:45:43.231000Z",
+      "latency_ms": 1384
+    },
+    {
+      "label": "orders delete 1798001024101",
+      "commit_est_utc": "2026-12-23T04:45:43.359000Z",
+      "visible_utc": "2026-12-23T04:45:45.312000Z",
+      "latency_ms": 1953
+    },
+    {
+      "label": "orders delete 1798001024102",
+      "commit_est_utc": "2026-12-23T04:45:45.397000Z",
+      "visible_utc": "2026-12-23T04:45:46.818000Z",
+      "latency_ms": 1421
+    }
+  ],
+  "latency_summary_ms": {
+    "probe_insert": {
+      "n": 2,
+      "min": 3039,
+      "p50": 52707.0,
+      "p95": 102375,
+      "max": 102375
+    },
+    "probe_update": {
+      "n": 2,
+      "min": 1349,
+      "p50": 1376.5,
+      "p95": 1404,
+      "max": 1404
+    },
+    "probe_delete": {
+      "n": 2,
+      "min": 1376,
+      "p50": 1390.0,
+      "p95": 1404,
+      "max": 1404
+    },
+    "orders_insert": {
+      "n": 2,
+      "min": 1370,
+      "p50": 1418.0,
+      "p95": 1466,
+      "max": 1466
+    },
+    "orders_update": {
+      "n": 2,
+      "min": 1384,
+      "p50": 2172.5,
+      "p95": 2961,
+      "max": 2961
+    },
+    "orders_delete": {
+      "n": 2,
+      "min": 1421,
+      "p50": 1687.0,
+      "p95": 1953,
+      "max": 1953
+    }
+  },
+  "delete_verification": {
+    "probe_deleted_count": "0",
+    "orders_deleted_count": "0"
+  },
+  "task_status_after_stop": "stopped"
+}

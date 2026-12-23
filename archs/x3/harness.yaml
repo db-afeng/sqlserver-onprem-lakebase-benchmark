@@ -2,6 +2,11 @@ arch: x3
 name: "AWS DMS instance CDC to Lakebase"
 capture:
   type: cdc
+  mechanism: "AWS DMS self-managed SQL Server uses MS-Replication/Log Reader Agent for primary-key tables during X3's run window"
+  run_window_setup: "archs/x3/control.sh prepare"
+  run_window_teardown: "archs/x3/control.sh stop"
+  pollinginterval_variant_applies: false
+  polling_note: "The shared CDC capture-job 5s/1s pollinginterval experiment does not apply to X3; DMS uses the SQL Server Log Reader Agent while prepared."
   source_engine: sqlserver
   source_database: bench_cdc
   source_schema: dbo
@@ -22,7 +27,7 @@ apply:
     tasks:
       lowlat: x3-lowlat
       batch: x3-batch
-  start_command: "X3_VARIANT=${X3_VARIANT:-lowlat} archs/x3/control.sh start"
+  start_command: "X3_VARIANT=${X3_VARIANT:-lowlat} archs/x3/control.sh prepare"
   stop_command: "X3_VARIANT=${X3_VARIANT:-lowlat} archs/x3/control.sh stop"
 lakebase:
   project: sqllb-x3
@@ -44,7 +49,9 @@ caveats:
   - "Only one DMS task variant should run at a time."
   - "DMS TargetTablePrepMode is DO_NOTHING; target tables are pre-created."
   - "Deletes are expected to apply as physical deletes and must be verified in every run."
-  - "The DMS replication instance is instance-based and cannot be stopped; control.sh stop stops replication tasks only."
+  - "control.sh prepare temporarily enables SQL Server publishing/distribution for the selected X3 run."
+  - "control.sh stop stops all X3 tasks, drops DMS publications/unpublishes bench_cdc, recreates the prior CDC capture job polling interval, runs a log backup, and verifies restoration."
+  - "The DMS replication instance is instance-based and cannot be stopped; control.sh stop stops replication tasks and restores shared SQL Server capture state."
 metrics:
   cloudwatch_namespace: AWS/DMS
   latency_metrics:

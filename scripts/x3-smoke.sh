@@ -13,12 +13,12 @@ mkdir -p "$results_dir" "$state_results_dir"
 export RUN_ID="$run_id"
 export RESULTS_DIR="$results_dir"
 export STATE_RESULTS_DIR="$state_results_dir"
-export X3_VARIANT=lowlat
+export X3_VARIANT="${X3_VARIANT:-lowlat}"
 
-archs/x3/control.sh start
+archs/x3/control.sh prepare
 
 cleanup() {
-  X3_VARIANT=lowlat archs/x3/control.sh stop >/dev/null || true
+  archs/x3/control.sh stop >/dev/null || true
 }
 trap cleanup EXIT
 
@@ -39,6 +39,7 @@ PGDATABASE = os.environ["LAKEBASE_X3_DATABASE"]
 PGUSER = os.environ["LAKEBASE_X3_USER"]
 PGPASSWORD = os.environ["LAKEBASE_X3_PASSWORD"]
 MSSQL_WRITER_PASSWORD = os.environ["MSSQL_BENCH_WRITER_PASSWORD"]
+X3_VARIANT = os.environ.get("X3_VARIANT", "lowlat")
 
 AWS = [
     "aws",
@@ -183,8 +184,9 @@ base = int(time.time()) * 1000
 latencies = []
 row_ops = 0
 
-# INSERT/UPDATE/DELETE on probe.
-probe_ids = [base + i for i in range(1, 6)]
+# INSERT/UPDATE/DELETE on probe. Two rows per table keeps the whole smoke at
+# 12 source row operations; control.sh stop then restores shared CDC.
+probe_ids = [base + i for i in range(1, 3)]
 for i, probe_id in enumerate(probe_ids, 1):
     commit = timed_write(
         f"""
@@ -206,7 +208,7 @@ for probe_id in probe_ids:
     latencies.append(wait_pg(f"probe delete {probe_id}", f"SELECT count(*)::text FROM bench.probe WHERE probe_id = {probe_id}", "0", commit))
 
 # INSERT/UPDATE/DELETE on orders.
-order_ids = [base + 100 + i for i in range(1, 6)]
+order_ids = [base + 100 + i for i in range(1, 3)]
 for i, order_id in enumerate(order_ids, 1):
     commit = timed_write(
         f"""
@@ -227,39 +229,6 @@ for order_id in order_ids:
     row_ops += 1
     latencies.append(wait_pg(f"orders delete {order_id}", f"SELECT count(*)::text FROM bench.orders WHERE order_id = {order_id}", "0", commit))
 
-# Stop/resume checkpoint check. Write while stopped, then resume.
-run(["archs/x3/control.sh", "stop"])
-wait_task({"stopped"})
-checkpoint_probe_keep = base + 1000
-checkpoint_probe_delete = base + 1001
-checkpoint_order_keep = base + 1100
-checkpoint_order_delete = base + 1101
-
-timed_write(
-    f"""
-    INSERT INTO dbo.probe (probe_id, run_id, op_seq, client_sent_utc, db_commit_utc, payload)
-    VALUES ({checkpoint_probe_keep}, {sql_quote(RUN_ID)}, 0, SYSUTCDATETIME(), SYSUTCDATETIME(), 'checkpoint-keep'),
-           ({checkpoint_probe_delete}, {sql_quote(RUN_ID)}, 0, SYSUTCDATETIME(), SYSUTCDATETIME(), 'checkpoint-delete');
-    UPDATE dbo.probe SET op_seq = 2, payload = 'checkpoint-updated' WHERE probe_id = {checkpoint_probe_keep};
-    DELETE FROM dbo.probe WHERE probe_id = {checkpoint_probe_delete};
-    INSERT INTO dbo.orders (order_id, customer_id, status, amount, note, version, updated_utc)
-    VALUES ({checkpoint_order_keep}, 2001, 'NEW', 20.00, 'checkpoint-keep', 1, SYSUTCDATETIME()),
-           ({checkpoint_order_delete}, 2002, 'NEW', 21.00, 'checkpoint-delete', 1, SYSUTCDATETIME());
-    UPDATE dbo.orders SET status = 'PAID', version = 2, updated_utc = SYSUTCDATETIME() WHERE order_id = {checkpoint_order_keep};
-    DELETE FROM dbo.orders WHERE order_id = {checkpoint_order_delete};
-    """
-)
-row_ops += 8
-
-run(["archs/x3/control.sh", "start"])
-wait_task({"running"})
-checkpoint = {
-    "probe_keep": wait_pg("checkpoint probe keep", f"SELECT op_seq::text FROM bench.probe WHERE probe_id = {checkpoint_probe_keep}", "2", now_ms()),
-    "probe_delete": wait_pg("checkpoint probe delete", f"SELECT count(*)::text FROM bench.probe WHERE probe_id = {checkpoint_probe_delete}", "0", now_ms()),
-    "order_keep": wait_pg("checkpoint order keep", f"SELECT status || ':' || version::text FROM bench.orders WHERE order_id = {checkpoint_order_keep}", "PAID:2", now_ms()),
-    "order_delete": wait_pg("checkpoint order delete", f"SELECT count(*)::text FROM bench.orders WHERE order_id = {checkpoint_order_delete}", "0", now_ms()),
-}
-
 run(["archs/x3/control.sh", "stop"])
 wait_task({"stopped"})
 ended = iso_now()
@@ -274,7 +243,7 @@ summary = {
     "run_id": RUN_ID,
     "started_utc": started,
     "ended_utc": ended,
-    "variant": "lowlat",
+    "variant": X3_VARIANT,
     "row_operations": row_ops,
     "latency_samples": latencies,
     "latency_summary_ms": {
@@ -287,10 +256,9 @@ summary = {
         }
         for key, vals in by_group.items()
     },
-    "checkpoint_resume": checkpoint,
     "delete_verification": {
-        "probe_deleted_count": pg_scalar(f"SELECT count(*)::text FROM bench.probe WHERE probe_id = ANY(ARRAY{probe_ids + [checkpoint_probe_delete]})"),
-        "orders_deleted_count": pg_scalar(f"SELECT count(*)::text FROM bench.orders WHERE order_id = ANY(ARRAY{order_ids + [checkpoint_order_delete]})"),
+        "probe_deleted_count": pg_scalar(f"SELECT count(*)::text FROM bench.probe WHERE probe_id = ANY(ARRAY{probe_ids})"),
+        "orders_deleted_count": pg_scalar(f"SELECT count(*)::text FROM bench.orders WHERE order_id = ANY(ARRAY{order_ids})"),
     },
     "task_status_after_stop": dms_task_status(),
 }

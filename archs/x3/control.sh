@@ -9,20 +9,23 @@ AWS_PROFILE_BENCH="${AWS_PROFILE_BENCH:-aws-sandbox-field-eng_databricks-sandbox
 AWS_REGION_BENCH="${AWS_REGION_BENCH:-us-west-2}"
 VARIANT="${X3_VARIANT:-${TUNED_VARIANT:-lowlat}}"
 DMS_HOURLY_USD="${DMS_HOURLY_USD:-0.176}"
+RUN_WINDOW_JSON="$STATE_DIR/archs/X3/run-window.json"
+RESTORE_EVIDENCE_JSON="$STATE_DIR/outputs/onprem-capture-restored.json"
 
 aws_dms() {
   aws --profile "$AWS_PROFILE_BENCH" --region "$AWS_REGION_BENCH" dms "$@"
 }
 
-task_arn() {
-  case "$VARIANT" in
+task_arn_for() {
+  local variant="$1"
+  case "$variant" in
     lowlat|batch) ;;
-    *) echo "unknown X3_VARIANT=$VARIANT (expected lowlat or batch)" >&2; return 2 ;;
+    *) echo "unknown X3_VARIANT=$variant (expected lowlat or batch)" >&2; return 2 ;;
   esac
-  jq -r --arg variant "$VARIANT" '.replication_task_arns.value[$variant]' "$OUTPUTS_JSON"
+  jq -r --arg variant "$variant" '.replication_task_arns.value[$variant]' "$OUTPUTS_JSON"
 }
 
-task_status() {
+task_status_for_arn() {
   local arn="$1"
   aws_dms describe-replication-tasks \
     --filters "Name=replication-task-arn,Values=$arn" \
@@ -30,10 +33,41 @@ task_status() {
     --output text
 }
 
+task_status_for() {
+  task_status_for_arn "$(task_arn_for "$1")"
+}
+
+wait_task_not_running() {
+  local variant="$1" status _ arn
+  arn="$(task_arn_for "$variant")"
+  for _ in $(seq 1 120); do
+    status="$(task_status_for_arn "$arn")"
+    case "$status" in
+      ready|stopped|failed) return 0 ;;
+    esac
+    sleep 2
+  done
+  echo "task $variant did not stop; status=$status" >&2
+  return 1
+}
+
+wait_task_running() {
+  local variant="$1" status _ arn
+  arn="$(task_arn_for "$variant")"
+  for _ in $(seq 1 120); do
+    status="$(task_status_for_arn "$arn")"
+    [ "$status" = "running" ] && return 0
+    [ "$status" = "failed" ] && { echo "task $variant failed while starting" >&2; return 1; }
+    sleep 2
+  done
+  echo "task $variant did not reach running; status=$status" >&2
+  return 1
+}
+
 start_task() {
-  local arn status start_type
-  arn="$(task_arn)"
-  status="$(task_status "$arn")"
+  local variant="${1:-$VARIANT}" arn status start_type
+  arn="$(task_arn_for "$variant")"
+  status="$(task_status_for_arn "$arn")"
 
   case "$status" in
     running|starting)
@@ -57,15 +91,76 @@ start_task() {
 }
 
 stop_task() {
-  local arn status
-  arn="$(task_arn)"
-  status="$(task_status "$arn")"
+  local variant="${1:-$VARIANT}" arn status
+  arn="$(task_arn_for "$variant")"
+  status="$(task_status_for_arn "$arn")"
 
   case "$status" in
     running|starting|modifying)
       aws_dms stop-replication-task --replication-task-arn "$arn" >/dev/null
       ;;
   esac
+}
+
+current_capture_polling_interval() {
+  (
+    cd "$REPO_ROOT"
+    # shellcheck source=../../scripts/lib/env.sh
+    . scripts/lib/env.sh
+    # shellcheck source=../../scripts/lib/mssql.sh
+    . scripts/lib/mssql.sh
+    mssql_load_secrets
+    sql_val sa master "SELECT ISNULL((SELECT pollinginterval FROM msdb.dbo.cdc_jobs WHERE database_id = DB_ID('bench_cdc') AND job_type = 'capture'), 5);"
+  )
+}
+
+prepare_task() {
+  local previous_polling_interval
+  previous_polling_interval="$(current_capture_polling_interval)"
+  mkdir -p "$(dirname "$RUN_WINDOW_JSON")"
+  jq -n \
+    --arg started_utc "$(date -u +%FT%TZ)" \
+    --arg variant "$VARIANT" \
+    --argjson previous_polling_interval "$previous_polling_interval" \
+    '{started_utc:$started_utc, variant:$variant, previous_polling_interval:$previous_polling_interval}' \
+    >"$RUN_WINDOW_JSON"
+
+  # Only one X3 task may run at a time.
+  for other in lowlat batch; do
+    [ "$other" = "$VARIANT" ] && continue
+    stop_task "$other"
+    wait_task_not_running "$other"
+  done
+
+  (cd "$REPO_ROOT" && scripts/x3-setup-distributor.sh >/dev/null)
+  start_task "$VARIANT"
+  wait_task_running "$VARIANT"
+}
+
+restore_capture() {
+  local previous_polling_interval attempt
+  previous_polling_interval="5"
+  if [ -f "$RUN_WINDOW_JSON" ]; then
+    previous_polling_interval="$(jq -r '.previous_polling_interval // 5' "$RUN_WINDOW_JSON")"
+  fi
+  for attempt in 1 2 3; do
+    if (cd "$REPO_ROOT" && X3_RESTORE_POLLING_INTERVAL="$previous_polling_interval" scripts/x3-restore-cdc.sh "$RESTORE_EVIDENCE_JSON" >/dev/null); then
+      return 0
+    fi
+    echo "restore attempt $attempt failed; retrying" >&2
+    sleep 5
+  done
+  (cd "$REPO_ROOT" && X3_RESTORE_POLLING_INTERVAL="$previous_polling_interval" scripts/x3-restore-cdc.sh "$RESTORE_EVIDENCE_JSON")
+}
+
+stop_and_restore() {
+  for variant in lowlat batch; do
+    stop_task "$variant"
+  done
+  for variant in lowlat batch; do
+    wait_task_not_running "$variant"
+  done
+  restore_capture
 }
 
 status_json() {
@@ -88,8 +183,8 @@ status_json() {
 }
 
 case "${1:-status}" in
-  start) start_task ;;
-  stop) stop_task ;;
+  prepare | start) prepare_task ;;
+  stop) stop_and_restore ;;
   status) status_json ;;
-  *) echo "usage: $0 {start|stop|status}" >&2; exit 2 ;;
+  *) echo "usage: $0 {prepare|start|stop|status}" >&2; exit 2 ;;
 esac
