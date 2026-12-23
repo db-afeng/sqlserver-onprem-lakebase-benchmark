@@ -1,0 +1,268 @@
+{
+  "kind": "smoke",
+  "arch": "x3",
+  "started_utc": "2026-12-23T22:52:04.610582Z",
+  "rows_inserted_total": 4,
+  "variants": [
+    {
+      "variant": "lowlat",
+      "run_id": "x3-r9-lowlat-20261223T225204Z",
+      "steps": [
+        {
+          "cmd": [
+            "/Users/alex.feng/Documents/db-projects/sqllb-bench-state/archs/X3/control.sh",
+            "prepare"
+          ],
+          "cwd": "/tmp",
+          "returncode": 0,
+          "stdout": "",
+          "stderr": "",
+          "start_utc": "2026-12-23T22:52:04.610903Z",
+          "end_utc": "2026-12-23T22:54:40.264390Z"
+        },
+        {
+          "cmd": [
+            "/Users/alex.feng/Documents/db-projects/sqllb-bench-state/archs/X3/control.sh",
+            "stop"
+          ],
+          "cwd": "/tmp",
+          "returncode": 0,
+          "stdout": "",
+          "stderr": "",
+          "start_utc": "2026-12-23T22:54:51.480491Z",
+          "end_utc": "2026-12-23T22:55:50.898245Z"
+        }
+      ],
+      "latencies": [
+        {
+          "label": "probe first insert",
+          "expected": "1",
+          "commit_est_utc": "2026-12-23T22:54:40.334000Z",
+          "visible_utc": "2026-12-23T22:54:44.768000Z",
+          "latency_ms": 4434
+        },
+        {
+          "label": "orders first insert",
+          "expected": "NEW:1",
+          "commit_est_utc": "2026-12-23T22:54:40.334000Z",
+          "visible_utc": "2026-12-23T22:54:46.062000Z",
+          "latency_ms": 5728
+        },
+        {
+          "label": "probe cleanup delete",
+          "expected": "0",
+          "commit_est_utc": "2026-12-23T22:54:46.150000Z",
+          "visible_utc": "2026-12-23T22:54:47.518000Z",
+          "latency_ms": 1368
+        },
+        {
+          "label": "orders cleanup delete",
+          "expected": "0",
+          "commit_est_utc": "2026-12-23T22:54:46.150000Z",
+          "visible_utc": "2026-12-23T22:54:48.779000Z",
+          "latency_ms": 2629
+        }
+      ],
+      "marker_created_utc": "2026-12-23T22:52:06Z",
+      "marker_removed_utc": "2026-12-23T22:55:50.898293Z",
+      "marker_exists_after_stop": false,
+      "restore_evidence_copy": "/Users/alex.feng/Documents/db-projects/sqllb-bench-state/outputs/onprem-capture-restored-round9-lowlat.json",
+      "restore_ok": true,
+      "task_status_after_stop": {
+        "arch": "x3",
+        "selected_variant": "lowlat",
+        "instance": {
+          "id": "sqllb-bench-x3",
+          "status": "available",
+          "hourly_usd_estimate": 0.176
+        },
+        "tasks": [
+          {
+            "id": "x3-batch",
+            "status": "stopped",
+            "stop_reason": "Stop Reason NORMAL",
+            "task_arn": "arn:aws:dms:us-west-2:332745928618:task:U5O4C4WVZJEYTDZ5UKMRUGQ6SE"
+          },
+          {
+            "id": "x3-lowlat",
+            "status": "stopped",
+            "stop_reason": "Stop Reason NORMAL",
+            "task_arn": "arn:aws:dms:us-west-2:332745928618:task:YK3T3BQ76FHKJLFTJZNPQU5MVM"
+          }
+        ],
+        "stopped_cost_note": "DMS instance-based replication instances cannot be stopped; stop only halts replication tasks."
+      }
+    },
+    {
+      "variant": "batch",
+      "run_id": "x3-r9-batch-20261223T225553Z",
+      "steps": [
+        {
+          "cmd": [
+            "/Users/alex.feng/Documents/db-projects/sqllb-bench-state/archs/X3/control.sh",
+            "prepare"
+          ],
+          "cwd": "/tmp",
+          "returncode": 0,
+          "stdout": "",
+          "stderr": "",
+          "start_utc": "2026-12-23T22:55:53.335594Z",
+          "end_utc": "2026-12-23T22:58:22.576955Z"
+        },
+        {
+          "cmd": [
+            "/Users/alex.feng/Documents/db-projects/sqllb-bench-state/archs/X3/control.sh",
+            "stop"
+          ],
+          "cwd": "/tmp",
+          "returncode": 0,
+          "stdout": "",
+          "stderr": "",
+          "start_utc": "2026-12-23T22:58:35.215882Z",
+          "end_utc": "2026-12-23T22:59:54.195883Z"
+        }
+      ],
+      "latencies": [
+        {
+          "label": "probe first insert",
+          "expected": "1",
+          "commit_est_utc": "2026-12-23T22:58:22.653000Z",
+          "visible_utc": "2026-12-23T22:58:27.059000Z",
+          "latency_ms": 4406
+        },
+        {
+          "label": "orders first insert",
+          "expected": "NEW:1",
+          "commit_est_utc": "2026-12-23T22:58:22.653000Z",
+          "visible_utc": "2026-12-23T22:58:28.316000Z",
+          "latency_ms": 5663
+        },
+        {
+          "label": "probe cleanup delete",
+          "expected": "0",
+          "commit_est_utc": "2026-12-23T22:58:28.391000Z",
+          "visible_utc": "2026-12-23T22:58:31.237000Z",
+          "latency_ms": 2846
+        },
+        {
+          "label": "orders cleanup delete",
+          "expected": "0",
+          "commit_est_utc": "2026-12-23T22:58:28.391000Z",
+          "visible_utc": "2026-12-23T22:58:32.543000Z",
+          "latency_ms": 4152
+        }
+      ],
+      "marker_created_utc": "2026-12-23T22:55:54Z",
+      "marker_removed_utc": "2026-12-23T22:59:54.195928Z",
+      "marker_exists_after_stop": false,
+      "restore_evidence_copy": "/Users/alex.feng/Documents/db-projects/sqllb-bench-state/outputs/onprem-capture-restored-round9-batch.json",
+      "restore_ok": true,
+      "task_status_after_stop": {
+        "arch": "x3",
+        "selected_variant": "lowlat",
+        "instance": {
+          "id": "sqllb-bench-x3",
+          "status": "available",
+          "hourly_usd_estimate": 0.176
+        },
+        "tasks": [
+          {
+            "id": "x3-batch",
+            "status": "stopped",
+            "stop_reason": null,
+            "task_arn": "arn:aws:dms:us-west-2:332745928618:task:U5O4C4WVZJEYTDZ5UKMRUGQ6SE"
+          },
+          {
+            "id": "x3-lowlat",
+            "status": "stopped",
+            "stop_reason": "Stop Reason NORMAL",
+            "task_arn": "arn:aws:dms:us-west-2:332745928618:task:YK3T3BQ76FHKJLFTJZNPQU5MVM"
+          }
+        ],
+        "stopped_cost_note": "DMS instance-based replication instances cannot be stopped; stop only halts replication tasks."
+      }
+    }
+  ],
+  "installed_control": "/Users/alex.feng/Documents/db-projects/sqllb-bench-state/archs/X3/control.sh",
+  "code_head": "f7fe6e678e8813824430aa76cb33686616c0d001",
+  "manifest": "/Users/alex.feng/Documents/db-projects/sqllb-bench-state/archs/X3/MANIFEST",
+  "stop_others_noop": {
+    "cmd": [
+      "/Users/alex.feng/Documents/db-projects/sqllb-bench-state/archs/X3/control.sh",
+      "stop"
+    ],
+    "cwd": "/tmp",
+    "returncode": 0,
+    "stdout": "",
+    "stderr": "",
+    "start_utc": "2026-12-23T22:59:56.747723Z",
+    "end_utc": "2026-12-23T23:00:01.861527Z"
+  },
+  "final_source_status": {
+    "source": "x3",
+    "source_state_exists": false,
+    "live": {
+      "is_published": false,
+      "distribution_db_exists": false,
+      "distributor_exists": false,
+      "safeguard_exists": false,
+      "dms_publication_exists": false
+    },
+    "restored_ok": true,
+    "bench_cdc": {
+      "is_cdc_enabled": true,
+      "is_published": false,
+      "log_reuse_wait_desc": "NOTHING"
+    },
+    "cdc_jobs": [
+      {
+        "job_type": "capture",
+        "pollinginterval": 5,
+        "maxtrans": 500,
+        "maxscans": 10,
+        "continuous": true
+      },
+      {
+        "job_type": "cleanup",
+        "pollinginterval": 0,
+        "maxtrans": 0,
+        "maxscans": 0,
+        "continuous": false
+      }
+    ],
+    "capture_job": {
+      "running": true
+    },
+    "log_scan_sessions_advanced": true,
+    "leftover_non_cdc_repl_logreader_jobs": [],
+    "evidence_measured_utc": "2026-12-23T22:59:28.4679591",
+    "last_stop_started_utc": "2026-12-23T22:59:01Z",
+    "evidence_stale_after_last_stop": false
+  },
+  "final_task_status": {
+    "arch": "x3",
+    "selected_variant": "lowlat",
+    "instance": {
+      "id": "sqllb-bench-x3",
+      "status": "available",
+      "hourly_usd_estimate": 0.176
+    },
+    "tasks": [
+      {
+        "id": "x3-batch",
+        "status": "stopped",
+        "stop_reason": "Stop Reason NORMAL",
+        "task_arn": "arn:aws:dms:us-west-2:332745928618:task:U5O4C4WVZJEYTDZ5UKMRUGQ6SE"
+      },
+      {
+        "id": "x3-lowlat",
+        "status": "stopped",
+        "stop_reason": "Stop Reason NORMAL",
+        "task_arn": "arn:aws:dms:us-west-2:332745928618:task:YK3T3BQ76FHKJLFTJZNPQU5MVM"
+      }
+    ],
+    "stopped_cost_note": "DMS instance-based replication instances cannot be stopped; stop only halts replication tasks."
+  },
+  "marker_exists_at_end": false,
+  "completed_utc": "2026-12-23T23:00:06.042407Z"
+}
