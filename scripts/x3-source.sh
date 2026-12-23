@@ -214,6 +214,9 @@ PY
     # First make the source clean; the final call below writes the handoff
     # evidence after saved capture settings are restored.
     X3_RESTORE_LOG_BACKUP=0 scripts/x3-restore-cdc.sh "$RESTORE_EVIDENCE" >/dev/null
+    # SQL Server can keep the replication log reader connection briefly after
+    # the DMS task reports stopped. Let it drain before restarting CDC capture.
+    sleep "${X3_LOG_READER_DRAIN_SECONDS:-10}"
     SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" docker exec -i -e SQLCMDPASSWORD "$MSSQL_CONTAINER" \
       "$SQLCMD" -C -S localhost -U sa -d bench_cdc -b -I <<SQL >/dev/null
 SET NOCOUNT ON;
