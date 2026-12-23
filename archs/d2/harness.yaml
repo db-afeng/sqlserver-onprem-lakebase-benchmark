@@ -1,0 +1,86 @@
+# Arch D2 harness contract (docs/02 §4-§6). Read by the probe harness / run agent.
+arch: D2
+title: "LFC integrated CDC (Continuous, Beta) -> Delta -> Continuous synced table -> Lakebase"
+
+source:
+  database: bench_ct
+  capture: ct                       # SQL Server Change Tracking (retention 2 DAYS, auto cleanup ON)
+  tables: [dbo.probe, dbo.orders]
+  writer_secret: sqllb-bench/sqlserver/bench-writer
+  capture_login: lfc_ingest          # dedicated LFC login; secret sqllb-bench/sqlserver/lfc-ingest
+  pollinginterval_applies: false    # CT, not CDC: the CDC capture job setting is irrelevant to D2
+
+lakebase:
+  project: sqllb-d2
+  branch: projects/sqllb-d2/branches/production
+  endpoint: projects/sqllb-d2/branches/production/endpoints/primary
+  host: ep-sweet-bread-d1wknjw1.database.us-west-2.cloud.databricks.com
+  port: 5432
+  database: databricks_postgres
+  sslmode: require
+  role: sqllb_d2_reader              # native PG role, SELECT on bench.* only
+  role_secret: sqllb-bench/lakebase/d2   # JSON: host, port, dbname, username, password; also .env LAKEBASE_D2_READER_PASSWORD
+  cu: {min: 2, max: 16, suspend_timeout_s: 300, scale_to_zero: true}
+
+targets:
+  # Synced tables take their Postgres schema from the UC schema of the synced
+  # table (sqllb_d2_lakebase.bench.*), so the contract names are kept.
+  probe:
+    table: bench.probe
+    key: probe_id
+    uc_synced_table: sqllb_d2_lakebase.bench.probe
+    delta_source: lakebase_sqlserver_catalog.sqllb_d2.probe
+  orders:
+    table: bench.orders
+    key: order_id
+    uc_synced_table: sqllb_d2_lakebase.bench.orders
+    delta_source: lakebase_sqlserver_catalog.sqllb_d2.orders
+  column_mapping: identity           # same column names as the source
+  postgres_types:                    # as created by the sync pipeline (engine owns the DDL)
+    bigint: bigint
+    int: integer
+    varchar_n: "character varying(n)  (type_overrides; nvarchar(400) -> varchar(400))"
+    decimal_12_2: "numeric (no precision/scale: synced tables can't override numeric typmod)"
+    datetime2_7: "timestamp with time zone (UTC; microseconds, the 7th digit is truncated by LFC)"
+  not_null: "primary keys only (other columns are nullable in Postgres)"
+  canonical_hash_hints:
+    - "timestamps: compare at microsecond precision in UTC (SQL Server datetime2(7) has 100 ns)"
+    - "amount: numeric without typmod renders 11.25 as 11.25 (not 11.250); format with 2 decimals"
+
+control:
+  start: archs/d2/control.sh start          # LFC + sync pipeline, incremental (full_refresh=false)
+  stop: archs/d2/control.sh stop
+  status: archs/d2/control.sh status        # one JSON line
+  # Outage profile: the apply engine is the synced-table pipeline (the only writer
+  # to Lakebase). LFC keeps landing changes in Delta while it is stopped.
+  apply_stop: archs/d2/control.sh stop-apply
+  apply_start: archs/d2/control.sh start-apply
+  # Alternative outage: stop capture (LFC) instead; CT changes then back up on SQL Server.
+  capture_stop: archs/d2/control.sh stop-capture
+  capture_start: archs/d2/control.sh start-capture
+  start_settle_s: 180      # allow for serverless start + extractor connect before probing
+
+tuned_variant:
+  knob: lfc_run_mode
+  default: default         # Continuous, scale-optimized (no runMode key)
+  tuned: speed             # pipelines.managedIngestion.continuous.runMode=SPEED (Beta, <= 50 tables)
+  set: archs/d2/control.sh runmode speed     # stops LFC, updates the spec, restarts if it was running
+  reset: archs/d2/control.sh runmode default
+  get: archs/d2/control.sh runmode
+  note: "D2 runs the suite at default and at speed, the way CDC architectures run at pollinginterval 5 s and 1 s"
+
+smoke_2026_12_23:          # archs/d2/evidence/smoke-*.json (seconds, commit -> visible in Lakebase)
+  default: {probe_e2e_p50: [33.9, 39.1, 36.0], orders_e2e_p50: [32.8, 33.0, 35.4], range: [27.6, 45.5], ops: [insert, update, delete]}
+  speed:   {probe_e2e_p50: [38.0, 28.0, 28.0], orders_e2e: [32.5, 29.5, 26.5], range: [24.8, 39.3], ops: [insert, update, delete]}
+  hops: "source->Delta 21-42 s (LFC), Delta->Lakebase 2.5-6 s (synced table)"
+  restart_to_visible_s: 125
+
+caveats:
+  - "Deletes: LFC SCD type 1 deletes the row in Delta (CDF delete); the synced table deletes it in Postgres. Delete probes wait for the row to disappear."
+  - "Updates arrive as full-row upserts (CT gives the key; LFC re-reads the row). Intermediate versions between two LFC reads are collapsed."
+  - "Never write to bench.probe / bench.orders in Postgres: the sync pipeline owns them (read-only for apps)."
+  - "Schema change: ADD loyalty_tier VARCHAR(16) NULL (no DEFAULT) is supported additively by LFC and synced tables; a column with DEFAULT stops LFC until a full refresh."
+  - "Cold start [unverified]: the Continuous sync pipeline may hold Lakebase connections while RUNNING, so Lakebase may never suspend while D2 is started (report N/A if so). With D2 stopped it suspends 300 s after the sync pipeline stops (endpoint status.current_state ACTIVE -> IDLE)."
+  - "Pipelines are serverless; after start, data flows ~1.5-2 min later (compute + extractor connect + flow setup)."
+  - "Editing the LFC spec (runmode) auto-starts an update; control.sh runmode restores the previous run state."
+  - "NCC private-endpoint changes reach pipeline serverless compute up to ~20 min after the workspace binding (seen 2026-12-23)."

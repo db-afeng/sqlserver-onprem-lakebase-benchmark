@@ -1,0 +1,524 @@
+{
+  "arch": "D2",
+  "label": "default",
+  "run_id": "d2-smoke-default-1797999431",
+  "started_utc": "2026-12-23T04:17:16.196Z",
+  "ended_utc": "2026-12-23T04:20:25.009Z",
+  "run_mode": "default",
+  "source_writes": 24,
+  "delta_start_versions": {
+    "probe": 5,
+    "orders": 5
+  },
+  "lakebase": {
+    "endpoint": "projects/sqllb-d2/branches/production/endpoints/primary",
+    "host": "ep-sweet-bread-d1wknjw1.database.us-west-2.cloud.databricks.com",
+    "tables": [
+      "bench.probe",
+      "bench.orders"
+    ]
+  },
+  "problems": [],
+  "summary": {
+    "probe.insert": {
+      "e2e_s": {
+        "n": 5,
+        "min": 27.55,
+        "p50": 33.94,
+        "max": 38.99,
+        "mean": 33.41
+      },
+      "source_to_delta_s": {
+        "n": 5,
+        "min": 22.3,
+        "p50": 28.69,
+        "max": 34.13,
+        "mean": 28.31
+      },
+      "delta_to_lakebase_s": {
+        "n": 5,
+        "min": 4.86,
+        "p50": 5.25,
+        "max": 5.25,
+        "mean": 5.09
+      }
+    },
+    "probe.update": {
+      "e2e_s": {
+        "n": 5,
+        "min": 33.53,
+        "p50": 39.12,
+        "max": 45.48,
+        "mean": 39.43
+      },
+      "source_to_delta_s": {
+        "n": 5,
+        "min": 27.29,
+        "p50": 34.77,
+        "max": 41.12,
+        "mean": 34.32
+      },
+      "delta_to_lakebase_s": {
+        "n": 5,
+        "min": 4.36,
+        "p50": 4.36,
+        "max": 6.25,
+        "mean": 5.11
+      }
+    },
+    "probe.delete": {
+      "e2e_s": {
+        "n": 5,
+        "min": 29.61,
+        "p50": 35.98,
+        "max": 42.18,
+        "mean": 35.92
+      },
+      "source_to_delta_s": {
+        "n": 5,
+        "min": 24.71,
+        "p50": 31.08,
+        "max": 37.53,
+        "mean": 31.12
+      },
+      "delta_to_lakebase_s": {
+        "n": 5,
+        "min": 4.65,
+        "p50": 4.9,
+        "max": 4.9,
+        "mean": 4.8
+      }
+    },
+    "orders.insert": {
+      "e2e_s": {
+        "n": 3,
+        "min": 29.63,
+        "p50": 32.82,
+        "max": 41.54,
+        "mean": 34.66
+      },
+      "source_to_delta_s": {
+        "n": 3,
+        "min": 24.57,
+        "p50": 27.77,
+        "max": 38.37,
+        "mean": 30.24
+      },
+      "delta_to_lakebase_s": {
+        "n": 3,
+        "min": 3.17,
+        "p50": 5.06,
+        "max": 5.06,
+        "mean": 4.43
+      }
+    },
+    "orders.update": {
+      "e2e_s": {
+        "n": 3,
+        "min": 29.76,
+        "p50": 32.95,
+        "max": 36.14,
+        "mean": 32.95
+      },
+      "source_to_delta_s": {
+        "n": 3,
+        "min": 25.2,
+        "p50": 28.39,
+        "max": 31.58,
+        "mean": 28.39
+      },
+      "delta_to_lakebase_s": {
+        "n": 3,
+        "min": 4.56,
+        "p50": 4.56,
+        "max": 4.56,
+        "mean": 4.56
+      }
+    },
+    "orders.delete": {
+      "e2e_s": {
+        "n": 3,
+        "min": 32.19,
+        "p50": 35.38,
+        "max": 44.63,
+        "mean": 37.4
+      },
+      "source_to_delta_s": {
+        "n": 3,
+        "min": 27.98,
+        "p50": 31.18,
+        "max": 41.81,
+        "mean": 33.66
+      },
+      "delta_to_lakebase_s": {
+        "n": 3,
+        "min": 2.82,
+        "p50": 4.2,
+        "max": 4.2,
+        "mean": 3.74
+      }
+    }
+  },
+  "samples": [
+    {
+      "table": "probe",
+      "key": 9000799943100,
+      "op": "insert",
+      "t_send": "2026-12-23T04:17:16.196Z",
+      "t_ack": "2026-12-23T04:17:16.422Z",
+      "commit_est": "2026-12-23T04:17:16.309Z",
+      "db_commit_utc": "2026-12-23 04:17:16.3998942",
+      "lakebase_ts": "2026-12-23T04:17:50.248Z",
+      "delta_version": 6,
+      "delta_ts": "2026-12-23T04:17:45.000Z",
+      "e2e_s": 33.94,
+      "source_to_delta_s": 28.691,
+      "delta_to_lakebase_s": 5.249
+    },
+    {
+      "table": "probe",
+      "key": 9000799943101,
+      "op": "insert",
+      "t_send": "2026-12-23T04:17:19.424Z",
+      "t_ack": "2026-12-23T04:17:19.607Z",
+      "commit_est": "2026-12-23T04:17:19.516Z",
+      "db_commit_utc": "2026-12-23 04:17:19.5849157",
+      "lakebase_ts": "2026-12-23T04:17:50.248Z",
+      "delta_version": 6,
+      "delta_ts": "2026-12-23T04:17:45.000Z",
+      "e2e_s": 30.733,
+      "source_to_delta_s": 25.484,
+      "delta_to_lakebase_s": 5.249
+    },
+    {
+      "table": "probe",
+      "key": 9000799943102,
+      "op": "insert",
+      "t_send": "2026-12-23T04:17:22.609Z",
+      "t_ack": "2026-12-23T04:17:22.788Z",
+      "commit_est": "2026-12-23T04:17:22.699Z",
+      "db_commit_utc": "2026-12-23 04:17:22.7655521",
+      "lakebase_ts": "2026-12-23T04:17:50.248Z",
+      "delta_version": 6,
+      "delta_ts": "2026-12-23T04:17:45.000Z",
+      "e2e_s": 27.55,
+      "source_to_delta_s": 22.301,
+      "delta_to_lakebase_s": 5.249
+    },
+    {
+      "table": "probe",
+      "key": 9000799943103,
+      "op": "insert",
+      "t_send": "2026-12-23T04:17:25.794Z",
+      "t_ack": "2026-12-23T04:17:25.949Z",
+      "commit_est": "2026-12-23T04:17:25.871Z",
+      "db_commit_utc": "2026-12-23 04:17:25.9278360",
+      "lakebase_ts": "2026-12-23T04:18:04.859Z",
+      "delta_version": 7,
+      "delta_ts": "2026-12-23T04:18:00.000Z",
+      "e2e_s": 38.988,
+      "source_to_delta_s": 34.128,
+      "delta_to_lakebase_s": 4.86
+    },
+    {
+      "table": "probe",
+      "key": 9000799943104,
+      "op": "insert",
+      "t_send": "2026-12-23T04:17:28.955Z",
+      "t_ack": "2026-12-23T04:17:29.127Z",
+      "commit_est": "2026-12-23T04:17:29.041Z",
+      "db_commit_utc": "2026-12-23 04:17:29.1065273",
+      "lakebase_ts": "2026-12-23T04:18:04.859Z",
+      "delta_version": 7,
+      "delta_ts": "2026-12-23T04:18:00.000Z",
+      "e2e_s": 35.819,
+      "source_to_delta_s": 30.959,
+      "delta_to_lakebase_s": 4.86
+    },
+    {
+      "table": "orders",
+      "key": 9200799943100,
+      "op": "insert",
+      "t_send": "2026-12-23T04:17:32.131Z",
+      "t_ack": "2026-12-23T04:17:32.336Z",
+      "commit_est": "2026-12-23T04:17:32.233Z",
+      "db_commit_utc": "2026-12-23 04:17:32.3129162",
+      "lakebase_ts": "2026-12-23T04:18:05.057Z",
+      "delta_version": 7,
+      "delta_ts": "2026-12-23T04:18:00.000Z",
+      "e2e_s": 32.823,
+      "source_to_delta_s": 27.766,
+      "delta_to_lakebase_s": 5.057
+    },
+    {
+      "table": "orders",
+      "key": 9200799943101,
+      "op": "insert",
+      "t_send": "2026-12-23T04:17:35.338Z",
+      "t_ack": "2026-12-23T04:17:35.521Z",
+      "commit_est": "2026-12-23T04:17:35.429Z",
+      "db_commit_utc": "2026-12-23 04:17:35.5027037",
+      "lakebase_ts": "2026-12-23T04:18:05.057Z",
+      "delta_version": 7,
+      "delta_ts": "2026-12-23T04:18:00.000Z",
+      "e2e_s": 29.627,
+      "source_to_delta_s": 24.57,
+      "delta_to_lakebase_s": 5.057
+    },
+    {
+      "table": "orders",
+      "key": 9200799943102,
+      "op": "insert",
+      "t_send": "2026-12-23T04:17:38.524Z",
+      "t_ack": "2026-12-23T04:17:38.731Z",
+      "commit_est": "2026-12-23T04:17:38.627Z",
+      "db_commit_utc": "2026-12-23 04:17:38.7118671",
+      "lakebase_ts": "2026-12-23T04:18:20.168Z",
+      "delta_version": 8,
+      "delta_ts": "2026-12-23T04:18:17.000Z",
+      "e2e_s": 41.54,
+      "source_to_delta_s": 38.372,
+      "delta_to_lakebase_s": 3.168
+    },
+    {
+      "table": "probe",
+      "key": 9000799943100,
+      "op": "update",
+      "t_send": "2026-12-23T04:18:20.420Z",
+      "t_ack": "2026-12-23T04:18:20.613Z",
+      "commit_est": "2026-12-23T04:18:20.516Z",
+      "db_commit_utc": "2026-12-23 04:18:20.5893773",
+      "lakebase_ts": "2026-12-23T04:18:57.244Z",
+      "delta_version": 9,
+      "delta_ts": "2026-12-23T04:18:51.000Z",
+      "e2e_s": 36.728,
+      "source_to_delta_s": 30.483,
+      "delta_to_lakebase_s": 6.245
+    },
+    {
+      "table": "probe",
+      "key": 9000799943101,
+      "op": "update",
+      "t_send": "2026-12-23T04:18:23.618Z",
+      "t_ack": "2026-12-23T04:18:23.800Z",
+      "commit_est": "2026-12-23T04:18:23.709Z",
+      "db_commit_utc": "2026-12-23 04:18:23.7782743",
+      "lakebase_ts": "2026-12-23T04:18:57.244Z",
+      "delta_version": 9,
+      "delta_ts": "2026-12-23T04:18:51.000Z",
+      "e2e_s": 33.535,
+      "source_to_delta_s": 27.291,
+      "delta_to_lakebase_s": 6.245
+    },
+    {
+      "table": "probe",
+      "key": 9000799943102,
+      "op": "update",
+      "t_send": "2026-12-23T04:18:26.805Z",
+      "t_ack": "2026-12-23T04:18:26.962Z",
+      "commit_est": "2026-12-23T04:18:26.884Z",
+      "db_commit_utc": "2026-12-23 04:18:26.9436567",
+      "lakebase_ts": "2026-12-23T04:19:12.359Z",
+      "delta_version": 11,
+      "delta_ts": "2026-12-23T04:19:08.000Z",
+      "e2e_s": 45.476,
+      "source_to_delta_s": 41.116,
+      "delta_to_lakebase_s": 4.36
+    },
+    {
+      "table": "probe",
+      "key": 9000799943103,
+      "op": "update",
+      "t_send": "2026-12-23T04:18:29.963Z",
+      "t_ack": "2026-12-23T04:18:30.151Z",
+      "commit_est": "2026-12-23T04:18:30.057Z",
+      "db_commit_utc": "2026-12-23 04:18:30.1320921",
+      "lakebase_ts": "2026-12-23T04:19:12.359Z",
+      "delta_version": 11,
+      "delta_ts": "2026-12-23T04:19:08.000Z",
+      "e2e_s": 42.302,
+      "source_to_delta_s": 37.943,
+      "delta_to_lakebase_s": 4.36
+    },
+    {
+      "table": "probe",
+      "key": 9000799943104,
+      "op": "update",
+      "t_send": "2026-12-23T04:18:33.155Z",
+      "t_ack": "2026-12-23T04:18:33.313Z",
+      "commit_est": "2026-12-23T04:18:33.234Z",
+      "db_commit_utc": "2026-12-23 04:18:33.2932266",
+      "lakebase_ts": "2026-12-23T04:19:12.359Z",
+      "delta_version": 11,
+      "delta_ts": "2026-12-23T04:19:08.000Z",
+      "e2e_s": 39.125,
+      "source_to_delta_s": 34.765,
+      "delta_to_lakebase_s": 4.36
+    },
+    {
+      "table": "orders",
+      "key": 9200799943100,
+      "op": "update",
+      "t_send": "2026-12-23T04:18:36.315Z",
+      "t_ack": "2026-12-23T04:18:36.523Z",
+      "commit_est": "2026-12-23T04:18:36.419Z",
+      "db_commit_utc": "2026-12-23 04:18:36.4998750",
+      "lakebase_ts": "2026-12-23T04:19:12.558Z",
+      "delta_version": 10,
+      "delta_ts": "2026-12-23T04:19:08.000Z",
+      "e2e_s": 36.139,
+      "source_to_delta_s": 31.58,
+      "delta_to_lakebase_s": 4.559
+    },
+    {
+      "table": "orders",
+      "key": 9200799943101,
+      "op": "update",
+      "t_send": "2026-12-23T04:18:39.527Z",
+      "t_ack": "2026-12-23T04:18:39.699Z",
+      "commit_est": "2026-12-23T04:18:39.613Z",
+      "db_commit_utc": "2026-12-23 04:18:39.6793140",
+      "lakebase_ts": "2026-12-23T04:19:12.558Z",
+      "delta_version": 10,
+      "delta_ts": "2026-12-23T04:19:08.000Z",
+      "e2e_s": 32.945,
+      "source_to_delta_s": 28.386,
+      "delta_to_lakebase_s": 4.559
+    },
+    {
+      "table": "orders",
+      "key": 9200799943102,
+      "op": "update",
+      "t_send": "2026-12-23T04:18:42.703Z",
+      "t_ack": "2026-12-23T04:18:42.903Z",
+      "commit_est": "2026-12-23T04:18:42.803Z",
+      "db_commit_utc": "2026-12-23 04:18:42.8823212",
+      "lakebase_ts": "2026-12-23T04:19:12.558Z",
+      "delta_version": 10,
+      "delta_ts": "2026-12-23T04:19:08.000Z",
+      "e2e_s": 29.756,
+      "source_to_delta_s": 25.197,
+      "delta_to_lakebase_s": 4.559
+    },
+    {
+      "table": "probe",
+      "key": 9000799943100,
+      "op": "delete",
+      "t_send": "2026-12-23T04:19:12.814Z",
+      "t_ack": "2026-12-23T04:19:13.016Z",
+      "commit_est": "2026-12-23T04:19:12.915Z",
+      "db_commit_utc": "2026-12-23 04:19:12.9958545",
+      "lakebase_ts": "2026-12-23T04:19:48.900Z",
+      "delta_version": 13,
+      "delta_ts": "2026-12-23T04:19:44.000Z",
+      "e2e_s": 35.985,
+      "source_to_delta_s": 31.084,
+      "delta_to_lakebase_s": 4.901
+    },
+    {
+      "table": "probe",
+      "key": 9000799943101,
+      "op": "delete",
+      "t_send": "2026-12-23T04:19:16.018Z",
+      "t_ack": "2026-12-23T04:19:16.199Z",
+      "commit_est": "2026-12-23T04:19:16.108Z",
+      "db_commit_utc": "2026-12-23 04:19:16.1767601",
+      "lakebase_ts": "2026-12-23T04:19:48.900Z",
+      "delta_version": 13,
+      "delta_ts": "2026-12-23T04:19:44.000Z",
+      "e2e_s": 32.792,
+      "source_to_delta_s": 27.891,
+      "delta_to_lakebase_s": 4.901
+    },
+    {
+      "table": "probe",
+      "key": 9000799943102,
+      "op": "delete",
+      "t_send": "2026-12-23T04:19:19.204Z",
+      "t_ack": "2026-12-23T04:19:19.368Z",
+      "commit_est": "2026-12-23T04:19:19.286Z",
+      "db_commit_utc": "2026-12-23 04:19:19.3497450",
+      "lakebase_ts": "2026-12-23T04:19:48.900Z",
+      "delta_version": 13,
+      "delta_ts": "2026-12-23T04:19:44.000Z",
+      "e2e_s": 29.614,
+      "source_to_delta_s": 24.713,
+      "delta_to_lakebase_s": 4.901
+    },
+    {
+      "table": "probe",
+      "key": 9000799943103,
+      "op": "delete",
+      "t_send": "2026-12-23T04:19:22.371Z",
+      "t_ack": "2026-12-23T04:19:22.566Z",
+      "commit_est": "2026-12-23T04:19:22.468Z",
+      "db_commit_utc": "2026-12-23 04:19:22.5449157",
+      "lakebase_ts": "2026-12-23T04:20:04.652Z",
+      "delta_version": 15,
+      "delta_ts": "2026-12-23T04:20:00.000Z",
+      "e2e_s": 42.183,
+      "source_to_delta_s": 37.531,
+      "delta_to_lakebase_s": 4.652
+    },
+    {
+      "table": "probe",
+      "key": 9000799943104,
+      "op": "delete",
+      "t_send": "2026-12-23T04:19:25.566Z",
+      "t_ack": "2026-12-23T04:19:25.719Z",
+      "commit_est": "2026-12-23T04:19:25.642Z",
+      "db_commit_utc": "2026-12-23 04:19:25.6969384",
+      "lakebase_ts": "2026-12-23T04:20:04.652Z",
+      "delta_version": 15,
+      "delta_ts": "2026-12-23T04:20:00.000Z",
+      "e2e_s": 39.009,
+      "source_to_delta_s": 34.357,
+      "delta_to_lakebase_s": 4.652
+    },
+    {
+      "table": "orders",
+      "key": 9200799943100,
+      "op": "delete",
+      "t_send": "2026-12-23T04:19:28.724Z",
+      "t_ack": "2026-12-23T04:19:28.919Z",
+      "commit_est": "2026-12-23T04:19:28.821Z",
+      "db_commit_utc": "2026-12-23 04:19:28.8971792",
+      "lakebase_ts": "2026-12-23T04:20:04.203Z",
+      "delta_version": 12,
+      "delta_ts": "2026-12-23T04:20:00.000Z",
+      "e2e_s": 35.382,
+      "source_to_delta_s": 31.178,
+      "delta_to_lakebase_s": 4.204
+    },
+    {
+      "table": "orders",
+      "key": 9200799943101,
+      "op": "delete",
+      "t_send": "2026-12-23T04:19:31.924Z",
+      "t_ack": "2026-12-23T04:19:32.105Z",
+      "commit_est": "2026-12-23T04:19:32.014Z",
+      "db_commit_utc": "2026-12-23 04:19:32.0829048",
+      "lakebase_ts": "2026-12-23T04:20:04.203Z",
+      "delta_version": 12,
+      "delta_ts": "2026-12-23T04:20:00.000Z",
+      "e2e_s": 32.189,
+      "source_to_delta_s": 27.985,
+      "delta_to_lakebase_s": 4.204
+    },
+    {
+      "table": "orders",
+      "key": 9200799943102,
+      "op": "delete",
+      "t_send": "2026-12-23T04:19:35.108Z",
+      "t_ack": "2026-12-23T04:19:35.272Z",
+      "commit_est": "2026-12-23T04:19:35.190Z",
+      "db_commit_utc": "2026-12-23 04:19:35.2489388",
+      "lakebase_ts": "2026-12-23T04:20:19.822Z",
+      "delta_version": 13,
+      "delta_ts": "2026-12-23T04:20:17.000Z",
+      "e2e_s": 44.632,
+      "source_to_delta_s": 41.809,
+      "delta_to_lakebase_s": 2.823
+    }
+  ]
+}
