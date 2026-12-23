@@ -1,0 +1,44 @@
+{
+  "clean_since_utc": "2026-12-23T12:34:56Z",
+  "clean_until_utc": "2026-12-23T12:35:57Z",
+  "sql": {
+    "is_published": 0,
+    "jobs": [
+      {
+        "job_type": "capture",
+        "pollinginterval": 5
+      },
+      {
+        "job_type": "cleanup",
+        "pollinginterval": 0
+      }
+    ]
+  },
+  "capture": {
+    "arch": "CAPTURE-MSK",
+    "component": "debezium-sqlserver-source (Kafka Connect on ECS Fargate)",
+    "state": "running",
+    "connector": "sqllb-capture-dbz-sqlserver",
+    "connector_state": "RUNNING",
+    "tasks": [
+      {
+        "id": 0,
+        "state": "RUNNING"
+      }
+    ],
+    "ecs": {
+      "desired": 1,
+      "running": 1,
+      "pending": 0
+    },
+    "task_id": "5877537765f04e11bd7136de31f6ae94",
+    "msk_cluster_state": "ACTIVE",
+    "running_extra_usd_h": 0.0466,
+    "bills_while_stopped": {
+      "msk_brokers_3x_kafka.m7g.large_usd_h": 0.612,
+      "msk_storage_300gb_usd_h": 0.0411,
+      "total_usd_h": 0.6531
+    }
+  },
+  "held_s": 60
+}
