@@ -349,10 +349,9 @@ shared_source_windows_present() {
 }
 
 acquire_x3_window_if_needed() {
-  local deadline windows run_arch
+  local deadline windows
   if [ -f "$STATE_DIR/RUN_IN_PROGRESS" ]; then
-    run_arch="$(run_in_progress_arch)"
-    if [ "$run_arch" = "x3" ]; then
+    if run_in_progress_is_x3; then
       return 0
     fi
     echo "refusing to prepare X3: RUN_IN_PROGRESS belongs to another architecture" >&2
