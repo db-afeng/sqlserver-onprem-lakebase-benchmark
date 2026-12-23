@@ -211,6 +211,9 @@ PY
   restore_started_utc="$(date -u +%FT%TZ)"
 
   if [ "$has_saved_state" -eq 1 ]; then
+    # DMS can report the task stopped before SQL Server has fully released the
+    # replication/distribution objects it was using.
+    sleep "${X3_DMS_STOP_DRAIN_SECONDS:-20}"
     # First make the source clean; the final call below writes the handoff
     # evidence after saved capture settings are restored.
     X3_RESTORE_LOG_BACKUP=0 scripts/x3-restore-cdc.sh "$RESTORE_EVIDENCE" >/dev/null
