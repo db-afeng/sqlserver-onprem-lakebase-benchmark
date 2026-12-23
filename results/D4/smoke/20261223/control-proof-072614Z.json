@@ -1,0 +1,38 @@
+{
+  "kind": "smoke",
+  "arch": "d4",
+  "test": "control-proof",
+  "at_utc": "2026-12-23T07:26:14Z",
+  "steps": [
+    {
+      "name": "stop_noop",
+      "rc": 0,
+      "seconds": 0
+    },
+    {
+      "name": "start_no_data",
+      "rc": 0,
+      "seconds": 620
+    },
+    {
+      "name": "start_noop_running",
+      "rc": 0,
+      "seconds": 2
+    },
+    {
+      "name": "outage_start",
+      "rc": 0,
+      "seconds": 26
+    },
+    {
+      "name": "outage_end",
+      "rc": 0,
+      "seconds": 317
+    },
+    {
+      "name": "stop_final",
+      "rc": 0,
+      "seconds": 27
+    }
+  ]
+}

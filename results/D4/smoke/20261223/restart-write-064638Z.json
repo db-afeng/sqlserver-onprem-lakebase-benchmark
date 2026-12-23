@@ -1,0 +1,20 @@
+{
+  "kind": "smoke",
+  "arch": "d4",
+  "test": "restart-write",
+  "run_id": "d4-restart-20261223T064638Z",
+  "capture_agent": "cdc-capture-job",
+  "pollinginterval_s": 5,
+  "rows": [
+    {
+      "probe_id": 9600179800839800,
+      "commit_est_utc": "2026-12-23T06:46:38.975Z",
+      "commit_est": 1798008398.9751256
+    },
+    {
+      "probe_id": 9600179800839801,
+      "commit_est_utc": "2026-12-23T06:46:38.979Z",
+      "commit_est": 1798008398.9794931
+    }
+  ]
+}
