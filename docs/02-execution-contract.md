@@ -1,6 +1,6 @@
 # SQL Server → Lakebase benchmark: execution contract
 
-Status: rev 1 (2026-12-23). It turns the design in `01-architecture-options.md` into rules that every agent building or running part of the benchmark must follow. If this doc and `01` disagree on a fact about the architectures, `01` wins. On process, paths, naming and formats, this doc wins.
+Status: rev 4 (2026-12-23). It turns the design in `01-architecture-options.md` into rules that every agent building or running part of the benchmark must follow. If this doc and `01` disagree on a fact about the architectures, `01` wins. On process, paths, naming and formats, this doc wins.
 
 ## 0. Plan-gate decisions (2026-12-23)
 
@@ -165,3 +165,18 @@ Research notes for every agent are in `<main checkout>/.polly/research/` (gitign
 | ECS cost attribution | `propagate_tags = "SERVICE"` and `enable_ecs_managed_tags = true` on every ECS service, so Fargate tasks carry the `architecture` tag |
 | harness.yaml | Must load with the probe harness's own config loader. Use the validator the harness publishes at `<state>/tools/validate-harness-config.sh <file>`. Caveats go in the `caveats:` list |
 | Smoke results | Build-time smoke results go under `results/<ARCH>/smoke/...` with `"kind": "smoke"` and record the capture agent and pollinginterval in effect. Only orchestrated runs write §6 results under `results/<ARCH>/<run_id>/` |
+
+## 10. Addendum (rev 4, 2026-12-23): decisions from the build reviews
+
+| Topic | Decision |
+|---|---|
+| Shared-source lock | Any file matching `<state>/*_WINDOW` (for example `X3_PROOF_WINDOW`, `D4_SMOKE_WINDOW`, `CAPTURE_PROOF_WINDOW`) means a build is writing to, or changing, the shared SQL Server or the shared capture. Create it atomically (noclobber or mkdir) and only when no other `*_WINDOW` file and no `RUN_IN_PROGRESS` exists. Remove it in a trap. Never hold it while idle. The harness waits up to 45 min for these files to clear before it takes `RUN_IN_PROGRESS`. Inside a harness run, `RUN_IN_PROGRESS` is the lock, and X3's `prepare` does not create a window |
+| Capture gate | The harness refuses to start a run, or to start the next profile, for any architecture other than X3 unless the CDC capture job exists and is running, `bench_cdc` is not published, and no distributor, `distribution` DB or publication exists |
+| Warm-up | After `start`, and after each variant's `commands`, the harness writes a few warm-up probe rows and waits until they are visible, then begins profile 1. Warm-up rows are excluded from stats and change counts. The first-visible warm-up latency is reported separately per variant as "first change after start". Reason: DMS takes about 70 s after a fresh start to map tables, D4's first micro-batch takes about 35 s on a cold cluster, and both would otherwise land in profile 1 |
+| Lakebase wake-ups | `databricks postgres get-synced-table` connects to the Lakebase compute and wakes it. Control and status paths read Lakebase state only through `postgres get-endpoint`, and use `get-synced-table` only in setup, teardown and explicit diagnostics |
+| Spark writer auth (D3, D4) | Deviation from §8: Spark writers use a native PG role whose password sits in the Databricks secret scope and Secrets Manager. OAuth tokens expire hourly on long-running streams |
+| D4 trigger sweep | The G1 run uses `D4_TRIGGER=1 second`. A separate D4-only run, `archs/d4/harness-trigger-sweep.yaml`, covers `5 seconds` and `10 seconds` at pollinginterval 5, with profiles 1–6 and 8; profile 7 is G1 only. That file's pre/post hooks start and stop CAPTURE-MSK |
+| D4 compute | Jobs compute with the same spec as D3 (m6i.large driver + 1× c6i.xlarge), so costs are comparable |
+| Billing | `system.billing` filters use workspace id `7474653045314606` (checked: the SDK's id has no billing rows) |
+| Stop resilience | Every architecture's `stop` is called with `check=True` at the start of every other architecture's run. It must stay within the lead's `stop_timeout_s` (about 870 s or less), retry transient describe errors, and succeed when compute reaches zero whatever the rollout state |
+| AWS credentials | Before publishing or starting anything that can't be stopped without AWS, check that the SSO session has at least 2 h left. An expired SSO token once left `bench_cdc` published from 09:09 to 10:54Z |
