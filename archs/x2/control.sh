@@ -22,19 +22,30 @@ CLUSTER="$(jq_out .cluster_name)"
 SERVICE="$(jq_out .service_name)"
 LOG_GROUP="$(jq_out .log_group)"
 
-start_timeout_s() {
-  python3 - "$HARNESS" "$REPO_HARNESS" <<'PY'
+timeout_s() {
+  local key="$1" fallback="$2"
+  python3 -I - "$key" "$fallback" "$HARNESS" "$REPO_HARNESS" <<'PY'
 import pathlib, re, sys
-for candidate in sys.argv[1:]:
+key = sys.argv[1]
+fallback = sys.argv[2]
+for candidate in sys.argv[3:]:
     path = pathlib.Path(candidate)
     if not path.exists():
         continue
-    match = re.search(r"(?m)^\s*start_timeout_s:\s*(\d+)\s*$", path.read_text())
+    match = re.search(rf"(?m)^\s*{re.escape(key)}:\s*(\d+)\s*$", path.read_text())
     if match:
         print(match.group(1))
         raise SystemExit
-print("1800")
+print(fallback)
 PY
+}
+
+start_timeout_s() {
+  timeout_s start_timeout_s 1800
+}
+
+stop_timeout_s() {
+  timeout_s stop_timeout_s 900
 }
 
 service_json() {
@@ -47,29 +58,52 @@ service_json() {
 }
 
 service_rollout_failed() {
-  service_json | jq -e '.services[0].deployments[]? | select(.rolloutState == "FAILED")' >/dev/null
+  local svc
+  if ! svc="$(service_json 2>/dev/null)"; then
+    return 1
+  fi
+  echo "$svc" | jq -e '.services[0].deployments[]? | select(.rolloutState == "FAILED")' >/dev/null
 }
 
 wait_stable() {
-  local timeout deadline now svc desired running pending failed_reason
-  timeout="$(start_timeout_s)"
+  local mode="${1:-start}" timeout deadline now svc desired running pending failed_reason describe_errors
+  if [ "$mode" = "stop" ]; then
+    timeout="$(stop_timeout_s)"
+  else
+    timeout="$(start_timeout_s)"
+  fi
   deadline=$(( $(date +%s) + timeout - 30 ))
+  describe_errors=0
   while :; do
-    svc="$(service_json)"
-    if echo "$svc" | jq -e '.services[0].deployments[]? | select(.rolloutState == "FAILED")' >/dev/null; then
-      failed_reason="$(echo "$svc" | jq -r '.services[0].deployments[]? | select(.rolloutState == "FAILED") | .rolloutStateReason // "deployment failed"' | head -n 1)"
-      echo "X2 ECS deployment failed: $failed_reason" >&2
-      return 1
+    if ! svc="$(service_json 2>/dev/null)"; then
+      describe_errors=$((describe_errors + 1))
+      if [ "$describe_errors" -ge 6 ]; then
+        echo "timed out after repeated ECS describe-services errors while waiting for X2 $mode" >&2
+        return 1
+      fi
+      sleep 5
+      continue
+    fi
+    describe_errors=0
+    if [ "$mode" != "stop" ]; then
+      if echo "$svc" | jq -e '.services[0].deployments[]? | select(.rolloutState == "FAILED")' >/dev/null; then
+        failed_reason="$(echo "$svc" | jq -r 'first(.services[0].deployments[]? | select(.rolloutState == "FAILED") | .rolloutStateReason // "deployment failed")')"
+        echo "X2 ECS deployment failed: $failed_reason" >&2
+        return 1
+      fi
     fi
     desired="$(echo "$svc" | jq -r '.services[0].desiredCount')"
     running="$(echo "$svc" | jq -r '.services[0].runningCount')"
     pending="$(echo "$svc" | jq -r '.services[0].pendingCount')"
-    if [ "$desired" = "$running" ] && [ "$pending" = "0" ]; then
+    if [ "$mode" = "stop" ] && [ "$running" = "0" ] && [ "$pending" = "0" ]; then
+      return 0
+    fi
+    if [ "$mode" != "stop" ] && [ "$desired" = "$running" ] && [ "$pending" = "0" ]; then
       return 0
     fi
     now="$(date +%s)"
     if [ "$now" -ge "$deadline" ]; then
-      echo "timed out waiting for X2 ECS service stability before start_timeout_s" >&2
+      echo "timed out waiting for X2 ECS service $mode before ${timeout}s timeout" >&2
       return 1
     fi
     sleep 5
@@ -137,7 +171,9 @@ wait_streaming() {
       echo "X2 ECS deployment rolloutState=FAILED while waiting for streaming" >&2
       return 1
     fi
-    task_arn="$(first_running_task_arn)"
+    if ! task_arn="$(first_running_task_arn 2>/dev/null)"; then
+      task_arn=""
+    fi
     if [ -z "$task_arn" ] || [ "$task_arn" = "None" ]; then
       no_task_polls=$((no_task_polls + 1))
       if [ "$no_task_polls" -ge 6 ]; then
@@ -151,7 +187,9 @@ wait_streaming() {
       if streaming_log_seen "$task_id"; then
         return 0
       fi
-      health="$(task_health_status "$task_arn")"
+      if ! health="$(task_health_status "$task_arn" 2>/dev/null)"; then
+        health="UNKNOWN"
+      fi
     fi
     now="$(date +%s)"
     if [ $((now - start_epoch)) -ge "$timeout" ]; then
@@ -171,7 +209,7 @@ case "${1:-status}" in
       --cluster "$CLUSTER" \
       --service "$SERVICE" \
       --desired-count 1 >/dev/null
-    wait_stable
+    wait_stable start
     wait_streaming "$start_epoch"
     ;;
   stop)
@@ -181,7 +219,7 @@ case "${1:-status}" in
       --cluster "$CLUSTER" \
       --service "$SERVICE" \
       --desired-count 0 >/dev/null
-    wait_stable
+    wait_stable stop
     ;;
   status)
     service_tmp="$(mktemp)"

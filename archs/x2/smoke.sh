@@ -222,6 +222,12 @@ streaming_times = []
 for line in open(sys.argv[5], encoding="utf-8", errors="replace"):
     if "Starting streaming" not in line:
         continue
+    try:
+        payload = json.loads(line[line.index("{"):])
+        streaming_times.append(parse_utc(payload["timestamp"]))
+        continue
+    except Exception:
+        pass
     match = re.search(r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})", line)
     if match:
         streaming_times.append(parse_utc(match.group(1) + "Z"))

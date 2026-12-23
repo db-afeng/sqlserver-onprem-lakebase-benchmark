@@ -101,7 +101,7 @@
       "id": "1798002624001",
       "latency_ms": 33920,
       "commit_end_utc": "2026-12-23T05:10:25.127Z",
-      "streaming_log_utc": "2026-12-23T05:10:56.000Z",
+      "streaming_log_utc": "2026-12-23T05:10:56.241Z",
       "reason": "commit completed before this task logged Starting streaming"
     },
     {
@@ -109,7 +109,7 @@
       "id": "1798002624999",
       "latency_ms": 21421,
       "commit_end_utc": "2026-12-23T05:15:48.050Z",
-      "streaming_log_utc": "2026-12-23T05:16:07.000Z",
+      "streaming_log_utc": "2026-12-23T05:16:07.570Z",
       "reason": "commit completed before this task logged Starting streaming"
     }
   ]
