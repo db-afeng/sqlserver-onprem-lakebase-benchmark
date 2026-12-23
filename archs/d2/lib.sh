@@ -112,7 +112,26 @@ lfc_pipeline_id() {
   printf '%s' "$id"
 }
 
+# Sync pipeline id WITHOUT touching Lakebase, for control.sh and anything that
+# may run while Lakebase is suspended: `databricks postgres get-synced-table`
+# wakes a suspended endpoint (seen 2026-12-23), so it is never used here.
+# Order: ids.json cache -> <state>/outputs/arch-d2-runtime.json -> the pipeline
+# list (the service names it "Synced table: <catalog>.<schema>.<first table> <suffix>").
+# Prints nothing if unknown.
 sync_pipeline_id() {
+  local id
+  id="$(ids_get sync_pipeline_id)"
+  [ -n "$id" ] || id="$(jq -r '.sync_pipeline_id // empty' "$SQLLB_STATE_DIR/outputs/arch-d2-runtime.json" 2>/dev/null || true)"
+  if [ -z "$id" ]; then
+    id="$(dbx pipelines list-pipelines --filter "name LIKE 'Synced table: $LB_CATALOG.$LB_SCHEMA.%'" -o json 2>/dev/null |
+      jq -r '[.[]? | .pipeline_id] | if length == 1 then .[0] else empty end')" || true
+  fi
+  printf '%s' "$id"
+}
+
+# Sync pipeline id from the synced-table API. WAKES a suspended Lakebase
+# endpoint: only for setup.sh synced / teardown, never for control.sh.
+sync_pipeline_id_from_synced_table() {
   dbx postgres get-synced-table "synced_tables/$LB_CATALOG.$LB_SCHEMA.probe" -o json 2>/dev/null |
     jq -r '.status.pipeline_id // empty' || true
 }

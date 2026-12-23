@@ -1,0 +1,38 @@
+# Live control.sh test, 2026-12-23 (harness contract: start returns when applying; status exit codes; variant runmode commands)
+
+```
+## start 05:20:26Z
+[d2] 05:20:28Z LFC 0ac910ba-3d8b-418d-9bec-daa500f23618: starting (full_refresh=false)
+[d2] 05:22:12Z LFC 0ac910ba-3d8b-418d-9bec-daa500f23618 update 16c5d8b0 RUNNING, probe+orders flows RUNNING
+[d2] 05:22:13Z sync 88b915ee-b75f-4df4-9ab3-51ee5c13e634: starting (full_refresh=false)
+[d2] 05:22:53Z sync 88b915ee-b75f-4df4-9ab3-51ee5c13e634 update a111d9c7 RUNNING, probe+orders flows RUNNING
+{"arch":"D2","ts":"2026-12-23T05:22:56Z","running":true,"applying":true,"lfc":{"pipeline_id":"0ac910ba-3d8b-418d-9bec-daa500f23618","state":"RUNNING","health":null,"run_mode":"default","update":{"update_id":"16c5d8b0-48f
+start returned after 150 s
+## status 05:22:56Z
+{"running":true,"applying":true,"lfc":"RUNNING","run_mode":"default","sync":"RUNNING","lakebase":"ACTIVE"}
+status exit: see note below
+## runmode speed 05:23:00Z
+[d2] 05:23:03Z LFC 0ac910ba-3d8b-418d-9bec-daa500f23618: RUNNING -> stopping
+[d2] 05:23:17Z LFC 0ac910ba-3d8b-418d-9bec-daa500f23618 IDLE
+d2ctl: updated pipeline 0ac910ba-3d8b-418d-9bec-daa500f23618 (run mode speed)
+[d2] 05:23:20Z LFC run mode default -> speed
+[d2] 05:24:57Z LFC 0ac910ba-3d8b-418d-9bec-daa500f23618 update 8cc85dd2 RUNNING, probe+orders flows RUNNING
+runmode speed returned after 117 s; now: speed
+## runmode default 05:25:00Z
+[d2] 05:25:04Z LFC 0ac910ba-3d8b-418d-9bec-daa500f23618: RUNNING -> stopping
+[d2] 05:25:29Z LFC 0ac910ba-3d8b-418d-9bec-daa500f23618 IDLE
+d2ctl: updated pipeline 0ac910ba-3d8b-418d-9bec-daa500f23618 (run mode default)
+[d2] 05:25:31Z LFC run mode speed -> default
+[d2] 05:27:12Z LFC 0ac910ba-3d8b-418d-9bec-daa500f23618 update 8020abbf RUNNING, probe+orders flows RUNNING
+runmode default returned after 132 s; now: default
+## stop 05:27:14Z
+[d2] 05:27:15Z sync 88b915ee-b75f-4df4-9ab3-51ee5c13e634: RUNNING -> stopping
+[d2] 05:27:23Z sync 88b915ee-b75f-4df4-9ab3-51ee5c13e634 IDLE
+[d2] 05:27:24Z LFC 0ac910ba-3d8b-418d-9bec-daa500f23618: RUNNING -> stopping
+[d2] 05:27:37Z LFC 0ac910ba-3d8b-418d-9bec-daa500f23618 IDLE
+{"running":false,"applying":false,"lfc":"IDLE","run_mode":"default","sync":"IDLE","lakebase":"ACTIVE"}
+status exit: see note below
+## done 05:27:45Z
+```
+
+status exit codes (bash): 0 while running (checked separately at 05:23Z: "status exit while running: 0"), 3 when stopped (05:09-05:10Z runs in evidence/status-no-wake.txt, rc=3). The blank "status exit=" lines in the raw log came from reading PIPESTATUS in zsh.
