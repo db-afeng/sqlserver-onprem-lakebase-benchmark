@@ -336,7 +336,10 @@ run_in_progress_arch() {
 
 run_in_progress_is_x3() {
   [ -f "$STATE_DIR/RUN_IN_PROGRESS" ] || return 1
-  [ "$(run_in_progress_arch)" = "x3" ]
+  case "$(run_in_progress_arch)" in
+    x3) return 0 ;;
+    *) return 1 ;;
+  esac
 }
 
 shared_source_windows_present() {
