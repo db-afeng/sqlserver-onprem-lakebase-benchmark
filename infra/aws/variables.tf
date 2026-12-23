@@ -14,7 +14,7 @@ variable "name_prefix" {
 }
 
 variable "owner" {
-  description = "Owner tag value (set in terraform.tfvars)."
+  description = "owner/Owner tag value. Set TF_VAR_owner (tfvars are gitignored and absent in worktrees)."
   type        = string
 }
 
@@ -64,6 +64,12 @@ variable "mesh_token_ssm_parameter" {
   default     = "/sqllb-bench/cloudflare/mesh-node-token"
 }
 
+variable "diag_secret_name" {
+  description = "Secrets Manager secret (created by scripts/onprem.sh secrets) the relay may read for path checks."
+  type        = string
+  default     = "sqllb-bench/sqlserver/bench-reader"
+}
+
 # --------------------------------------------------- Databricks PrivateLink ---
 
 variable "databricks_privatelink_principal" {
@@ -75,9 +81,9 @@ variable "databricks_privatelink_principal" {
 # ------------------------------------------------- workspace VPC peering ---
 
 variable "enable_workspace_peering" {
-  description = "Peer with the Databricks workspace VPC (needed for D3/D4 Spark -> MSK). Adds a route to the workspace VPC's route table, which is managed by another Terraform stack."
+  description = "Peer with the Databricks workspace VPC (needed for D3/D4 Spark -> MSK). Adds a route to the workspace VPC's route table, which is managed by another Terraform stack (see README, 'Workspace peering')."
   type        = bool
-  default     = false
+  default     = true # enabled 2026-12-23 for D3/D4; a tracked default so no apply silently removes it
 }
 
 variable "workspace_vpc_id" {

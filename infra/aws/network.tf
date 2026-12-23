@@ -1,10 +1,16 @@
 locals {
+  # Contract tags (docs/02-execution-contract.md §2). "Owner" (capitalised) is
+  # also set because the sandbox account's Cloud Custodian policy keys on it and
+  # marks resources without it for deletion.
   tags = {
-    project    = "sqlserver-lakebase-benchmark"
-    component  = "shared-network"
-    Owner      = var.owner
-    managed_by = "terraform"
+    project      = "sqllb-bench"
+    owner        = var.owner
+    Owner        = var.owner
+    architecture = "shared"
+    managed_by   = "terraform"
+    component    = "shared-network"
   }
+  tags_iam = { for k, v in local.tags : k => v if k != "owner" }
 
   public_cidrs  = [for i, _ in var.azs : cidrsubnet(var.vpc_cidr, 8, i)]     # 10.20.0-2.0/24
   private_cidrs = [for i, _ in var.azs : cidrsubnet(var.vpc_cidr, 4, i + 1)] # 10.20.16/32/48.0/20
