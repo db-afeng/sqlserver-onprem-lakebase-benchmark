@@ -40,6 +40,9 @@ SQL
 
 source_dirty() {
   local live
+  if [ -f "$STATE_FILE" ]; then
+    return 0
+  fi
   live="$(source_status_json)"
   LIVE_JSON="$live" STATE_FILE="$STATE_FILE" python3 - <<'PY'
 import json
@@ -54,8 +57,23 @@ dirty = os.path.exists(os.environ["STATE_FILE"]) or any(bool(live.get(k)) for k 
     "safeguard_exists",
     "dms_publication_exists",
 ])
-sys.exit(0 if dirty else 1)
+sys.exit(0 if dirty else 10)
 PY
+}
+
+capture_settings_json() {
+  SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" docker exec -i -e SQLCMDPASSWORD "$MSSQL_CONTAINER" \
+    "$SQLCMD" -C -S localhost -U sa -d master -b -I -y 0 -Y 0 <<'SQL' |
+SET NOCOUNT ON;
+SELECT (
+  SELECT pollinginterval, maxtrans, maxscans, continuous
+  FROM msdb.dbo.cdc_jobs
+  WHERE database_id = DB_ID(N'bench_cdc')
+    AND job_type = N'capture'
+  FOR JSON PATH, WITHOUT_ARRAY_WRAPPER
+);
+SQL
+    python3 -c 'import sys; print("".join(line.strip() for line in sys.stdin if line.strip().startswith("{")))'
 }
 
 save_capture_settings() {
@@ -88,12 +106,16 @@ SQL
 }
 
 enable_source() {
+  if [ "${X3_ALLOW_SOURCE_ENABLE:-0}" != "1" ]; then
+    echo "refusing direct x3-source enable; use archs/x3/control.sh prepare" >&2
+    return 1
+  fi
   save_capture_settings
   scripts/x3-setup-distributor.sh
 }
 
 disable_source() {
-  local polling maxtrans maxscans continuous has_saved_state saved_utc restore_started_utc new_cdc_errors
+  local polling maxtrans maxscans continuous has_saved_state saved_utc restore_started_utc new_cdc_errors live dirty_rc current_settings
   polling=""
   maxtrans=500
   maxscans=10
@@ -109,9 +131,53 @@ disable_source() {
     continuous="$(jq -r 'if .continuous == false then 0 else 1 end' "$STATE_FILE")"
   fi
 
-  if ! source_dirty; then
+  set +e
+  source_dirty
+  dirty_rc=$?
+  set -e
+  if [ "$dirty_rc" -eq 10 ]; then
     jq -cn '{source:"x3", noop:true, reason:"not prepared and no X3 source artifacts present"}'
     return 0
+  fi
+  if [ "$dirty_rc" -ne 0 ]; then
+    echo "could not determine X3 source dirty state" >&2
+    return "$dirty_rc"
+  fi
+
+  live="$(source_status_json)"
+  if [ "$has_saved_state" -eq 1 ]; then
+    current_settings="$(capture_settings_json)"
+    if LIVE_JSON="$live" CURRENT_SETTINGS="$current_settings" STATE_FILE="$STATE_FILE" python3 - <<'PY'
+import json
+import os
+import sys
+
+live = json.loads(os.environ["LIVE_JSON"])
+clean_live = not any(bool(live.get(k)) for k in [
+    "is_published",
+    "distribution_db_exists",
+    "distributor_exists",
+    "safeguard_exists",
+    "dms_publication_exists",
+])
+current = json.loads(os.environ["CURRENT_SETTINGS"] or "{}")
+saved = json.load(open(os.environ["STATE_FILE"], encoding="utf-8"))
+matches = all(current.get(k) == saved.get(k) for k in ["pollinginterval", "maxtrans", "maxscans", "continuous"])
+sys.exit(0 if clean_live and matches else 1)
+PY
+    then
+      rm -f "$STATE_FILE"
+      jq -cn '{source:"x3", noop:true, reason:"stale state file cleared after live settings matched saved settings"}'
+      return 0
+    elif LIVE_JSON="$live" python3 - <<'PY'
+import json, os, sys
+live = json.loads(os.environ["LIVE_JSON"])
+sys.exit(0 if not any(bool(live.get(k)) for k in ["is_published","distribution_db_exists","distributor_exists","safeguard_exists","dms_publication_exists"]) else 1)
+PY
+    then
+      echo "stale X3 state file exists but live capture settings do not match saved settings; refusing to change shared source" >&2
+      return 20
+    fi
   fi
 
   restore_started_utc="$(date -u +%FT%TZ)"
@@ -132,6 +198,23 @@ WAITFOR DELAY '00:00:03';
 EXEC sys.sp_cdc_start_job @job_type = N'capture';
 SQL
     X3_RESTORE_SET_POLLING=0 X3_RESTORE_LOG_BACKUP=0 scripts/x3-restore-cdc.sh "$RESTORE_EVIDENCE" >/dev/null
+    current_settings="$(capture_settings_json)"
+    CURRENT_SETTINGS="$current_settings" STATE_FILE="$STATE_FILE" python3 - <<'PY'
+import json
+import os
+import sys
+
+current = json.loads(os.environ["CURRENT_SETTINGS"] or "{}")
+saved = json.load(open(os.environ["STATE_FILE"], encoding="utf-8"))
+bad = [k for k in ["pollinginterval", "maxtrans", "maxscans", "continuous"] if current.get(k) != saved.get(k)]
+if bad:
+    print(f"restored capture settings mismatch: {bad}", file=sys.stderr)
+    sys.exit(1)
+PY
+    if [ "$(jq -r '.log_scan_sessions_advanced' "$RESTORE_EVIDENCE")" != "true" ]; then
+      echo "CDC log scan sessions did not advance after capture job restore" >&2
+      return 1
+    fi
   else
     X3_RESTORE_SET_POLLING=0 X3_RESTORE_LOG_BACKUP=0 scripts/x3-restore-cdc.sh "$RESTORE_EVIDENCE" >/dev/null
   fi

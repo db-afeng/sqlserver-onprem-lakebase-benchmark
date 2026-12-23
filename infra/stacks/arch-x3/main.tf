@@ -22,6 +22,8 @@ data "aws_secretsmanager_secret" "lakebase" {
   name = var.lakebase_secret_name
 }
 
+data "aws_caller_identity" "current" {}
+
 data "aws_iam_policy_document" "dms_assume_role" {
   statement {
     actions = ["sts:AssumeRole"]
@@ -29,6 +31,18 @@ data "aws_iam_policy_document" "dms_assume_role" {
     principals {
       type        = "Service"
       identifiers = ["dms.amazonaws.com", "dms.${var.region}.amazonaws.com"]
+    }
+
+    condition {
+      test     = "StringEquals"
+      variable = "aws:SourceAccount"
+      values   = [data.aws_caller_identity.current.account_id]
+    }
+
+    condition {
+      test     = "ArnLike"
+      variable = "aws:SourceArn"
+      values   = ["arn:aws:dms:${var.region}:${data.aws_caller_identity.current.account_id}:*"]
     }
   }
 }

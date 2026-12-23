@@ -58,6 +58,10 @@ During `prepare`, `scripts/x3-setup-distributor.sh` configures a local distribut
 
 AWS DMS documentation recommends `SafeguardPolicy=RELY_ON_SQL_SERVER_REPLICATION_AGENT` when SQL Server replication is used; X3 keeps that default explicit. `EXCLUSIVE_AUTOMATIC_TRUNCATION` is not used because it requires exclusive truncation control and can stop/disable capture jobs.
 
+The source endpoint uses `ssl_mode=none` because the SQL Server path is protected by the private benchmark VPC route and Cloudflare Mesh tunnel. The target endpoint uses Postgres `ssl-mode=require`.
+
+The DMS task settings do not rely on an undocumented `activateSafeguard` extra connection attribute; DMS creates `dbo.awsdms_truncation_safeguard` during the run window and `control.sh stop` removes it during source restoration.
+
 The benchmark-wide CDC capture-job 5 s vs 1 s pollinginterval experiment does **not** apply to X3. X3's run-window capture mechanism is the SQL Server Log Reader Agent and its DMS profile; X3's tuned knob is only `x3-lowlat` vs `x3-batch`.
 
 Initial snapshot behavior: the tasks use `migration_type=cdc` and `TargetTablePrepMode=DO_NOTHING`, so rows that existed in SQL Server before an X3 task start are not copied. Benchmark reconciliation must be scoped to rows written during the X3 run window unless X3 is changed to use a separate full-load-and-CDC task that reloads the target.
@@ -129,8 +133,8 @@ Use suffix `U5O4C4WVZJEYTDZ5UKMRUGQ6SE` for `x3-batch`. The suffixes are the fin
 
 1. `archs/x3/control.sh stop`
 2. `scripts/x3-source.sh disable`
-3. `terraform -chdir=infra/stacks/arch-x3 destroy`
-4. If destroying the stack, handle account-wide `dms-cloudwatch-logs-role` carefully; Terraform has `prevent_destroy` because other DMS users may share it. Use `terraform state rm aws_iam_role.dms_cloudwatch_logs aws_iam_role_policy_attachment.dms_cloudwatch_logs` instead of deleting it unless the account owner confirms it is unused.
+3. If destroying the stack, handle account-wide `dms-cloudwatch-logs-role` carefully before destroy; Terraform has `prevent_destroy` because other DMS users may share it. Use `terraform state rm aws_iam_role.dms_cloudwatch_logs aws_iam_role_policy_attachment.dms_cloudwatch_logs` before `terraform destroy` unless the account owner confirms it is unused.
+4. `terraform -chdir=infra/stacks/arch-x3 destroy`
 5. Delete Secrets Manager secrets `sqllb-bench/sqlserver/dms-x3` and `sqllb-bench/lakebase/x3`.
 6. Delete Lakebase with `databricks postgres delete-project projects/sqllb-x3 --purge --profile sqlserver-lakebase`.
 7. Drop SQL Server login `x3_dms` and remove X3 keys from the main `.env`.
@@ -144,25 +148,32 @@ The source endpoint test was run after `/Users/alex.feng/Documents/db-projects/s
 - source SQL Server endpoint: `successful`
 - target Lakebase endpoint: `successful`
 
-Scoped run-window smoke `x3-smoke-20261223T052930Z` ran `prepare -> smoke -> pause -> write I/U/D -> resume -> verify -> stop` with 38 source row operations total and left shared SQL Server restored. The smoke records `kind=smoke`, excludes a warm-up from latency stats, collects five samples for each I/U/D group, and includes a DMS-only pause/resume check. Artifacts:
+Scoped run-window smoke `x3-smoke-20261223T060957Z` ran `prepare -> smoke -> pause -> write I/U/D -> resume -> verify -> stop` with 50 source row operations total and left shared SQL Server restored. The smoke records `kind=smoke`, reads `pollinginterval_s` from the saved source state, excludes a warm-up from latency stats, collects five samples for each I/U/D group, and includes a DMS-only pause/resume check with keep-row and pre-existing-row verification. Artifacts:
 
-- repo: `results/X3/smoke/x3-smoke-20261223T052930Z/summary.json`
-- state: `/Users/alex.feng/Documents/db-projects/sqllb-bench-state/results/X3/smoke/x3-smoke-20261223T052930Z/summary.json`
+- repo: `results/X3/smoke/x3-smoke-20261223T060957Z/summary.json`
+- state: `/Users/alex.feng/Documents/db-projects/sqllb-bench-state/results/X3/smoke/x3-smoke-20261223T060957Z/summary.json`
 
 Latency summary:
 
 | group | n | p50 ms | p95/max ms |
 |---|---:|---:|---:|
-| probe insert | 5 | 1360 | 1622 |
-| probe update | 5 | 1385 | 1429 |
-| probe delete | 5 | 1377 | 2869 |
-| orders insert | 5 | 1374 | 4370 |
-| orders update | 5 | 1363 | 2941 |
-| orders delete | 5 | 1371 | 1442 |
+| probe insert | 5 | 1342 | 1387 |
+| probe update | 5 | 1410 | 2897 |
+| probe delete | 5 | 1356 | 1397 |
+| orders insert | 5 | 2812 | 2924 |
+| orders update | 5 | 1354 | 1494 |
+| orders delete | 5 | 1399 | 2899 |
 
 Warm-up includes DMS startup and SQL Server publishing setup overhead and is excluded from these stats.
 
-Delete verification: `probe_deleted_count=0`, `orders_deleted_count=0`. Pause/resume verification: `probe_deleted_count=0`, `orders_deleted_count=0`.
+Delete verification: `probe_deleted_count=0`, `orders_deleted_count=0`. Pause/resume verification: deleted rows absent, keep-row values `probe_keep_op_seq=2`, `orders_keep_status_version=PAID:2`, and pre-existing rows updated to `probe_existing_op_seq=3`, `orders_existing_status_version=SHIPPED:3`.
+
+Failed build-smoke attempts during this fix round:
+
+- `x3-smoke-20261223T0520*` failed during restore-order debugging; cleanup restored SQL Server and the source-state file was removed after the restore fix.
+- `x3-smoke-20261223T0603*` timed out waiting for the warm-up row during DMS startup; cleanup restored SQL Server, and the warm-up source/target leftovers were removed before the successful `x3-smoke-20261223T060957Z` run.
+
+Stopped-cost note: while stopped, the DMS replication instance, its allocated storage, Secrets Manager secrets, CloudWatch Logs, and any Lakebase storage remain billable. Lakebase compute is configured for 300 s suspend/scale-to-zero.
 
 Restore evidence after cleanup is written to `/Users/alex.feng/Documents/db-projects/sqllb-bench-state/outputs/onprem-capture-restored.json` and must show:
 

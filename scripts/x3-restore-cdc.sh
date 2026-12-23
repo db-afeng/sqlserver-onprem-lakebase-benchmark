@@ -145,10 +145,16 @@ if [ "$SET_POLLING" = "1" ]; then
 fi
 
 before_session="$(sql_val sa bench_cdc "SELECT ISNULL(MAX(session_id), 0) FROM sys.dm_cdc_log_scan_sessions;")"
-python3 - <<'PY'
+for _ in $(seq 1 12); do
+  python3 - <<'PY'
 import time
-time.sleep(12)
+time.sleep(5)
 PY
+  after_session="$(sql_val sa bench_cdc "SELECT ISNULL(MAX(session_id), 0) FROM sys.dm_cdc_log_scan_sessions;")"
+  if [ "$after_session" -gt "$before_session" ]; then
+    break
+  fi
+done
 after_session="$(sql_val sa bench_cdc "SELECT ISNULL(MAX(session_id), 0) FROM sys.dm_cdc_log_scan_sessions;")"
 
 if [ "$RUN_LOG_BACKUP" = "1" ]; then

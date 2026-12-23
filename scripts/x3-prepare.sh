@@ -24,6 +24,14 @@ token="$(databricks postgres generate-database-credential "$endpoint" --profile 
   python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')"
 
 sql_file="$(mktemp)"
+tmpdir=""
+cleanup() {
+  rm -f "${sql_file:-}"
+  if [ -n "${tmpdir:-}" ]; then
+    rm -rf "$tmpdir"
+  fi
+}
+trap cleanup EXIT
 chmod 600 "$sql_file"
 LAKEBASE_PASSWORD="$lakebase_password" python3 - <<'PY' >"$sql_file"
 import os
@@ -71,7 +79,6 @@ PY
 PGPASSWORD="$token" psql \
   "host=$host user=alex.feng@databricks.com dbname=databricks_postgres sslmode=require" \
   -v ON_ERROR_STOP=1 -f "$sql_file" >/dev/null
-rm -f "$sql_file"
 
 SQLSERVER_DMS_PASSWORD="$sqlserver_password" python3 - <<'PY' | sql_sa master >/dev/null
 import os
@@ -158,6 +165,5 @@ upsert_secret() {
 
 upsert_secret sqllb-bench/lakebase/x3 "$lakebase_json"
 upsert_secret sqllb-bench/sqlserver/dms-x3 "$sqlserver_json"
-rm -rf "$tmpdir"
 
 printf 'prepared x3 Lakebase target and DMS source login for host %s\n' "$host"

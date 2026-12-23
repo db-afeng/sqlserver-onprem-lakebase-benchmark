@@ -41,7 +41,7 @@ task_status_for() {
 wait_task_not_running() {
   local variant="$1" status _ arn
   arn="$(task_arn_for "$variant")"
-  for _ in $(seq 1 120); do
+  for _ in $(seq 1 300); do
     status="$(task_status_for_arn "$arn")"
     case "$status" in
       ready|stopped|failed) return 0 ;;
@@ -65,7 +65,7 @@ task_confirmed_stopped() {
 wait_task_running() {
   local variant="$1" status _ arn
   arn="$(task_arn_for "$variant")"
-  for _ in $(seq 1 120); do
+  for _ in $(seq 1 300); do
     status="$(task_status_for_arn "$arn")"
     [ "$status" = "running" ] && return 0
     [ "$status" = "failed" ] && { echo "task $variant failed while starting" >&2; return 1; }
@@ -132,6 +132,11 @@ current_capture_polling_interval() {
 
 prepare_task() {
   local previous_polling_interval status
+  status="$(task_status_for "$VARIANT")"
+  if [ "$status" = "running" ] && [ -f "$SOURCE_STATE_JSON" ]; then
+    return 0
+  fi
+
   if [ "${X3_BUILD_SMOKE:-0}" != "1" ]; then
     if [ ! -f "$STATE_DIR/RUN_IN_PROGRESS" ] || ! grep -Eqi '(^|[^[:alnum:]])x3([^[:alnum:]]|$)' "$STATE_DIR/RUN_IN_PROGRESS"; then
       echo "refusing to prepare X3 outside an X3 run; set X3_BUILD_SMOKE=1 for build smoke" >&2
@@ -158,12 +163,7 @@ prepare_task() {
     wait_task_not_running "$other"
   done
 
-  status="$(task_status_for "$VARIANT")"
-  if [ "$status" = "running" ] && [ -f "$SOURCE_STATE_JSON" ]; then
-    return 0
-  fi
-
-  if ! (cd "$REPO_ROOT" && scripts/x3-source.sh enable >/dev/null); then
+  if ! (cd "$REPO_ROOT" && X3_ALLOW_SOURCE_ENABLE=1 scripts/x3-source.sh enable >/dev/null); then
     return 1
   fi
   if ! start_task "$VARIANT" || ! wait_task_running "$VARIANT"; then
@@ -173,19 +173,15 @@ prepare_task() {
 }
 
 restore_capture() {
-  local previous_polling_interval attempt
-  previous_polling_interval="5"
-  if [ -f "$RUN_WINDOW_JSON" ]; then
-    previous_polling_interval="$(jq -r '.previous_polling_interval // 5' "$RUN_WINDOW_JSON")"
-  fi
+  local attempt
   for attempt in 1 2 3; do
-    if (cd "$REPO_ROOT" && X3_RESTORE_POLLING_INTERVAL="$previous_polling_interval" scripts/x3-source.sh disable >/dev/null); then
+    if (cd "$REPO_ROOT" && scripts/x3-source.sh disable >/dev/null); then
       return 0
     fi
     echo "restore attempt $attempt failed; retrying" >&2
     sleep 5
   done
-  (cd "$REPO_ROOT" && X3_RESTORE_POLLING_INTERVAL="$previous_polling_interval" scripts/x3-source.sh disable)
+  (cd "$REPO_ROOT" && scripts/x3-source.sh disable)
 }
 
 stop_and_restore() {
@@ -195,11 +191,21 @@ stop_and_restore() {
   for variant in lowlat batch; do
     wait_task_not_running "$variant" || return 1
   done
-  if (cd "$REPO_ROOT" && scripts/x3-source.sh is-dirty); then
+  local dirty_rc
+  set +e
+  (cd "$REPO_ROOT" && scripts/x3-source.sh is-dirty)
+  dirty_rc=$?
+  set -e
+  if [ "$dirty_rc" -eq 0 ]; then
     for variant in lowlat batch; do
       task_confirmed_stopped "$variant" || return 1
     done
     restore_capture
+  elif [ "$dirty_rc" -eq 10 ]; then
+    return 0
+  else
+    echo "failed to determine X3 source dirty state" >&2
+    return "$dirty_rc"
   fi
 }
 
@@ -209,6 +215,16 @@ pause_task() {
 }
 
 resume_task() {
+  if [ ! -f "$SOURCE_STATE_JSON" ]; then
+    echo "refusing to resume X3 without prepared source state" >&2
+    return 1
+  fi
+  if [ "${X3_BUILD_SMOKE:-0}" != "1" ]; then
+    if [ ! -f "$STATE_DIR/RUN_IN_PROGRESS" ] || ! grep -Eqi '(^|[^[:alnum:]])x3([^[:alnum:]]|$)' "$STATE_DIR/RUN_IN_PROGRESS"; then
+      echo "refusing to resume X3 outside an X3 run; set X3_BUILD_SMOKE=1 for build smoke" >&2
+      return 1
+    fi
+  fi
   start_task "$VARIANT"
   wait_task_running "$VARIANT"
 }
@@ -233,10 +249,10 @@ status_json() {
 }
 
 case "${1:-status}" in
-  prepare | start) prepare_task ;;
-  pause) pause_task ;;
-  resume) resume_task ;;
-  stop) stop_and_restore ;;
-  status) status_json ;;
+  prepare | start) prepare_task || { jq -cn --arg e "prepare failed" '{arch:"x3",error:$e}'; exit 1; } ;;
+  pause) pause_task || { jq -cn --arg e "pause failed" '{arch:"x3",error:$e}'; exit 1; } ;;
+  resume) resume_task || { jq -cn --arg e "resume failed" '{arch:"x3",error:$e}'; exit 1; } ;;
+  stop) stop_and_restore || { jq -cn --arg e "stop/restore failed" '{arch:"x3",error:$e}'; exit 1; } ;;
+  status) status_json || { jq -cn --arg e "status failed" '{arch:"x3",error:$e}'; exit 1; } ;;
   *) echo "usage: $0 {prepare|start|pause|resume|stop|status}" >&2; exit 2 ;;
 esac

@@ -17,6 +17,7 @@ export X3_VARIANT="${X3_VARIANT:-lowlat}"
 export X3_BUILD_SMOKE=1
 
 archs/x3/control.sh prepare
+export X3_SAVED_POLLING_INTERVAL="$(jq -r '.pollinginterval' "$SQLLB_STATE_DIR/archs/X3/source-state.json")"
 
 cleanup() {
   archs/x3/control.sh stop >/dev/null || true
@@ -41,6 +42,7 @@ PGUSER = os.environ["LAKEBASE_X3_USER"]
 PGPASSWORD = os.environ["LAKEBASE_X3_PASSWORD"]
 MSSQL_WRITER_PASSWORD = os.environ["MSSQL_BENCH_WRITER_PASSWORD"]
 X3_VARIANT = os.environ.get("X3_VARIANT", "lowlat")
+X3_SAVED_POLLING_INTERVAL = int(os.environ["X3_SAVED_POLLING_INTERVAL"])
 TASK_ID = {"lowlat": "x3-lowlat", "batch": "x3-batch"}[X3_VARIANT]
 
 AWS = [
@@ -195,10 +197,10 @@ commit = timed_write(
     """
 )
 row_ops += 1
-wait_pg("warmup probe insert", f"SELECT op_seq::text FROM bench.probe WHERE probe_id = {warmup_probe_id}", "0", commit)
+wait_pg("warmup probe insert", f"SELECT op_seq::text FROM bench.probe WHERE probe_id = {warmup_probe_id}", "0", commit, timeout_s=600)
 commit = timed_write(f"DELETE FROM dbo.probe WHERE probe_id = {warmup_probe_id};")
 row_ops += 1
-wait_pg("warmup probe delete", f"SELECT count(*)::text FROM bench.probe WHERE probe_id = {warmup_probe_id}", "0", commit)
+wait_pg("warmup probe delete", f"SELECT count(*)::text FROM bench.probe WHERE probe_id = {warmup_probe_id}", "0", commit, timeout_s=600)
 
 # INSERT/UPDATE/DELETE on probe and orders. Five rows per table gives at least
 # five measured samples for each operation group; warm-up is excluded.
@@ -245,29 +247,66 @@ for order_id in order_ids:
     row_ops += 1
     latencies.append(wait_pg(f"orders delete {order_id}", f"SELECT count(*)::text FROM bench.orders WHERE order_id = {order_id}", "0", commit))
 
+pre_pause_probe_id = base + 8001
+pre_pause_order_id = base + 8101
+commit = timed_write(
+    f"""
+    INSERT INTO dbo.probe (probe_id, run_id, op_seq, client_sent_utc, db_commit_utc, payload)
+    VALUES ({pre_pause_probe_id}, {sql_quote(RUN_ID)}, 0, SYSUTCDATETIME(), SYSUTCDATETIME(), 'pre-pause');
+    INSERT INTO dbo.orders (order_id, customer_id, status, amount, note, version, updated_utc)
+    VALUES ({pre_pause_order_id}, 8888, 'NEW', 88.00, 'pre-pause', 1, SYSUTCDATETIME());
+    """
+)
+row_ops += 2
+wait_pg(f"pre-pause probe insert {pre_pause_probe_id}", f"SELECT op_seq::text FROM bench.probe WHERE probe_id = {pre_pause_probe_id}", "0", commit)
+wait_pg(f"pre-pause orders insert {pre_pause_order_id}", f"SELECT status || ':' || version::text FROM bench.orders WHERE order_id = {pre_pause_order_id}", "NEW:1", commit)
+
 run(["archs/x3/control.sh", "pause"])
 wait_task({"stopped", "ready"})
-pause_probe_id = base + 9001
-pause_order_id = base + 9101
+pause_delete_probe_id = base + 9001
+pause_delete_order_id = base + 9101
+pause_keep_probe_id = base + 9002
+pause_keep_order_id = base + 9102
 timed_write(
     f"""
     INSERT INTO dbo.probe (probe_id, run_id, op_seq, client_sent_utc, db_commit_utc, payload)
-    VALUES ({pause_probe_id}, {sql_quote(RUN_ID)}, 0, SYSUTCDATETIME(), SYSUTCDATETIME(), 'pause-insert');
-    UPDATE dbo.probe SET op_seq = 1, payload = 'pause-update' WHERE probe_id = {pause_probe_id};
-    DELETE FROM dbo.probe WHERE probe_id = {pause_probe_id};
+    VALUES ({pause_delete_probe_id}, {sql_quote(RUN_ID)}, 0, SYSUTCDATETIME(), SYSUTCDATETIME(), 'pause-delete-insert');
+    UPDATE dbo.probe SET op_seq = 1, payload = 'pause-delete-update' WHERE probe_id = {pause_delete_probe_id};
+    DELETE FROM dbo.probe WHERE probe_id = {pause_delete_probe_id};
+    INSERT INTO dbo.probe (probe_id, run_id, op_seq, client_sent_utc, db_commit_utc, payload)
+    VALUES ({pause_keep_probe_id}, {sql_quote(RUN_ID)}, 0, SYSUTCDATETIME(), SYSUTCDATETIME(), 'pause-keep-insert');
+    UPDATE dbo.probe SET op_seq = 2, payload = 'pause-keep-update' WHERE probe_id = {pause_keep_probe_id};
+    UPDATE dbo.probe SET op_seq = 3, payload = 'pre-pause-update' WHERE probe_id = {pre_pause_probe_id};
     INSERT INTO dbo.orders (order_id, customer_id, status, amount, note, version, updated_utc)
-    VALUES ({pause_order_id}, 9999, 'NEW', 99.00, 'pause-insert', 1, SYSUTCDATETIME());
-    UPDATE dbo.orders SET status = 'PAID', version = 2, updated_utc = SYSUTCDATETIME() WHERE order_id = {pause_order_id};
-    DELETE FROM dbo.orders WHERE order_id = {pause_order_id};
+    VALUES ({pause_delete_order_id}, 9999, 'NEW', 99.00, 'pause-delete-insert', 1, SYSUTCDATETIME());
+    UPDATE dbo.orders SET status = 'PAID', version = 2, updated_utc = SYSUTCDATETIME() WHERE order_id = {pause_delete_order_id};
+    DELETE FROM dbo.orders WHERE order_id = {pause_delete_order_id};
+    INSERT INTO dbo.orders (order_id, customer_id, status, amount, note, version, updated_utc)
+    VALUES ({pause_keep_order_id}, 9998, 'NEW', 98.00, 'pause-keep-insert', 1, SYSUTCDATETIME());
+    UPDATE dbo.orders SET status = 'PAID', version = 2, updated_utc = SYSUTCDATETIME() WHERE order_id = {pause_keep_order_id};
+    UPDATE dbo.orders SET status = 'SHIPPED', version = 3, updated_utc = SYSUTCDATETIME() WHERE order_id = {pre_pause_order_id};
     """
 )
-row_ops += 6
+row_ops += 12
 run(["archs/x3/control.sh", "resume"])
 wait_task({"running"})
 pause_resume = {
-    "probe_deleted_count": int(wait_pg(f"pause probe delete {pause_probe_id}", f"SELECT count(*)::text FROM bench.probe WHERE probe_id = {pause_probe_id}", "0", now_ms())["latency_ms"] >= 0 and pg_scalar(f"SELECT count(*)::text FROM bench.probe WHERE probe_id = {pause_probe_id}")),
-    "orders_deleted_count": int(wait_pg(f"pause orders delete {pause_order_id}", f"SELECT count(*)::text FROM bench.orders WHERE order_id = {pause_order_id}", "0", now_ms())["latency_ms"] >= 0 and pg_scalar(f"SELECT count(*)::text FROM bench.orders WHERE order_id = {pause_order_id}")),
+    "probe_deleted_count": int(wait_pg(f"pause probe delete {pause_delete_probe_id}", f"SELECT count(*)::text FROM bench.probe WHERE probe_id = {pause_delete_probe_id}", "0", now_ms())["latency_ms"] >= 0 and pg_scalar(f"SELECT count(*)::text FROM bench.probe WHERE probe_id = {pause_delete_probe_id}")),
+    "orders_deleted_count": int(wait_pg(f"pause orders delete {pause_delete_order_id}", f"SELECT count(*)::text FROM bench.orders WHERE order_id = {pause_delete_order_id}", "0", now_ms())["latency_ms"] >= 0 and pg_scalar(f"SELECT count(*)::text FROM bench.orders WHERE order_id = {pause_delete_order_id}")),
+    "probe_keep_op_seq": wait_pg(f"pause probe keep update {pause_keep_probe_id}", f"SELECT op_seq::text FROM bench.probe WHERE probe_id = {pause_keep_probe_id}", "2", now_ms()) and pg_scalar(f"SELECT op_seq::text FROM bench.probe WHERE probe_id = {pause_keep_probe_id}"),
+    "probe_existing_op_seq": wait_pg(f"pause probe existing update {pre_pause_probe_id}", f"SELECT op_seq::text FROM bench.probe WHERE probe_id = {pre_pause_probe_id}", "3", now_ms()) and pg_scalar(f"SELECT op_seq::text FROM bench.probe WHERE probe_id = {pre_pause_probe_id}"),
+    "orders_keep_status_version": wait_pg(f"pause orders keep update {pause_keep_order_id}", f"SELECT status || ':' || version::text FROM bench.orders WHERE order_id = {pause_keep_order_id}", "PAID:2", now_ms()) and pg_scalar(f"SELECT status || ':' || version::text FROM bench.orders WHERE order_id = {pause_keep_order_id}"),
+    "orders_existing_status_version": wait_pg(f"pause orders existing update {pre_pause_order_id}", f"SELECT status || ':' || version::text FROM bench.orders WHERE order_id = {pre_pause_order_id}", "SHIPPED:3", now_ms()) and pg_scalar(f"SELECT status || ':' || version::text FROM bench.orders WHERE order_id = {pre_pause_order_id}"),
 }
+commit = timed_write(
+    f"""
+    DELETE FROM dbo.probe WHERE probe_id IN ({pre_pause_probe_id}, {pause_keep_probe_id});
+    DELETE FROM dbo.orders WHERE order_id IN ({pre_pause_order_id}, {pause_keep_order_id});
+    """
+)
+row_ops += 4
+wait_pg("pause cleanup probe pre", f"SELECT count(*)::text FROM bench.probe WHERE probe_id IN ({pre_pause_probe_id}, {pause_keep_probe_id})", "0", commit)
+wait_pg("pause cleanup orders pre", f"SELECT count(*)::text FROM bench.orders WHERE order_id IN ({pre_pause_order_id}, {pause_keep_order_id})", "0", commit)
 
 run(["archs/x3/control.sh", "stop"])
 wait_task({"stopped"})
@@ -286,7 +325,7 @@ summary = {
     "ended_utc": ended,
     "capture": "cdc",
     "capture_agent": "log_reader_agent",
-    "pollinginterval_s": 5,
+    "pollinginterval_s": X3_SAVED_POLLING_INTERVAL,
     "lakebase_project": "sqllb-x3",
     "variant": f"x3-{X3_VARIANT}",
     "row_operations": row_ops,
