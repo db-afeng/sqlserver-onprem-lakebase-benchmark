@@ -37,6 +37,10 @@ resource "aws_iam_role" "dms_cloudwatch_logs" {
   provider           = aws.iam
   name               = "dms-cloudwatch-logs-role"
   assume_role_policy = data.aws_iam_policy_document.dms_assume_role.json
+
+  lifecycle {
+    prevent_destroy = true
+  }
 }
 
 resource "aws_iam_role_policy_attachment" "dms_cloudwatch_logs" {

@@ -6,8 +6,8 @@ env_load LAKEBASE_X3_HOST LAKEBASE_X3_DATABASE LAKEBASE_X3_USER LAKEBASE_X3_PASS
 env_require LAKEBASE_X3_HOST LAKEBASE_X3_DATABASE LAKEBASE_X3_USER LAKEBASE_X3_PASSWORD MSSQL_BENCH_WRITER_PASSWORD
 
 run_id="x3-smoke-$(date -u +%Y%m%dT%H%M%SZ)"
-results_dir="results/X3/$run_id"
-state_results_dir="$SQLLB_STATE_DIR/results/X3/$run_id"
+results_dir="results/X3/smoke/$run_id"
+state_results_dir="$SQLLB_STATE_DIR/results/X3/smoke/$run_id"
 mkdir -p "$results_dir" "$state_results_dir"
 
 export RUN_ID="$run_id"
@@ -40,6 +40,7 @@ PGUSER = os.environ["LAKEBASE_X3_USER"]
 PGPASSWORD = os.environ["LAKEBASE_X3_PASSWORD"]
 MSSQL_WRITER_PASSWORD = os.environ["MSSQL_BENCH_WRITER_PASSWORD"]
 X3_VARIANT = os.environ.get("X3_VARIANT", "lowlat")
+TASK_ID = {"lowlat": "x3-lowlat", "batch": "x3-batch"}[X3_VARIANT]
 
 AWS = [
     "aws",
@@ -76,7 +77,7 @@ def dms_task_status() -> str:
         + [
             "describe-replication-tasks",
             "--filters",
-            "Name=replication-task-id,Values=x3-lowlat",
+            f"Name=replication-task-id,Values={TASK_ID}",
             "--query",
             "ReplicationTasks[0].Status",
             "--output",
@@ -257,9 +258,10 @@ summary = {
         for key, vals in by_group.items()
     },
     "delete_verification": {
-        "probe_deleted_count": pg_scalar(f"SELECT count(*)::text FROM bench.probe WHERE probe_id = ANY(ARRAY{probe_ids})"),
-        "orders_deleted_count": pg_scalar(f"SELECT count(*)::text FROM bench.orders WHERE order_id = ANY(ARRAY{order_ids})"),
+        "probe_deleted_count": int(pg_scalar(f"SELECT count(*)::text FROM bench.probe WHERE probe_id = ANY(ARRAY{probe_ids})")),
+        "orders_deleted_count": int(pg_scalar(f"SELECT count(*)::text FROM bench.orders WHERE order_id = ANY(ARRAY{order_ids})")),
     },
+    "dms_apply_exceptions_count": int(pg_scalar("SELECT CASE WHEN to_regclass('bench.awsdms_apply_exceptions') IS NULL THEN '0' ELSE (SELECT count(*)::text FROM bench.awsdms_apply_exceptions) END") or "0"),
     "task_status_after_stop": dms_task_status(),
 }
 

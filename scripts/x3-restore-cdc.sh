@@ -37,6 +37,11 @@ IF @missing IS NOT NULL
 
 USE bench_cdc;
 
+IF OBJECT_ID(N'dbo.awsdms_truncation_safeguard', N'U') IS NOT NULL
+BEGIN
+  DROP TABLE dbo.awsdms_truncation_safeguard;
+END
+
 DECLARE @publication sysname;
 DECLARE @publications TABLE (name sysname PRIMARY KEY);
 IF OBJECT_ID(N'dbo.syspublications', N'U') IS NOT NULL

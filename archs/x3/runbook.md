@@ -35,6 +35,16 @@ archs/x3/control.sh status
 
 AWS DMS instance-based replication instances cannot be stopped, so the `dms.r5.large` instance remains billable while idle. The local estimate used by `control.sh status` is `$0.176/hr`; verify with Cost Explorer for final benchmark accounting.
 
+Source-only controls:
+
+```bash
+scripts/x3-source.sh enable
+scripts/x3-source.sh disable
+scripts/x3-source.sh status
+```
+
+`enable` saves the exact current CDC capture-job settings to `/Users/alex.feng/Documents/db-projects/sqllb-bench-state/archs/X3/source-state.json`. `disable` restores those settings, drops `dbo.awsdms_truncation_safeguard`, removes X3 publications/distribution, runs a log backup, and verifies the shared source state.
+
 ## SQL Server Source Notes
 
 The source login is `x3_dms`, stored only in `.env` and `sqllb-bench/sqlserver/dms-x3`. It is a dedicated sysadmin login for X3. This intentionally avoids installing the AWS DMS non-sysadmin wrapper objects (`master.awsdms` schema, signed modules, certificates, and `enableNonSysadminWrapper=true`) into the shared SQL Server while other CDC readers are being built.
@@ -46,6 +56,14 @@ During `prepare`, `scripts/x3-setup-distributor.sh` configures a local distribut
 AWS DMS documentation recommends `SafeguardPolicy=RELY_ON_SQL_SERVER_REPLICATION_AGENT` when SQL Server replication is used; X3 keeps that default explicit. `EXCLUSIVE_AUTOMATIC_TRUNCATION` is not used because it requires exclusive truncation control and can stop/disable capture jobs.
 
 The benchmark-wide CDC capture-job 5 s vs 1 s pollinginterval experiment does **not** apply to X3. X3's run-window capture mechanism is the SQL Server Log Reader Agent and its DMS profile; X3's tuned knob is only `x3-lowlat` vs `x3-batch`.
+
+Initial snapshot behavior: the tasks use `migration_type=cdc` and `TargetTablePrepMode=DO_NOTHING`, so rows that existed in SQL Server before an X3 task start are not copied. Benchmark reconciliation must be scoped to rows written during the X3 run window unless X3 is changed to use a separate full-load-and-CDC task that reloads the target.
+
+DMS apply exceptions: DMS can write `bench.awsdms_apply_exceptions`; check it after each profile. The smoke helper records row counts separately, but the ECS harness should include the exceptions table in profile notes.
+
+Schema changes: `x3_dms` has DML plus schema `CREATE`, but it does not own `bench.orders`. An `ALTER TABLE` propagated by DMS is expected to fail or suspend the table unless ownership is transferred for the schema-change profile.
+
+Smoke latency caveat: the local smoke script opens a new `psql` process per poll from the Mac, so the measurements include client/TLS/SCRAM overhead and are not benchmark-quality latency. The ECS probe harness should keep connections open and poll from AWS.
 
 ## Lakebase Target
 
@@ -89,19 +107,31 @@ DMS emits task metrics in namespace `AWS/DMS`. During a run, read source and tar
 aws --profile aws-sandbox-field-eng_databricks-sandbox-admin --region us-west-2 cloudwatch get-metric-statistics \
   --namespace AWS/DMS \
   --metric-name CDCLatencySource \
-  --dimensions Name=ReplicationTaskIdentifier,Value=x3-lowlat \
+  --dimensions Name=ReplicationInstanceIdentifier,Value=sqllb-bench-x3 Name=ReplicationTaskIdentifier,Value=YK3T3BQ76FHKJLFTJZNPQU5MVM \
   --start-time "$START_UTC" --end-time "$END_UTC" \
   --period 60 --statistics Average Maximum
 
 aws --profile aws-sandbox-field-eng_databricks-sandbox-admin --region us-west-2 cloudwatch get-metric-statistics \
   --namespace AWS/DMS \
   --metric-name CDCLatencyTarget \
-  --dimensions Name=ReplicationTaskIdentifier,Value=x3-lowlat \
+  --dimensions Name=ReplicationInstanceIdentifier,Value=sqllb-bench-x3 Name=ReplicationTaskIdentifier,Value=YK3T3BQ76FHKJLFTJZNPQU5MVM \
   --start-time "$START_UTC" --end-time "$END_UTC" \
   --period 60 --statistics Average Maximum
 ```
 
-Use `x3-batch` for the batch variant.
+Use suffix `U5O4C4WVZJEYTDZ5UKMRUGQ6SE` for `x3-batch`. The suffixes are the final token in each task ARN in `/Users/alex.feng/Documents/db-projects/sqllb-bench-state/outputs/arch-x3.json`.
+
+## Destroy
+
+1. `archs/x3/control.sh stop`
+2. `scripts/x3-source.sh disable`
+3. `terraform -chdir=infra/stacks/arch-x3 destroy`
+4. If destroying the stack, handle account-wide `dms-cloudwatch-logs-role` carefully; Terraform has `prevent_destroy` because other DMS users may share it. Use `terraform state rm aws_iam_role.dms_cloudwatch_logs aws_iam_role_policy_attachment.dms_cloudwatch_logs` instead of deleting it unless the account owner confirms it is unused.
+5. Delete Secrets Manager secrets `sqllb-bench/sqlserver/dms-x3` and `sqllb-bench/lakebase/x3`.
+6. Delete Lakebase with `databricks postgres delete-project projects/sqllb-x3 --purge --profile sqlserver-lakebase`.
+7. Drop SQL Server login `x3_dms` and remove X3 keys from the main `.env`.
+
+`scripts/x3-prepare.sh` is a one-time provisioning helper for Lakebase/schema/secrets. Do not use it during runs; it generates or rotates passwords and updates `.env` only after the user intends to reprovision X3 credentials.
 
 ## Smoke Evidence
 
@@ -110,23 +140,23 @@ The source endpoint test was run after `/Users/alex.feng/Documents/db-projects/s
 - source SQL Server endpoint: `successful`
 - target Lakebase endpoint: `successful`
 
-Scoped run-window smoke `x3-smoke-20261223T044219Z` ran `prepare -> smoke -> stop` with 12 source row operations total and left shared SQL Server restored. Artifacts:
+Scoped run-window smoke `x3-smoke-20261223T045322Z` ran `prepare -> smoke -> stop` with 12 source row operations total and left shared SQL Server restored. Artifacts:
 
-- repo: `results/X3/x3-smoke-20261223T044219Z/summary.json`
-- state: `/Users/alex.feng/Documents/db-projects/sqllb-bench-state/results/X3/x3-smoke-20261223T044219Z/summary.json`
+- repo: `results/X3/smoke/x3-smoke-20261223T045322Z/summary.json`
+- state: `/Users/alex.feng/Documents/db-projects/sqllb-bench-state/results/X3/smoke/x3-smoke-20261223T045322Z/summary.json`
 
 Latency summary:
 
 | group | n | p50 ms | p95/max ms |
 |---|---:|---:|---:|
-| probe insert | 2 | 52707 | 102375 |
-| probe update | 2 | 1376.5 | 1404 |
-| probe delete | 2 | 1390 | 1404 |
-| orders insert | 2 | 1418 | 1466 |
-| orders update | 2 | 2172.5 | 2961 |
-| orders delete | 2 | 1687 | 1953 |
+| probe insert | 2 | 71224 | 139547 |
+| probe update | 2 | 1398 | 1469 |
+| probe delete | 2 | 1368.5 | 1380 |
+| orders insert | 2 | 1356.5 | 1362 |
+| orders update | 2 | 1507 | 1629 |
+| orders delete | 2 | 2210 | 3089 |
 
-The first probe insert includes DMS startup and SQL Server publishing setup overhead inside the run window. Subsequent samples were about 1.3-3.0 s.
+The first probe insert includes DMS startup and SQL Server publishing setup overhead inside the run window. Subsequent samples were about 1.3-3.1 s.
 
 Delete verification: `probe_deleted_count=0`, `orders_deleted_count=0`.
 

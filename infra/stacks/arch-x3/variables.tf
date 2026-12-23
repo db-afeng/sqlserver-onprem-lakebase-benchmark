@@ -23,11 +23,6 @@ variable "onprem_cidr" {
   default = "172.28.0.0/24"
 }
 
-variable "sqlserver_host" {
-  type    = string
-  default = "172.28.0.10"
-}
-
 variable "sqlserver_port" {
   type    = number
   default = 1433
@@ -48,11 +43,6 @@ variable "sqlserver_secret_name" {
   description = "Secrets Manager secret with the X3 SQL Server DMS source credentials."
   type        = string
   default     = "sqllb-bench/sqlserver/dms-x3"
-}
-
-variable "lakebase_host" {
-  description = "Lakebase primary endpoint host for sqllb-x3."
-  type        = string
 }
 
 variable "lakebase_database_name" {

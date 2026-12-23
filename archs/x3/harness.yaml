@@ -5,6 +5,8 @@ capture:
   mechanism: "AWS DMS self-managed SQL Server uses MS-Replication/Log Reader Agent for primary-key tables during X3's run window"
   run_window_setup: "archs/x3/control.sh prepare"
   run_window_teardown: "archs/x3/control.sh stop"
+  pre_run_command: "archs/x3/control.sh prepare"
+  post_run_command: "archs/x3/control.sh stop"
   pollinginterval_variant_applies: false
   polling_note: "The shared CDC capture-job 5s/1s pollinginterval experiment does not apply to X3; DMS uses the SQL Server Log Reader Agent while prepared."
   source_engine: sqlserver
@@ -51,9 +53,18 @@ caveats:
   - "Deletes are expected to apply as physical deletes and must be verified in every run."
   - "control.sh prepare temporarily enables SQL Server publishing/distribution for the selected X3 run."
   - "control.sh stop stops all X3 tasks, drops DMS publications/unpublishes bench_cdc, recreates the prior CDC capture job polling interval, runs a log backup, and verifies restoration."
+  - "Initial snapshot behavior: migration_type=cdc and TargetTablePrepMode=DO_NOTHING do not copy rows that existed before the X3 task start; reconciliation should be scoped to the X3 run window unless a separate full-load task is introduced."
+  - "DMS reads the T-log through SQL Server MS-Replication for these primary-key tables, so the shared CDC capture-job pollinginterval should not affect X3 latency."
+  - "ECS harness roles need dms:StartReplicationTask, dms:StopReplicationTask, dms:DescribeReplicationTasks, dms:DescribeTableStatistics, and CloudWatch metric read permissions for X3."
+  - "Schema-change profile: x3_dms does not own bench.orders, so ALTER propagation is expected to fail/suspend unless ownership is transferred before the profile."
   - "The DMS replication instance is instance-based and cannot be stopped; control.sh stop stops replication tasks and restores shared SQL Server capture state."
 metrics:
   cloudwatch_namespace: AWS/DMS
+  dimensions:
+    replication_instance_identifier: sqllb-bench-x3
+    replication_task_identifier_suffix:
+      lowlat: YK3T3BQ76FHKJLFTJZNPQU5MVM
+      batch: U5O4C4WVZJEYTDZ5UKMRUGQ6SE
   latency_metrics:
     - CDCLatencySource
     - CDCLatencyTarget

@@ -73,11 +73,16 @@ start_task() {
     running|starting)
       return 0
       ;;
-    ready|creating|modifying|failed)
+    ready)
       start_type="start-replication"
       ;;
-    stopped)
+    stopped|failed)
       start_type="resume-processing"
+      ;;
+    creating|modifying)
+      wait_task_not_running "$variant"
+      start_task "$variant"
+      return
       ;;
     *)
       echo "cannot start task in status $status" >&2
@@ -132,7 +137,7 @@ prepare_task() {
     wait_task_not_running "$other"
   done
 
-  (cd "$REPO_ROOT" && scripts/x3-setup-distributor.sh >/dev/null)
+  (cd "$REPO_ROOT" && scripts/x3-source.sh enable >/dev/null)
   start_task "$VARIANT"
   wait_task_running "$VARIANT"
 }
@@ -144,13 +149,13 @@ restore_capture() {
     previous_polling_interval="$(jq -r '.previous_polling_interval // 5' "$RUN_WINDOW_JSON")"
   fi
   for attempt in 1 2 3; do
-    if (cd "$REPO_ROOT" && X3_RESTORE_POLLING_INTERVAL="$previous_polling_interval" scripts/x3-restore-cdc.sh "$RESTORE_EVIDENCE_JSON" >/dev/null); then
+    if (cd "$REPO_ROOT" && X3_RESTORE_POLLING_INTERVAL="$previous_polling_interval" scripts/x3-source.sh disable >/dev/null); then
       return 0
     fi
     echo "restore attempt $attempt failed; retrying" >&2
     sleep 5
   done
-  (cd "$REPO_ROOT" && X3_RESTORE_POLLING_INTERVAL="$previous_polling_interval" scripts/x3-restore-cdc.sh "$RESTORE_EVIDENCE_JSON")
+  (cd "$REPO_ROOT" && X3_RESTORE_POLLING_INTERVAL="$previous_polling_interval" scripts/x3-source.sh disable)
 }
 
 stop_and_restore() {
@@ -171,7 +176,7 @@ status_json() {
     --query 'ReplicationTasks[].{id:ReplicationTaskIdentifier,status:Status,stop_reason:StopReason,task_arn:ReplicationTaskArn}' \
     --output json)"
 
-  jq -n \
+  jq -cn \
     --arg arch x3 \
     --arg selected_variant "$VARIANT" \
     --arg instance_id "$instance_id" \
@@ -183,8 +188,8 @@ status_json() {
 }
 
 case "${1:-status}" in
-  prepare | start) prepare_task ;;
-  stop) stop_and_restore ;;
-  status) status_json ;;
+  prepare | start) prepare_task || { jq -cn --arg e "prepare failed" '{arch:"x3",error:$e}'; exit 1; } ;;
+  stop) stop_and_restore || { jq -cn --arg e "stop/restore failed" '{arch:"x3",error:$e}'; exit 1; } ;;
+  status) status_json || { jq -cn --arg e "status failed" '{arch:"x3",error:$e}'; exit 1; } ;;
   *) echo "usage: $0 {prepare|start|stop|status}" >&2; exit 2 ;;
 esac
