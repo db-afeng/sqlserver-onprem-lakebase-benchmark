@@ -1,13 +1,27 @@
 # sqllb-bench harness config for X1 (format: harness/templates/arch.example.yaml on feat/probe-harness).
 # Installed as <state>/archs/X1/harness.yaml and <state>/archs/X1/arch.yaml. No secret values here, only references.
+# Check with: <state>/tools/validate-harness-config.sh <state>/archs/X1/harness.yaml
 arch: x1
-group: G1                     # one shared capture (CAPTURE-MSK) for X1, D3, D4: they run together
 capture: cdc                  # source DB bench_cdc (SQL Server CDC, capture instances dbo_probe / dbo_orders)
 description: Debezium SQL Server source (Kafka Connect on ECS) -> MSK -> Debezium JDBC sink (Kafka Connect on ECS) -> Lakebase
 databricks_profile: sqlserver-lakebase
 aws_profile: aws-sandbox-field-eng_databricks-sandbox-admin
 region: us-west-2
 check_nlb_health: false       # Debezium reaches SQL Server over the Mesh route, not the NLB
+capture_agent: cdc_capture_job
+
+# G1: X1, D3 and D4 share one capture (CAPTURE-MSK) and are measured together.
+group:
+  name: G1
+  members: [d3, d4, x1]
+  shared: [CAPTURE-MSK]       # started before the members, never stopped as "another architecture"
+
+# Tuned knob: the source CDC capture job pollinginterval (applied by the harness). Nothing X1-side changes.
+variants:
+  pi5: {pollinginterval_s: 5, description: CDC capture job pollinginterval 5 s (default)}
+  pi1: {pollinginterval_s: 1, description: CDC capture job pollinginterval 1 s (tuned)}
+pre_run: []
+post_run: []
 
 source:
   host: 172.28.0.10
@@ -55,7 +69,7 @@ control:
   stop_timeout_s: 900
 
 caveats:
-  - "Tuned variant: the source CDC capture job pollinginterval 5 s (default) vs 1 s (tuned), set by the harness with sp_cdc_change_job. Nothing on the X1 side changes between the two. Optional X1 knobs, not used by default: sink offset.flush.interval.ms (200 ms), batch.size (500), use.reduction.buffer; source poll.interval.ms (250 ms)."
+  - "Tuned variants pi5/pi1 change only the source CDC capture job pollinginterval. Optional X1 knobs, not used: sink offset.flush.interval.ms (200 ms), batch.size (500), use.reduction.buffer; source poll.interval.ms (250 ms)."
   - "Runtime: self-managed Kafka Connect 3.9.2 on ECS Fargate (ARM64), not MSK Connect. The sandbox SSO role has no kafkaconnect:* permission. Same Debezium 3.8.0.Final plugins; image pinned by digest."
   - "Sink latency knob: the Debezium JDBC sink writes partial batches only on Kafka Connect's flush/commit cycle. The worker sets offset.flush.interval.ms=200; the Connect default of 60000 ms added 55-60 s per change in the build smoke."
   - "Schema change (profile 7): after the harness creates capture instance dbo_orders_v2, the Debezium SQL Server source switches to it automatically once the stream passes the new instance's start LSN, and its events then carry loyalty_tier. The JDBC sink (schema.evolution=basic) adds bench.orders.loyalty_tier on the first such event, because bench_apply owns the table. The restore (drop _v2, then DROP COLUMN) leaves the Lakebase column in place, since the sink never drops columns."
