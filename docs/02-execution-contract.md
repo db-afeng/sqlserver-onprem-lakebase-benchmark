@@ -1,0 +1,135 @@
+# SQL Server → Lakebase benchmark: execution contract
+
+Status: rev 1 (2026-12-23). It turns the design in `01-architecture-options.md` into rules that every agent building or running part of the benchmark must follow. If this doc and `01` disagree on a fact about the architectures, `01` wins. On process, paths, naming and formats, this doc wins.
+
+## 0. Plan-gate decisions (2026-12-23)
+
+| Decision | Choice |
+|---|---|
+| Run scheduling | **Serial, one capture group at a time.** Group G1 = {D3, D4, X1}, which share one Debezium → MSK capture and run together. Then D2, D5, X2 and X3 each run alone. All other pipelines are stopped during a run |
+| Cloudflare setup | Agents script it through the Cloudflare API on the Free plan. If the API token lacks a scope, fall back to a dashboard checklist for the human |
+| Scope | The 7 core architectures only: D2, D3, D4, D5, X1, X2, X3. No low-RTT control, no D3-K, no D1 |
+| PR flow | Stacked PRs. Each task opens its own PR. Later work branches off earlier unmerged branches. The human merges the stack in order |
+| Final deliverable | `results.html` at the repo root: SVG architecture diagrams (each downloadable as PNG), the methodology, and findings for every architecture |
+
+## 1. Paths and state
+
+| What | Where |
+|---|---|
+| Main checkout (agents treat it as read-only, except for appending to `.env`) | `/Users/alex.feng/Documents/db-projects/sqlserver-onprem-lakebase-benchmark` |
+| Local secrets (the only local copy) | `<main checkout>/.env`. Load it with a parser. Never `cat`, echo or print it, and never pass a value on argv where it would show up in output |
+| Cloud-side secrets | AWS Secrets Manager / SSM in us-west-2 under `sqllb-bench/...` (for example `sqllb-bench/sqlserver/bench-user`, `sqllb-bench/lakebase/<arch>`) |
+| Shared state dir (outside the repo, never committed) | `/Users/alex.feng/Documents/db-projects/sqllb-bench-state/` |
+| Stack outputs | `<state>/outputs/<stack>.json`, written with `terraform output -json` after every apply |
+| Per-architecture control | `<state>/archs/<ARCH>/control.sh {start\|stop\|status}` plus `<state>/archs/<ARCH>/runbook.md`. Each architecture's build task writes both and also commits copies to its PR |
+| Raw results | `<state>/results/<ARCH>/<run_id>/`, also committed to the arch's PR under `results/<ARCH>/<run_id>/` |
+| Run marker | `<state>/RUN_IN_PROGRESS`. While it exists, only the run that owns it may put load on SQL Server |
+| Worktrees | `/Users/alex.feng/Documents/db-projects/sqllb-bench-worktrees/<task>` on branch `feat/<task>` |
+
+**Terraform:** state goes in an S3 backend, bucket `sqllb-bench-tfstate-332745928618` (us-west-2, versioned, SSE, `use_lockfile = true`), key `<stack>/terraform.tfstate`. The foundation task creates the bucket and migrates `infra/aws` (stack `shared-network`) into it. Never keep local state in a worktree. Set `owner` with `TF_VAR_owner=alex.feng@databricks.com`, because `*.tfvars` is gitignored and missing in worktrees. Stack layout:
+- `infra/aws`: stack `shared-network` (VPC, NAT, Mesh node, NLB + endpoint service, optional peering)
+- `infra/stacks/capture-msk`: MSK Provisioned + MSK Connect Debezium source (shared by D3, D4, X1)
+- `infra/stacks/arch-<id>`: per-architecture resources (lowercase id, e.g. `arch-x3`)
+
+Read other stacks' outputs from `<state>/outputs/*.json` or with a `terraform_remote_state` S3 data source. Never copy IDs by hand.
+
+**Docker on the Mac:** use named volumes only. No bind mounts into a worktree, because worktrees get removed. The compose project name is `sqllb-onprem`.
+
+## 2. Naming, tags, accounts
+
+- AWS account `332745928618`, region `us-west-2`, profile `aws-sandbox-field-eng_databricks-sandbox-admin`.
+- Databricks workspace profile `sqlserver-lakebase`, account profile `fe-aws-account`. Always pass `--profile` explicitly.
+- Resource name prefix: `sqllb-bench`.
+- AWS tags on everything: `project=sqllb-bench`, `owner=alex.feng@databricks.com`, `architecture=<shared|capture-msk|d2|d3|d4|d5|x1|x2|x3|harness>`, `managed_by=terraform|script`.
+- Databricks custom tags on every pipeline, cluster, job and warehouse: `project=sqllb-bench`, `architecture=<id>`.
+- **One Lakebase project per architecture**, named `sqllb-<id>` (e.g. `sqllb-d2`). Autoscale **2–16 CU**, scale-to-zero **on**, suspend timeout **5 min**. Target database: the project's default database. Target schema `bench`.
+
+## 3. Source and target schema
+
+Both source databases, `bench_cdc` (CDC) and `bench_ct` (Change Tracking), have identical tables:
+
+**`dbo.probe`**, the latency probes, written only by the probe harness
+
+| Column | SQL Server type | Notes |
+|---|---|---|
+| `probe_id` | BIGINT, PK | Globally unique (run-scoped prefix) |
+| `run_id` | VARCHAR(64) | Run identifier |
+| `op_seq` | INT | 0 for the insert, incremented on each probe update |
+| `client_sent_utc` | DATETIME2(7) | Harness clock at send time |
+| `db_commit_utc` | DATETIME2(7) | `SYSUTCDATETIME()` at write time (cross-check only) |
+| `payload` | VARCHAR(256) | Padding |
+
+**`dbo.orders`**, the workload table, written by the workload generator
+
+| Column | SQL Server type |
+|---|---|
+| `order_id` | BIGINT, PK |
+| `customer_id` | INT |
+| `status` | VARCHAR(16) |
+| `amount` | DECIMAL(12,2) |
+| `note` | NVARCHAR(400) NULL |
+| `version` | INT |
+| `updated_utc` | DATETIME2(7) |
+
+The schema-change profile adds `orders.loyalty_tier VARCHAR(16) NULL` and then writes rows that use it.
+
+- `bench_cdc`: CDC enabled on the database and on both tables, with SQL Server Agent on. The capture job's `pollinginterval` is **5 s for the default run and 1 s for the tuned run** (`sys.sp_cdc_change_job`). Every result records the value actually in effect.
+- `bench_ct`: Change Tracking on the database (retention 2 days, auto cleanup on) and on both tables.
+- The Lakebase target has the same columns in Postgres types with the same PKs, as `bench.probe` and `bench.orders`. Any architecture that can't use those names (for example synced tables, which take their names from UC) records the real target names in its runbook and in the harness config.
+- A least-privilege SQL login, `bench_reader`, is used by capture agents (with the CDC/CT permissions each tool needs). A separate writer login is used by the harness and the workload generator.
+
+## 4. Measurement method (implements `01` §4)
+
+- **The probe harness runs as an ECS Fargate task in the benchmark VPC** (private subnets, reaching SQL Server through the Mesh route). It writes probes to SQL Server and polls the arch's Lakebase project every ~10 ms.
+- Commit time = **midpoint of send and commit-ack** on the harness clock. `db_commit_utc` is recorded as a cross-check.
+- Latency = first time visible in Lakebase − estimated commit time. Insert probes wait for the row to appear, update probes wait for the new `op_seq` to appear, and delete probes wait for the row to disappear.
+- **Tunnel RTT** (harness ⇄ SQL Server `SELECT 1`) is sampled continuously during every run and reported next to every result.
+- The **workload generator runs on the Mac**, next to SQL Server. It writes the same operations to `bench_cdc` and `bench_ct`.
+- Report p50 / p95 / p99 / max and the sample count for every (architecture, profile, polling interval).
+
+### Profiles (minimum durations)
+1. Idle trickle: 1 probe/s, 10 min
+2. Steady: 100 rows/s for 10 min, then 1,000 rows/s for 10 min, mixed I/U/D (60/30/10), with probes at 1/s throughout
+3. Burst: 50k-row insert in one transaction. Measure time until the last row is visible and the probe latency during the drain
+4. Hot-row: 200 updates/s spread over 10 rows, 5 min. Final-state correctness matters most here
+5. Deletes: 10k deletes. Time until the last delete is applied
+6. Outage/recovery: stop the apply engine (or block its path) for 10 min under 100 rows/s, then restore. Measure catch-up time and whether any data was lost
+7. Schema change: add `loyalty_tier` under load. Record whether it propagates on its own, needs manual steps, or breaks the pipeline
+8. Cold start: the steps in `01` §4 "Lakebase cold start and autoscaling" (suspendability, raw cold start ×3, end-to-end cold start, scale-up/down, N/A if it never suspends)
+
+CDC architectures run the whole suite twice, at `pollinginterval` 5 s and 1 s. D2 (Change Tracking) runs it once.
+
+### Correctness
+After every profile, reconcile final state: row counts plus a per-row hash (SQL Server `HASHBYTES('MD5', …)` over a canonical string vs Postgres `md5(…)` over the same canonical string). Report mismatches by type: missing, extra, or different.
+
+### Cost
+- Databricks: `system.billing.usage` joined to `system.billing.list_prices`, filtered by the `project`/`architecture` custom tags and the Lakebase project, over each run window.
+- AWS: Cost Explorer filtered by the `project` and `architecture` tags (tags must be activated as cost-allocation tags; note the ~24 h lag). Where tag data isn't available yet, use the published price × resource-hours and label the figure as an estimate.
+- Shared infrastructure (Mesh node, NAT, NLB, MSK for G1) is split by share.
+- Normalize to $/hour idle, $/million changes, and $/month at the steady 100 rows/s profile.
+
+## 5. Run protocol (orchestrator-serialized)
+
+The orchestrator dispatches one run at a time. A run agent:
+1. Refuses to start if `<state>/RUN_IN_PROGRESS` exists. Otherwise it creates the marker (contents: arch, run_id, start time, agent title).
+2. Calls `control.sh stop` for every other registered architecture, then `control.sh start` for its own.
+3. Checks the shared path: tunnel RTT sample, `SELECT 1` through the Mesh route, NLB target health if relevant.
+4. Runs profiles 1–8 (at both polling intervals for CDC architectures), reconciling after each profile.
+5. Collects cost for the run window, writes results (§6), calls `control.sh stop` for its own architecture, and removes the marker.
+6. If the run aborts, it still stops its own architecture and removes the marker, and writes a `FAILED.md` with the cause.
+
+## 6. Result format
+
+`results/<ARCH>/<run_id>/`:
+- `summary.json`: one object with `arch`, `run_id`, `started_utc`, `ended_utc`, `capture` (`cdc|ct`), `pollinginterval_s`, `lakebase_project`, `harness_version` (git SHA), `rtt_ms` {p50,p95,p99}, `host` (Mac spec, Docker resources), plus `profiles[]`. Each profile entry has `name`, `n`, `latency_ms` {p50,p95,p99,max}, `throughput_rows_s`, `correctness` {source_rows, target_rows, missing, extra, different}, `notes`, and profile-specific fields (catch-up time, cold-start samples, schema-change outcome, CU min/max). Also `cost` {window_hours, databricks_usd, aws_usd, method, per_hour_idle_usd, per_million_changes_usd, per_month_steady_usd}
+- `latencies.csv` (probe_id, profile, op, commit_est_utc, visible_utc, latency_ms), `rtt.csv`, `cu_timeline.csv`, `workload.log`, `notes.md` (anomalies and caveats in plain language)
+
+## 7. Rules for every agent
+
+- **The repo is PUBLIC.** Never commit or print secrets, tokens, passwords, tfstate, tfplan or `.env`. Scan the diff before pushing.
+- Don't change shared infrastructure (SQL Server container, cloudflared, Mesh node, `shared-network` stack, `capture-msk` stack) unless your task owns it. Report problems instead.
+- Don't touch another architecture's resources, except through its `control.sh` during your own run.
+- While `RUN_IN_PROGRESS` exists and isn't yours, limit source writes to smoke checks of 10 rows or fewer, and don't restart anything shared.
+- Stop always-on, expensive resources when you're not using them (clusters, DMS, ECS services, MSK Connect connectors). MSK Provisioned can't be stopped, only deleted, so leave it to the orchestrator's teardown.
+- Every PR includes: IaC/code, a README or runbook, how to start/stop/destroy, and smoke-test evidence. No secrets.
+- Finish with a structured report: what was built, PR URL, branch head SHA, gate results, smoke and latency evidence, cost-relevant resources left running, and open issues.
