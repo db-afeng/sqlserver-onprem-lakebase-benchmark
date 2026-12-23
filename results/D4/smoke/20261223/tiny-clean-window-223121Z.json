@@ -1,0 +1,18 @@
+{
+  "clean_since_utc": "2026-12-23T22:31:22Z",
+  "clean_until_utc": "2026-12-23T22:32:22Z",
+  "held_s": 60,
+  "sql": {
+    "is_published": 0,
+    "jobs": [
+      {
+        "job_type": "capture",
+        "pollinginterval": 5
+      },
+      {
+        "job_type": "cleanup",
+        "pollinginterval": 0
+      }
+    ]
+  }
+}

@@ -1,0 +1,434 @@
+{
+  "kind": "smoke",
+  "arch": "d4",
+  "test": "tiny-probe-iud-phase-ms",
+  "head_sha": "70079cbffce5d7de464bbc2c4d125a3522c3202e",
+  "source_writes": 3,
+  "probe_id": 9400001065955616,
+  "run_id": "d4-tiny-20261223T224555Z",
+  "pre_status": {
+    "arch": "D4",
+    "component": "Spark Structured Streaming foreachBatch",
+    "state": "running",
+    "run_id": "897170487565634",
+    "run_state": "RUNNING",
+    "cluster_id": "1223-223345-9opuy1w2",
+    "trigger": "1 second",
+    "heartbeat": {
+      "apply_retry": {
+        "attempt": 0,
+        "in_retry": false
+      },
+      "arch": "d4",
+      "heartbeat_epoch_ms": 1798065935708,
+      "isActive": true,
+      "lastProgress": {},
+      "lastProgress_timestamp": null,
+      "paused": false,
+      "query_id": "15a6b63d-0e47-427c-bb69-d90fe7966601",
+      "run_id": "59d2b9ff-084f-46b7-87db-402f74b84efc",
+      "trigger": "1 second",
+      "warm": true
+    },
+    "last_batch": {
+      "arch": "d4",
+      "batch_id": 108,
+      "counts": {
+        "orders_deletes": 0,
+        "orders_upserts": 0,
+        "probe_deletes": 0,
+        "probe_upserts": 1
+      },
+      "deduped_rows": 1,
+      "ignored_rows": 0,
+      "raw_rows": 1,
+      "updated_epoch_ms": 1798030173979
+    },
+    "lakebase_state": "ACTIVE",
+    "running_usd_h_estimate": 0.456,
+    "bills_while_stopped_usd_h": 0,
+    "note": "D4 uses jobs compute; stop cancels the run and its job cluster terminates"
+  },
+  "startup_progress": {
+    "arch": "D4",
+    "component": "Spark Structured Streaming foreachBatch",
+    "state": "running",
+    "run_id": "897170487565634",
+    "run_state": "RUNNING",
+    "cluster_id": "1223-223345-9opuy1w2",
+    "trigger": "1 second",
+    "heartbeat": {
+      "apply_retry": {
+        "attempt": 0,
+        "in_retry": false
+      },
+      "arch": "d4",
+      "heartbeat_epoch_ms": 1798065950669,
+      "isActive": true,
+      "lastProgress": {
+        "batchDuration": 4585,
+        "batchId": 110,
+        "durationMs": {
+          "addBatch": 3895,
+          "collectSourceMetrics": 55,
+          "commitOffsets": 101,
+          "getBatch": 1,
+          "latestOffset": 115,
+          "queryPlanning": 51,
+          "triggerExecution": 4585,
+          "walCommit": 136
+        },
+        "eventTime": {},
+        "id": "15a6b63d-0e47-427c-bb69-d90fe7966601",
+        "inputRowsPerSecond": 0.8,
+        "name": null,
+        "numInputRows": 13,
+        "observedMetrics": {},
+        "processedRowsPerSecond": 2.8,
+        "runId": "59d2b9ff-084f-46b7-87db-402f74b84efc",
+        "sink": {
+          "description": "ForeachBatchSink",
+          "metrics": {},
+          "numOutputRows": -1
+        },
+        "sources": [
+          {
+            "description": "KafkaV2[Subscribe[sqllb.bench_cdc.dbo.probe, sqllb.bench_cdc.dbo.orders]]",
+            "endOffset": "{\"sqllb.bench_cdc.dbo.probe\": {\"0\": 507}, \"sqllb.bench_cdc.dbo.orders\": {\"0\": 143, \"1\": 111, \"2\": 72}}",
+            "inputRowsPerSecond": 0.8,
+            "latestOffset": "{\"sqllb.bench_cdc.dbo.probe\": {\"0\": 507}, \"sqllb.bench_cdc.dbo.orders\": {\"0\": 143, \"1\": 111, \"2\": 72}}",
+            "metrics": {
+              "avgOffsetsBehindLatest": "0.0",
+              "estimatedTotalBytesBehindLatest": "0.0",
+              "maxOffsetsBehindLatest": "0",
+              "minOffsetsBehindLatest": "0"
+            },
+            "numInputRows": 13,
+            "processedRowsPerSecond": 2.8,
+            "startOffset": "{\"sqllb.bench_cdc.dbo.probe\": {\"0\": 500}, \"sqllb.bench_cdc.dbo.orders\": {\"0\": 137, \"1\": 111, \"2\": 72}}"
+          }
+        ],
+        "stateOperators": [],
+        "timestamp": "2026-12-23T22:45:45.665Z"
+      },
+      "lastProgress_timestamp": "2026-12-23T22:45:45.665Z",
+      "paused": false,
+      "query_id": "15a6b63d-0e47-427c-bb69-d90fe7966601",
+      "run_id": "59d2b9ff-084f-46b7-87db-402f74b84efc",
+      "trigger": "1 second",
+      "warm": true
+    },
+    "last_batch": {
+      "arch": "d4",
+      "batch_id": 109,
+      "counts": {
+        "orders_deletes": 0,
+        "orders_upserts": 0,
+        "probe_deletes": 0,
+        "probe_upserts": 1
+      },
+      "deduped_rows": 1,
+      "ignored_rows": 0,
+      "phase_ms": {
+        "bronze": 10475,
+        "collect": 1889,
+        "parse": 4,
+        "pg_apply": 196,
+        "status": 0
+      },
+      "raw_rows": 1,
+      "updated_epoch_ms": 1798065944720
+    },
+    "lakebase_state": "ACTIVE",
+    "running_usd_h_estimate": 0.456,
+    "bills_while_stopped_usd_h": 0,
+    "note": "D4 uses jobs compute; stop cancels the run and its job cluster terminates"
+  },
+  "commits": [
+    {
+      "op": "I",
+      "commit_est_utc": "2026-12-23T22:45:55.616Z"
+    },
+    {
+      "op": "U",
+      "commit_est_utc": "2026-12-23T22:46:04.671Z"
+    },
+    {
+      "op": "D",
+      "commit_est_utc": "2026-12-23T22:46:11.776Z"
+    }
+  ],
+  "inserted_row": {
+    "probe_id": 9400001065955616,
+    "run_id": "d4-tiny-20261223T224555Z",
+    "op_seq": 0,
+    "client_sent_utc": "2026-12-23T22:45:55.616000",
+    "db_commit_utc": "2026-12-23T22:45:55.614624",
+    "payload": "tiny insert"
+  },
+  "updated_row": {
+    "probe_id": 9400001065955616,
+    "run_id": "d4-tiny-20261223T224555Z",
+    "op_seq": 1,
+    "client_sent_utc": "2026-12-23T22:46:04.671000",
+    "db_commit_utc": "2026-12-23T22:45:55.614624",
+    "payload": "tiny update exact"
+  },
+  "delete_count": 0,
+  "last_batch": {
+    "arch": "d4",
+    "batch_id": 112,
+    "counts": {
+      "orders_deletes": 0,
+      "orders_upserts": 0,
+      "probe_deletes": 0,
+      "probe_upserts": 1
+    },
+    "deduped_rows": 1,
+    "ignored_rows": 0,
+    "phase_ms": {
+      "bronze": 1819,
+      "collect": 2972,
+      "parse": 0,
+      "pg_apply": 171,
+      "status": 0
+    },
+    "raw_rows": 1,
+    "updated_epoch_ms": 1798065971987
+  },
+  "final_running_status": {
+    "arch": "D4",
+    "component": "Spark Structured Streaming foreachBatch",
+    "state": "running",
+    "run_id": "897170487565634",
+    "run_state": "RUNNING",
+    "cluster_id": "1223-223345-9opuy1w2",
+    "trigger": "1 second",
+    "heartbeat": {
+      "apply_retry": {
+        "attempt": 0,
+        "in_retry": false
+      },
+      "arch": "d4",
+      "heartbeat_epoch_ms": 1798065980481,
+      "isActive": true,
+      "lastProgress": {
+        "batchDuration": 5756,
+        "batchId": 112,
+        "durationMs": {
+          "addBatch": 5430,
+          "collectSourceMetrics": 28,
+          "commitOffsets": 115,
+          "getBatch": 1,
+          "latestOffset": 21,
+          "queryPlanning": 46,
+          "triggerExecution": 5755,
+          "walCommit": 102
+        },
+        "eventTime": {},
+        "id": "15a6b63d-0e47-427c-bb69-d90fe7966601",
+        "inputRowsPerSecond": 0.2,
+        "name": null,
+        "numInputRows": 1,
+        "observedMetrics": {},
+        "processedRowsPerSecond": 0.2,
+        "runId": "59d2b9ff-084f-46b7-87db-402f74b84efc",
+        "sink": {
+          "description": "ForeachBatchSink",
+          "metrics": {},
+          "numOutputRows": -1
+        },
+        "sources": [
+          {
+            "description": "KafkaV2[Subscribe[sqllb.bench_cdc.dbo.probe, sqllb.bench_cdc.dbo.orders]]",
+            "endOffset": "{\"sqllb.bench_cdc.dbo.probe\": {\"0\": 509}, \"sqllb.bench_cdc.dbo.orders\": {\"0\": 143, \"1\": 111, \"2\": 72}}",
+            "inputRowsPerSecond": 0.2,
+            "latestOffset": "{\"sqllb.bench_cdc.dbo.probe\": {\"0\": 509}, \"sqllb.bench_cdc.dbo.orders\": {\"0\": 143, \"1\": 111, \"2\": 72}}",
+            "metrics": {
+              "avgOffsetsBehindLatest": "0.0",
+              "estimatedTotalBytesBehindLatest": "0.0",
+              "maxOffsetsBehindLatest": "0",
+              "minOffsetsBehindLatest": "0"
+            },
+            "numInputRows": 1,
+            "processedRowsPerSecond": 0.2,
+            "startOffset": "{\"sqllb.bench_cdc.dbo.probe\": {\"0\": 508}, \"sqllb.bench_cdc.dbo.orders\": {\"0\": 143, \"1\": 111, \"2\": 72}}"
+          }
+        ],
+        "stateOperators": [],
+        "timestamp": "2026-12-23T22:46:06.395Z"
+      },
+      "lastProgress_timestamp": "2026-12-23T22:46:06.395Z",
+      "paused": false,
+      "query_id": "15a6b63d-0e47-427c-bb69-d90fe7966601",
+      "run_id": "59d2b9ff-084f-46b7-87db-402f74b84efc",
+      "trigger": "1 second",
+      "warm": true
+    },
+    "last_batch": {
+      "arch": "d4",
+      "batch_id": 112,
+      "counts": {
+        "orders_deletes": 0,
+        "orders_upserts": 0,
+        "probe_deletes": 0,
+        "probe_upserts": 1
+      },
+      "deduped_rows": 1,
+      "ignored_rows": 0,
+      "phase_ms": {
+        "bronze": 1819,
+        "collect": 2972,
+        "parse": 0,
+        "pg_apply": 171,
+        "status": 0
+      },
+      "raw_rows": 1,
+      "updated_epoch_ms": 1798065971987
+    },
+    "lakebase_state": "ACTIVE",
+    "running_usd_h_estimate": 0.456,
+    "bills_while_stopped_usd_h": 0,
+    "note": "D4 uses jobs compute; stop cancels the run and its job cluster terminates"
+  },
+  "recorded_utc": "2026-12-23T22:46:27.594Z",
+  "coordination": {
+    "clean_window_file": "/Users/alex.feng/Documents/db-projects/sqllb-bench-worktrees/arch-d4-microbatch/results/D4/smoke/20261223/tiny-clean-window-223121Z.json",
+    "capture_before": {
+      "arch": "CAPTURE-MSK",
+      "component": "debezium-sqlserver-source (Kafka Connect on ECS Fargate)",
+      "state": "stopped",
+      "connector": "sqllb-capture-dbz-sqlserver",
+      "connector_state": null,
+      "tasks": [],
+      "ecs": {
+        "desired": 0,
+        "running": 0,
+        "pending": 0,
+        "failed_rollout": null
+      },
+      "task_id": null,
+      "msk_cluster_state": "ACTIVE",
+      "running_extra_usd_h": 0,
+      "bills_while_stopped": {
+        "msk_brokers_3x_kafka.m7g.large_usd_h": 0.612,
+        "msk_storage_300gb_usd_h": 0.0411,
+        "total_usd_h": 0.6531
+      }
+    },
+    "capture_start_utc": "2026-12-23T22:32:25Z",
+    "capture_stop_utc": "2026-12-23T22:47:10Z",
+    "final_capture": {
+      "arch": "CAPTURE-MSK",
+      "component": "debezium-sqlserver-source (Kafka Connect on ECS Fargate)",
+      "state": "stopped",
+      "connector": "sqllb-capture-dbz-sqlserver",
+      "connector_state": null,
+      "tasks": [],
+      "ecs": {
+        "desired": 0,
+        "running": 0,
+        "pending": 0,
+        "failed_rollout": null
+      },
+      "task_id": null,
+      "msk_cluster_state": "ACTIVE",
+      "running_extra_usd_h": 0,
+      "bills_while_stopped": {
+        "msk_brokers_3x_kafka.m7g.large_usd_h": 0.612,
+        "msk_storage_300gb_usd_h": 0.0411,
+        "total_usd_h": 0.6531
+      }
+    },
+    "final_status_rc": 3,
+    "final_status": {
+      "arch": "D4",
+      "component": "Spark Structured Streaming foreachBatch",
+      "state": "stopped",
+      "run_id": null,
+      "run_state": null,
+      "cluster_id": null,
+      "trigger": "1 second",
+      "heartbeat": {
+        "apply_retry": {
+          "attempt": 0,
+          "in_retry": false
+        },
+        "arch": "d4",
+        "heartbeat_epoch_ms": 1798065992124,
+        "isActive": true,
+        "lastProgress": {
+          "batchDuration": 26,
+          "batchId": 114,
+          "durationMs": {
+            "latestOffset": 26,
+            "triggerExecution": 26
+          },
+          "eventTime": {},
+          "id": "15a6b63d-0e47-427c-bb69-d90fe7966601",
+          "inputRowsPerSecond": 0.0,
+          "name": null,
+          "numInputRows": 0,
+          "observedMetrics": {},
+          "processedRowsPerSecond": 0.0,
+          "runId": "59d2b9ff-084f-46b7-87db-402f74b84efc",
+          "sink": {
+            "description": "ForeachBatchSink",
+            "metrics": {},
+            "numOutputRows": -1
+          },
+          "sources": [
+            {
+              "description": "KafkaV2[Subscribe[sqllb.bench_cdc.dbo.probe, sqllb.bench_cdc.dbo.orders]]",
+              "endOffset": "{\"sqllb.bench_cdc.dbo.probe\": {\"0\": 511}, \"sqllb.bench_cdc.dbo.orders\": {\"0\": 143, \"1\": 111, \"2\": 72}}",
+              "inputRowsPerSecond": 0.0,
+              "latestOffset": "{\"sqllb.bench_cdc.dbo.probe\": {\"0\": 511}, \"sqllb.bench_cdc.dbo.orders\": {\"0\": 143, \"1\": 111, \"2\": 72}}",
+              "metrics": {
+                "avgOffsetsBehindLatest": "0.0",
+                "estimatedTotalBytesBehindLatest": "0.0",
+                "maxOffsetsBehindLatest": "0",
+                "minOffsetsBehindLatest": "0"
+              },
+              "numInputRows": 0,
+              "processedRowsPerSecond": 0.0,
+              "startOffset": "{\"sqllb.bench_cdc.dbo.probe\": {\"0\": 511}, \"sqllb.bench_cdc.dbo.orders\": {\"0\": 143, \"1\": 111, \"2\": 72}}"
+            }
+          ],
+          "stateOperators": [],
+          "timestamp": "2026-12-23T22:46:31.000Z"
+        },
+        "lastProgress_timestamp": "2026-12-23T22:46:31.000Z",
+        "paused": false,
+        "query_id": "15a6b63d-0e47-427c-bb69-d90fe7966601",
+        "run_id": "59d2b9ff-084f-46b7-87db-402f74b84efc",
+        "trigger": "1 second",
+        "warm": true
+      },
+      "last_batch": {
+        "arch": "d4",
+        "batch_id": 113,
+        "counts": {
+          "orders_deletes": 0,
+          "orders_upserts": 0,
+          "probe_deletes": 1,
+          "probe_upserts": 0
+        },
+        "deduped_rows": 1,
+        "ignored_rows": 1,
+        "phase_ms": {
+          "bronze": 1755,
+          "collect": 846,
+          "parse": 0,
+          "pg_apply": 155,
+          "status": 0
+        },
+        "raw_rows": 2,
+        "updated_epoch_ms": 1798065980474
+      },
+      "lakebase_state": "ACTIVE",
+      "running_usd_h_estimate": 0,
+      "bills_while_stopped_usd_h": 0,
+      "note": "D4 uses jobs compute; stop cancels the run and its job cluster terminates"
+    }
+  }
+}
