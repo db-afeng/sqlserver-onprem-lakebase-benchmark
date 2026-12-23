@@ -1,0 +1,72 @@
+# "On-prem" SQL Server for the sqllb-bench benchmark (docs/01 §1, docs/02 §1).
+# Manage it with scripts/onprem.sh {up|down|status|init|...}; that script loads
+# MSSQL_SA_PASSWORD and CLOUDFLARE_TUNNEL_TOKEN from the main checkout's .env at
+# runtime. Nothing here holds a secret, and nothing is bind-mounted from the worktree.
+name: sqllb-onprem
+
+services:
+  sqlserver:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    platform: linux/amd64 # amd64-only image; runs under Rosetta on Apple Silicon
+    container_name: sqllb-sqlserver
+    hostname: sqllb-sqlserver
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_PID: Developer
+      MSSQL_AGENT_ENABLED: "true" # CDC capture/cleanup jobs need SQL Server Agent
+      MSSQL_MEMORY_LIMIT_MB: "4096"
+      MSSQL_SA_PASSWORD: ${MSSQL_SA_PASSWORD:?run via scripts/onprem.sh (loads .env)}
+      TZ: Etc/UTC
+    networks:
+      onprem:
+        ipv4_address: 172.28.0.10
+    ports:
+      # Local access for the workload generator and admin tools on the Mac.
+      - "127.0.0.1:1433:1433"
+    volumes:
+      - mssql-data:/var/opt/mssql
+    restart: unless-stopped
+    healthcheck:
+      # SQLCMDPASSWORD keeps the password off the process argv.
+      test: ["CMD-SHELL", "SQLCMDPASSWORD=\"$$MSSQL_SA_PASSWORD\" /opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -l 5 -b -h -1 -Q 'SET NOCOUNT ON; SELECT 1' >/dev/null"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 60s
+
+  cloudflared:
+    # Remote-managed tunnel "onprem-sqlserver"; its private network route is
+    # 172.28.0.0/24 (scripts/cloudflare/setup.sh). The token arrives as a compose
+    # secret sourced from the environment, so it isn't in `docker inspect` env.
+    image: cloudflare/cloudflared:2026.12.2
+    container_name: sqllb-cloudflared
+    # --protocol http2: QUIC (UDP 7844) times out through Docker Desktop's NAT
+    # (cloudflared precheck: "QUIC connection failed", suggested_protocol=http2).
+    # HTTP/2 carries private-network TCP (TDS :1433); UDP/ICMP routing would need QUIC.
+    command: ["tunnel", "--no-autoupdate", "--protocol", "http2", "--metrics", "0.0.0.0:2000", "run", "--token-file", "/run/secrets/tunnel_token"]
+    secrets:
+      - tunnel_token
+    networks:
+      onprem:
+        ipv4_address: 172.28.0.20
+    depends_on:
+      sqlserver:
+        condition: service_started
+    restart: unless-stopped
+
+networks:
+  onprem:
+    name: sqllb-onprem
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.28.0.0/24
+          gateway: 172.28.0.1
+
+volumes:
+  mssql-data:
+    name: sqllb-onprem-mssql-data
+
+secrets:
+  tunnel_token:
+    environment: CLOUDFLARE_TUNNEL_TOKEN
