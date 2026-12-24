@@ -39,6 +39,10 @@ assert_driver_opts() {
     *" $required "*) ;;
     *) echo "missing required ordered JVM flags in: $value" >&2; return 1 ;;
   esac
+  case "$value" in
+    *"$required") ;;
+    *) echo "required JVM flags must come last in: $value" >&2; return 1 ;;
+  esac
   for token in $required; do
     if [ "$(count_token "$token" "$value")" != 1 ]; then
       echo "expected exactly one $token in: $value" >&2
@@ -57,3 +61,24 @@ case " $merged " in
   *" -Dfoo=bar "*) ;;
   *) echo "custom driver option was not preserved: $merged" >&2; exit 1 ;;
 esac
+
+export D4_DRIVER_JAVA_OPTS='-Dname="a b"'
+merged="$(driver_extra_java_options)"
+assert_driver_opts "$merged"
+case "$merged" in
+  "'-Dname=a b' "*) ;;
+  *) echo "quoted custom driver option was not preserved: $merged" >&2; exit 1 ;;
+esac
+
+unset D4_DRIVER_JAVA_OPTS
+export D4_DRIVER_EXTRA_JAVA_OPTIONS="-Dlegacy=true -XX:+UseG1GC"
+merged="$(driver_extra_java_options)"
+assert_driver_opts "$merged"
+case " $merged " in
+  *" -Dlegacy=true "*) ;;
+  *) echo "legacy custom driver option was not preserved: $merged" >&2; exit 1 ;;
+esac
+
+export D4_DRIVER_JAVA_OPTS="'unterminated"
+unset D4_DRIVER_EXTRA_JAVA_OPTIONS
+assert_driver_opts "$(driver_extra_java_options 2>/dev/null)"

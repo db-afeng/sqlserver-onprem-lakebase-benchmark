@@ -41,6 +41,12 @@ class ConnectionHolder[ConnT: ClosableConnection]:
         self._last_used: float | None = None
         self._close_requested = False
 
+    def _close_best_effort(self, conn: ConnT) -> None:
+        try:
+            conn.close()
+        except Exception:  # noqa: BLE001, S110 - cleanup must not crash the driver.
+            pass
+
     def checkout(self) -> ConnectionLease[ConnT]:
         while True:
             with self._lock:
@@ -60,7 +66,7 @@ class ConnectionHolder[ConnT: ClosableConnection]:
                     return ConnectionLease(conn, reused=False)
                 close_conn = conn
 
-            close_conn.close()
+            self._close_best_effort(close_conn)
 
     def release(self, lease: ConnectionLease[ConnT]) -> None:
         close_conn: ConnT | None = None
@@ -74,7 +80,7 @@ class ConnectionHolder[ConnT: ClosableConnection]:
                     self._last_used = None
                     self._close_requested = False
         if close_conn is not None:
-            close_conn.close()
+            self._close_best_effort(close_conn)
 
     def discard(self, lease: ConnectionLease[ConnT]) -> None:
         close_conn: ConnT | None = None
@@ -86,7 +92,7 @@ class ConnectionHolder[ConnT: ClosableConnection]:
                 self._last_used = None
                 self._close_requested = False
         if close_conn is not None:
-            close_conn.close()
+            self._close_best_effort(close_conn)
 
     def close_idle(self) -> bool:
         close_conn: ConnT | None = None
@@ -103,7 +109,7 @@ class ConnectionHolder[ConnT: ClosableConnection]:
                 self._last_used = None
                 self._close_requested = False
         if close_conn is not None:
-            close_conn.close()
+            self._close_best_effort(close_conn)
             return True
         return False
 
@@ -119,5 +125,5 @@ class ConnectionHolder[ConnT: ClosableConnection]:
             self._conn = None
             self._last_used = None
             self._close_requested = False
-        close_conn.close()
+        self._close_best_effort(close_conn)
         return True

@@ -43,6 +43,7 @@ driver_extra_java_options() {
   python3 - <<'PY'
 import os
 import shlex
+import sys
 
 required = [
     "-XX:ReservedCodeCacheSize=512m",
@@ -52,8 +53,28 @@ required = [
     "-XX:+ExplicitGCInvokesConcurrent",
 ]
 raw = os.environ.get("D4_DRIVER_JAVA_OPTS") or os.environ.get("D4_DRIVER_EXTRA_JAVA_OPTIONS", "")
-tokens = [token for token in shlex.split(raw) if token not in required]
-print(" ".join(tokens + required))
+try:
+    parsed = shlex.split(raw)
+except ValueError as exc:
+    print(f"WARNING: could not parse D4 driver Java opts ({exc}); using required D4 flags only", file=sys.stderr)
+    parsed = []
+
+unsupported_collectors = sorted(
+    token
+    for token in parsed
+    if token.startswith("-XX:+Use")
+    and token.endswith("GC")
+    and token not in {"-XX:+UseG1GC", "-XX:+UseCodeCacheFlushing"}
+)
+if unsupported_collectors:
+    raise SystemExit(
+        "unsupported D4 driver garbage collector option(s): "
+        + " ".join(unsupported_collectors)
+        + "; D4 requires G1 via -XX:-UseParallelGC -XX:+UseG1GC"
+    )
+
+tokens = [token for token in parsed if token not in required]
+print(shlex.join(tokens + required))
 PY
 }
 
@@ -67,7 +88,7 @@ record() {
   existing_logs="$( [ -f "$OUT" ] && jq -r '.cluster.value.cluster_log_destination // empty' "$OUT" 2>/dev/null || true )"
   [ -n "$cold" ] || cold="$existing_cold"
   record_logs="$CLUSTER_LOG_DESTINATION"
-  if [ "$status" = apply_stopped ] && [ -n "$existing_logs" ]; then
+  if [ "$status" != starting ] && [ -n "$existing_logs" ]; then
     record_logs="$existing_logs"
   fi
   driver_opts="$(driver_extra_java_options)"
