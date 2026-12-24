@@ -6,17 +6,29 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"
 STATE_DIR="${SQLLB_STATE_DIR:-/Users/alex.feng/Documents/db-projects/sqllb-bench-state}"
 MAIN_CHECKOUT="/Users/alex.feng/Documents/db-projects/sqlserver-onprem-lakebase-benchmark"
+state_arg=false
+main_arg=false
 
 log() { printf '[d4-install] %s\n' "$*" >&2; }
 die() { log "ERROR: $*"; exit 1; }
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    --state) STATE_DIR="${2:?--state DIR}"; shift 2 ;;
-    --main-checkout) MAIN_CHECKOUT="${2:?--main-checkout DIR}"; shift 2 ;;
+    --state) STATE_DIR="${2:?--state DIR}"; state_arg=true; shift 2 ;;
+    --main-checkout) MAIN_CHECKOUT="${2:?--main-checkout DIR}"; main_arg=true; shift 2 ;;
     *) echo "usage: $0 [--state DIR] [--main-checkout DIR]" >&2; exit 2 ;;
   esac
 done
+
+src_git=false
+top="$(git -C "$REPO" rev-parse --show-toplevel 2>/dev/null || true)"
+if [ -n "$top" ] && [ "$(cd "$top" 2>/dev/null && pwd -P)" = "$(cd "$REPO" && pwd -P)" ]; then
+  src_git=true
+fi
+if [ "$src_git" != true ]; then
+  [ "$state_arg" = true ] || die "$REPO is not a git checkout top level; pass --state DIR"
+  [ "$main_arg" = true ] || die "$REPO is not a git checkout top level; pass --main-checkout DIR"
+fi
 
 [ -d "$STATE_DIR" ] || die "state dir $STATE_DIR not found"
 [ -d "$MAIN_CHECKOUT" ] || die "main checkout $MAIN_CHECKOUT not found"
@@ -69,7 +81,7 @@ else
 fi
 
 commit=unknown ref=unknown dirty=unknown dirty_files=""
-if git -C "$REPO" rev-parse --show-toplevel >/dev/null 2>&1; then
+if [ "$src_git" = true ]; then
   commit="$(git -C "$REPO" rev-parse --verify -q HEAD || echo unknown)"
   ref="$(git -C "$REPO" rev-parse --abbrev-ref HEAD 2>/dev/null || echo unknown)"
   dirty_files="$(git -C "$REPO" status --porcelain -- "${SOURCES[@]}" | awk '{print $NF}' | paste -sd' ' -)"
@@ -89,14 +101,16 @@ fi
 
 for f in "${FILES[@]}"; do chmod "$(mode_of "$f")" "$stage/$f"; done
 
+grep_out="$root/grep-stage.out"
+grep_err="$root/grep-stage.err"
 set +e
-grep -rF sqllb-bench-worktrees "$stage" >/tmp/d4-install-grep.out 2>/tmp/d4-install-grep.err
+grep -rF sqllb-bench-worktrees "$stage" >"$grep_out" 2>"$grep_err"
 grep_rc=$?
 set -e
 case "$grep_rc" in
-  0) die "bundle file(s) mention sqllb-bench-worktrees: $(cat /tmp/d4-install-grep.out)" ;;
+  0) die "bundle file(s) mention sqllb-bench-worktrees: $(cat "$grep_out")" ;;
   1) ;;
-  *) die "grep failed while checking staged bundle (rc=$grep_rc): $(cat /tmp/d4-install-grep.err)" ;;
+  *) die "grep failed while checking staged bundle (rc=$grep_rc): $(cat "$grep_err")" ;;
 esac
 
 run_status() {
@@ -115,14 +129,16 @@ for f in "${FILES[@]}"; do
 done
 
 (cd "$dest" && grep -E '^[0-9a-f]{64}  ' MANIFEST | shasum -a 256 -c --status) || die "installed files don't match $dest/MANIFEST"
+grep_out="$root/grep-installed.out"
+grep_err="$root/grep-installed.err"
 set +e
-grep -rF sqllb-bench-worktrees "$dest"/{control.sh,d4_logic.py,pg_connection.py,streaming_job.py,harness.yaml,harness-trigger-sweep.yaml,runbook.md,MANIFEST} >/tmp/d4-install-grep.out 2>/tmp/d4-install-grep.err
+grep -rF sqllb-bench-worktrees "$dest"/{control.sh,d4_logic.py,pg_connection.py,streaming_job.py,harness.yaml,harness-trigger-sweep.yaml,runbook.md,MANIFEST} >"$grep_out" 2>"$grep_err"
 grep_rc=$?
 set -e
 case "$grep_rc" in
-  0) die "installed bundle file(s) mention sqllb-bench-worktrees: $(cat /tmp/d4-install-grep.out)" ;;
+  0) die "installed bundle file(s) mention sqllb-bench-worktrees: $(cat "$grep_out")" ;;
   1) ;;
-  *) die "grep failed while checking installed bundle (rc=$grep_rc): $(cat /tmp/d4-install-grep.err)" ;;
+  *) die "grep failed while checking installed bundle (rc=$grep_rc): $(cat "$grep_err")" ;;
 esac
 
 log "installed $dest from $ref $commit (dirty: $dirty); .env: $MAIN_CHECKOUT/.env"

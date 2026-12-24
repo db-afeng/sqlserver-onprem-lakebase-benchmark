@@ -59,6 +59,23 @@ except ValueError as exc:
     print(f"WARNING: could not parse D4 driver Java opts ({exc}); using required D4 flags only", file=sys.stderr)
     parsed = []
 
+tokens = [token for token in parsed if token not in required]
+print(shlex.join(tokens + required))
+PY
+}
+
+validate_driver_java_options() {
+  python3 - <<'PY'
+import os
+import shlex
+import sys
+
+raw = os.environ.get("D4_DRIVER_JAVA_OPTS") or os.environ.get("D4_DRIVER_EXTRA_JAVA_OPTIONS", "")
+try:
+    parsed = shlex.split(raw)
+except ValueError:
+    sys.exit(0)
+
 unsupported_collectors = sorted(
     token
     for token in parsed
@@ -72,9 +89,6 @@ if unsupported_collectors:
         + " ".join(unsupported_collectors)
         + "; D4 requires G1 via -XX:-UseParallelGC -XX:+UseG1GC"
     )
-
-tokens = [token for token in parsed if token not in required]
-print(shlex.join(tokens + required))
 PY
 }
 
@@ -243,6 +257,7 @@ submit_stream() {
   access="$(cat "$ACCESS_OUT")"
   arn="$(jq -r '.instance_profile_arn.value // .instance_profile_arn // .databricks_instance_profile_arn.value // .databricks_instance_profile_arn' <<<"$access")"
   [ -n "$arn" ] && [ "$arn" != null ] || die "missing instance profile ARN in $ACCESS_OUT"
+  validate_driver_java_options
   driver_opts="$(driver_extra_java_options)"
   log_conf="$(cluster_log_conf_json)"
   payload="$(jq -nc --arg sv "$SPARK_VERSION" --arg driver "$DRIVER_NODE_TYPE" --arg worker "$WORKER_NODE_TYPE" \

@@ -156,13 +156,14 @@ def apply_events(conn: psycopg.Connection, events) -> dict[str, int]:
 def apply_with_retry(meta: dict[str, Any], events, attempts: int = 6) -> dict[str, int]:
     delay = 2.0
     immediate_fresh_retry = False
+    attempt = 1
     APPLY_STATE.update({"in_retry": False, "attempt": 0})
     if PG_HOLDER is None:
         configure_pg_holder(meta)
     if not events:
         close_idle_pg_connection()
         return {"probe_upserts": 0, "probe_deletes": 0, "orders_upserts": 0, "orders_deletes": 0}
-    for attempt in range(1, attempts + 1):
+    while attempt <= attempts:
         lease = None
         try:
             APPLY_STATE.update({"in_retry": attempt > 1, "attempt": attempt})
@@ -183,6 +184,7 @@ def apply_with_retry(meta: dict[str, Any], events, attempts: int = 6) -> dict[st
                 raise
             time.sleep(delay)
             delay = min(delay * 2, 30)
+            attempt += 1
     raise RuntimeError("unreachable")
 
 

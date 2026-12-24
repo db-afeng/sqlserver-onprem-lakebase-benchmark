@@ -3,7 +3,13 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 T="$(mktemp -d "${TMPDIR:-/tmp}/d4-install-test.XXXXXX")"
-cleanup() { rm -rf "$T"; }
+OLD_TMP_CREATED=false
+cleanup() {
+  rm -rf "$T"
+  if [ "$OLD_TMP_CREATED" = true ]; then
+    rm -rf /tmp/d4-install-grep.out /tmp/d4-install-grep.err
+  fi
+}
 trap cleanup EXIT
 
 STATE="$T/state"
@@ -29,7 +35,7 @@ printf '{}\n'
 SH
 chmod 755 "$BIN/databricks" "$BIN/aws"
 
-PATH="$BIN:$PATH" "$ROOT/archs/d4/install.sh" --state "$STATE" --main-checkout "$MAIN" >/tmp/d4-install-test.out
+PATH="$BIN:$PATH" "$ROOT/archs/d4/install.sh" --state "$STATE" --main-checkout "$MAIN" >"$T/install.out"
 
 DEST="$STATE/archs/D4"
 for f in control.sh d4_logic.py pg_connection.py streaming_job.py harness.yaml harness-trigger-sweep.yaml runbook.md MANIFEST; do
@@ -42,11 +48,17 @@ done
 [ ! -d "$DEST/__pycache__" ] || { echo "unexpected bundled __pycache__/" >&2; exit 1; }
 
 touch "$STATE/RUN_IN_PROGRESS"
-if PATH="$BIN:$PATH" "$ROOT/archs/d4/install.sh" --state "$STATE" --main-checkout "$MAIN" >/tmp/d4-install-test.busy.out 2>&1; then
+if PATH="$BIN:$PATH" "$ROOT/archs/d4/install.sh" --state "$STATE" --main-checkout "$MAIN" >"$T/install.busy.out" 2>&1; then
   echo "install unexpectedly succeeded while RUN_IN_PROGRESS exists" >&2
   exit 1
 fi
 rm -f "$STATE/RUN_IN_PROGRESS"
+
+if [ ! -e /tmp/d4-install-grep.out ] && [ ! -e /tmp/d4-install-grep.err ]; then
+  mkdir /tmp/d4-install-grep.out /tmp/d4-install-grep.err
+  OLD_TMP_CREATED=true
+  PATH="$BIN:$PATH" "$ROOT/archs/d4/install.sh" --state "$STATE" --main-checkout "$MAIN" >"$T/install.fixed-tmp-dir.out"
+fi
 
 mkdir -p "$T/badbin"
 cat >"$T/badbin/grep" <<'SH'
@@ -54,8 +66,25 @@ cat >"$T/badbin/grep" <<'SH'
 exit 2
 SH
 chmod 755 "$T/badbin/grep"
-if PATH="$T/badbin:$BIN:$PATH" "$ROOT/archs/d4/install.sh" --state "$STATE" --main-checkout "$MAIN" >/tmp/d4-install-test.grep.out 2>&1; then
+if PATH="$T/badbin:$BIN:$PATH" "$ROOT/archs/d4/install.sh" --state "$STATE" --main-checkout "$MAIN" >"$T/install.grep.out" 2>&1; then
   echo "install unexpectedly succeeded when grep failed" >&2
   exit 1
 fi
-grep -q "grep failed while checking staged bundle" /tmp/d4-install-test.grep.out
+grep -q "grep failed while checking staged bundle" "$T/install.grep.out"
+
+EXPORT_PARENT="$T/export-parent"
+EXPORT_REPO="$EXPORT_PARENT/exported"
+mkdir -p "$EXPORT_REPO/archs"
+git -C "$EXPORT_PARENT" init -q
+git -C "$EXPORT_PARENT" config user.email test@example.com
+git -C "$EXPORT_PARENT" config user.name test
+echo parent >"$EXPORT_PARENT/README"
+git -C "$EXPORT_PARENT" add README
+git -C "$EXPORT_PARENT" commit -q -m parent
+cp -R "$ROOT/archs/d4" "$EXPORT_REPO/archs/d4"
+if PATH="$BIN:$PATH" "$EXPORT_REPO/archs/d4/install.sh" --state "$STATE" >"$T/install.export-missing-main.out" 2>&1; then
+  echo "exported install unexpectedly succeeded without --main-checkout" >&2
+  exit 1
+fi
+PATH="$BIN:$PATH" "$EXPORT_REPO/archs/d4/install.sh" --state "$STATE" --main-checkout "$MAIN" >"$T/install.export.out"
+grep -q "source_commit: unknown" "$STATE/archs/D4/MANIFEST"
