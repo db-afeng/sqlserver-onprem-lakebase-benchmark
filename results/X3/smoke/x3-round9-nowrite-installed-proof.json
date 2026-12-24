@@ -1,0 +1,33 @@
+{
+  "kind": "control-proof",
+  "arch": "x3",
+  "started_utc": "2026-12-23T23:14:22.394733Z",
+  "installed_control": "/Users/alex.feng/Documents/db-projects/sqllb-bench-state/archs/X3/control.sh",
+  "head": "2e54104af7e7f4e731b2b5f590df67ce5e5ea6c7",
+  "status": {
+    "cmd": [
+      "/Users/alex.feng/Documents/db-projects/sqllb-bench-state/archs/X3/control.sh",
+      "status"
+    ],
+    "cwd": "/tmp",
+    "returncode": 3,
+    "stdout": "{\"arch\":\"x3\",\"selected_variant\":\"lowlat\",\"instance\":{\"id\":\"sqllb-bench-x3\",\"status\":\"available\",\"hourly_usd_estimate\":0.176},\"tasks\":[{\"id\":\"x3-batch\",\"status\":\"stopped\",\"stop_reason\":\"Stop Reason NORMAL\",\"task_arn\":\"arn:aws:dms:us-west-2:332745928618:task:U5O4C4WVZJEYTDZ5UKMRUGQ6SE\"},{\"id\":\"x3-lowlat\",\"status\":\"stopped\",\"stop_reason\":\"Stop Reason NORMAL\",\"task_arn\":\"arn:aws:dms:us-west-2:332745928618:task:YK3T3BQ76FHKJLFTJZNPQU5MVM\"}],\"stopped_cost_note\":\"DMS instance-based replication instances cannot be stopped; stop only halts replication tasks.\"}\n",
+    "stderr": "",
+    "start_utc": "2026-12-23T23:14:22.416863Z",
+    "end_utc": "2026-12-23T23:14:25.036347Z"
+  },
+  "stop_clean": {
+    "cmd": [
+      "/Users/alex.feng/Documents/db-projects/sqllb-bench-state/archs/X3/control.sh",
+      "stop"
+    ],
+    "cwd": "/tmp",
+    "returncode": 0,
+    "stdout": "",
+    "stderr": "",
+    "start_utc": "2026-12-23T23:14:25.036371Z",
+    "end_utc": "2026-12-23T23:14:30.336780Z"
+  },
+  "windows_after": [],
+  "source_state_exists_after": false
+}

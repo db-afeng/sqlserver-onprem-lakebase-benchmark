@@ -1,0 +1,110 @@
+{
+  "kind": "control-proof",
+  "arch": "x3",
+  "started_utc": "2026-12-23T23:20:41.031800Z",
+  "installed_control": "/Users/alex.feng/Documents/db-projects/sqllb-bench-state/archs/X3/control.sh",
+  "head": "157c02a45a745dd370d0b7f8462b6b22ea729c16",
+  "manifest": "/Users/alex.feng/Documents/db-projects/sqllb-bench-state/archs/X3/MANIFEST",
+  "manifest_text": "installed_utc: 2026-12-23T23:20:36Z\nsource_commit: 157c02a45a745dd370d0b7f8462b6b22ea729c16\ndirty: false\nmain_checkout: /Users/alex.feng/Documents/db-projects/sqlserver-onprem-lakebase-benchmark\n8f483f52fa560449f1b8cbff3740300c2211220f86bdf5df544dbb5c704c37a7  control.sh\nc2c627be028b864629314c6f3b3931ce54db84bf20e3251ceb3c9603b2c84d11  harness.yaml\n4c26daf1ec6942d4485bc9f410735db3d0667a96e7125493a8b919e78d5b71f1  runbook.md\nde9baf56000d094dc26d488c6b0b3862dc5b60a178676e4df088991acb35cf74  scripts/x3-source.sh\nb9707b2d856c3121287db99d93c1b3e65cb4c3c7baf945ac147eb91b0d4f4584  scripts/x3-restore-cdc.sh\nf7f4bd81dc9a208fa41630144995e9719b71ae4636c28a0a45c36fb1b1cc6e3e  scripts/x3-setup-distributor.sh\n1dd276bbec64cdd185625e137edf6daa9789100c645dee65b4145ee82cceb6f7  scripts/onprem.sh\n42fa93e08ecf25ef80dc9a3a5915cfd3e40304debe345f6e7a39386de15bc249  scripts/lib/env.sh\n543a433b81a0219e6aadded24472b3c214326605c23abf4383fa6800bc2a0fef  scripts/lib/MAIN_CHECKOUT\n59af0a03c7da576e8bf5b46d4ee3fd4b805a519fb7777931af6be946a539f8c3  scripts/lib/mssql.sh\n",
+  "offline_marker_tests": [
+    {
+      "cmd": [
+        "bash",
+        "-c",
+        ". \"$0\"; acquire_x3_window_if_needed",
+        "/Users/alex.feng/Documents/db-projects/sqllb-bench-worktrees/arch-x3-dms/archs/x3/.control-prefix-proof"
+      ],
+      "cwd": "/Users/alex.feng/Documents/db-projects/sqllb-bench-worktrees/arch-x3-dms",
+      "returncode": 0,
+      "stdout": "",
+      "stderr": "",
+      "start_utc": "2026-12-23T23:20:40.936279Z",
+      "end_utc": "2026-12-23T23:20:40.957749Z",
+      "name": "accepts_upper_x3",
+      "expected_success": true,
+      "x3_window_exists_after": false,
+      "passed": true
+    },
+    {
+      "cmd": [
+        "bash",
+        "-c",
+        ". \"$0\"; acquire_x3_window_if_needed",
+        "/Users/alex.feng/Documents/db-projects/sqllb-bench-worktrees/arch-x3-dms/archs/x3/.control-prefix-proof"
+      ],
+      "cwd": "/Users/alex.feng/Documents/db-projects/sqllb-bench-worktrees/arch-x3-dms",
+      "returncode": 1,
+      "stdout": "",
+      "stderr": "refusing to prepare X3: RUN_IN_PROGRESS belongs to another architecture\n",
+      "start_utc": "2026-12-23T23:20:40.959211Z",
+      "end_utc": "2026-12-23T23:20:40.983715Z",
+      "name": "refuses_d4",
+      "expected_success": false,
+      "x3_window_exists_after": false,
+      "passed": true
+    },
+    {
+      "cmd": [
+        "bash",
+        "-c",
+        ". \"$0\"; acquire_x3_window_if_needed",
+        "/Users/alex.feng/Documents/db-projects/sqllb-bench-worktrees/arch-x3-dms/archs/x3/.control-prefix-proof"
+      ],
+      "cwd": "/Users/alex.feng/Documents/db-projects/sqllb-bench-worktrees/arch-x3-dms",
+      "returncode": 1,
+      "stdout": "",
+      "stderr": "refusing to prepare X3: RUN_IN_PROGRESS belongs to another architecture\n",
+      "start_utc": "2026-12-23T23:20:40.985103Z",
+      "end_utc": "2026-12-23T23:20:41.004195Z",
+      "name": "refuses_g1",
+      "expected_success": false,
+      "x3_window_exists_after": false,
+      "passed": true
+    },
+    {
+      "cmd": [
+        "bash",
+        "-c",
+        ". \"$0\"; acquire_x3_window_if_needed",
+        "/Users/alex.feng/Documents/db-projects/sqllb-bench-worktrees/arch-x3-dms/archs/x3/.control-prefix-proof"
+      ],
+      "cwd": "/Users/alex.feng/Documents/db-projects/sqllb-bench-worktrees/arch-x3-dms",
+      "returncode": 0,
+      "stdout": "",
+      "stderr": "",
+      "start_utc": "2026-12-23T23:20:41.005182Z",
+      "end_utc": "2026-12-23T23:20:41.031047Z",
+      "name": "missing_marker_smoke_path",
+      "expected_success": true,
+      "x3_window_exists_after": true,
+      "passed": true
+    }
+  ],
+  "status": {
+    "cmd": [
+      "/Users/alex.feng/Documents/db-projects/sqllb-bench-state/archs/X3/control.sh",
+      "status"
+    ],
+    "cwd": "/tmp",
+    "returncode": 3,
+    "stdout": "{\"arch\":\"x3\",\"selected_variant\":\"lowlat\",\"instance\":{\"id\":\"sqllb-bench-x3\",\"status\":\"available\",\"hourly_usd_estimate\":0.176},\"tasks\":[{\"id\":\"x3-batch\",\"status\":\"stopped\",\"stop_reason\":\"Stop Reason NORMAL\",\"task_arn\":\"arn:aws:dms:us-west-2:332745928618:task:U5O4C4WVZJEYTDZ5UKMRUGQ6SE\"},{\"id\":\"x3-lowlat\",\"status\":\"stopped\",\"stop_reason\":\"Stop Reason NORMAL\",\"task_arn\":\"arn:aws:dms:us-west-2:332745928618:task:YK3T3BQ76FHKJLFTJZNPQU5MVM\"}],\"stopped_cost_note\":\"DMS instance-based replication instances cannot be stopped; stop only halts replication tasks.\"}\n",
+    "stderr": "",
+    "start_utc": "2026-12-23T23:20:41.052275Z",
+    "end_utc": "2026-12-23T23:20:43.721939Z"
+  },
+  "stop_clean": {
+    "cmd": [
+      "/Users/alex.feng/Documents/db-projects/sqllb-bench-state/archs/X3/control.sh",
+      "stop"
+    ],
+    "cwd": "/tmp",
+    "returncode": 0,
+    "stdout": "",
+    "stderr": "",
+    "start_utc": "2026-12-23T23:20:43.721980Z",
+    "end_utc": "2026-12-23T23:20:49.561737Z"
+  },
+  "windows_after": [],
+  "source_state_exists_after": false,
+  "completed_utc": "2026-12-23T23:20:49.562280Z"
+}

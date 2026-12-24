@@ -1,0 +1,105 @@
+arch: x3
+description: "AWS DMS instance CDC to Lakebase"
+capture: cdc
+capture_agent: log_reader_agent
+databricks_profile: sqlserver-lakebase
+aws_profile: aws-sandbox-field-eng_databricks-sandbox-admin
+region: us-west-2
+source:
+  cdc_database: bench_cdc
+  schema: dbo
+  probe_table: probe
+  orders_table: orders
+target:
+  kind: lakebase
+  lakebase_project: sqllb-x3
+  branch: production
+  endpoint: primary
+  database: databricks_postgres
+  schema: bench
+  probe_table: probe
+  orders_table: orders
+  user:
+    value: x3_dms
+  password:
+    env: LAKEBASE_X3_PASSWORD
+    secret: sqllb-bench/lakebase/x3
+    key: password
+control:
+  outage_start:
+    - pause
+  outage_end:
+    - resume
+  start_timeout_s: 1800
+  stop_timeout_s: 1200
+variants:
+  x3-lowlat:
+    description: "DMS low-latency task: BatchApplyEnabled=false, MinTransactionSize=1, CommitTimeout=1"
+    env:
+      X3_VARIANT: lowlat
+  x3-batch:
+    description: "DMS batch task: BatchApplyEnabled=true, BatchApplyTimeoutMin=1, BatchApplyTimeoutMax=5, BatchSplitSize=1000"
+    env:
+      X3_VARIANT: batch
+    commands:
+      - - stop
+      - - prepare
+      - - start
+pre_run:
+  - control:
+      - prepare
+    timeout_s: 1800
+    description: "Enable the X3 SQL Server replication run window and start the selected DMS task."
+post_run:
+  - control:
+      - stop
+    timeout_s: 1200
+    description: "Stop all X3 DMS tasks and verify shared SQL Server CDC restoration."
+metrics:
+  cloudwatch:
+    - namespace: AWS/DMS
+      name: CDCLatencySource
+      label: CDCLatencySourceLowlat
+      dimensions:
+        ReplicationInstanceIdentifier: sqllb-bench-x3
+        ReplicationTaskIdentifier: YK3T3BQ76FHKJLFTJZNPQU5MVM
+      stat: Average
+      period_s: 60
+    - namespace: AWS/DMS
+      name: CDCLatencyTarget
+      label: CDCLatencyTargetLowlat
+      dimensions:
+        ReplicationInstanceIdentifier: sqllb-bench-x3
+        ReplicationTaskIdentifier: YK3T3BQ76FHKJLFTJZNPQU5MVM
+      stat: Average
+      period_s: 60
+    - namespace: AWS/DMS
+      name: CDCLatencySource
+      label: CDCLatencySourceBatch
+      dimensions:
+        ReplicationInstanceIdentifier: sqllb-bench-x3
+        ReplicationTaskIdentifier: U5O4C4WVZJEYTDZ5UKMRUGQ6SE
+      stat: Average
+      period_s: 60
+    - namespace: AWS/DMS
+      name: CDCLatencyTarget
+      label: CDCLatencyTargetBatch
+      dimensions:
+        ReplicationInstanceIdentifier: sqllb-bench-x3
+        ReplicationTaskIdentifier: U5O4C4WVZJEYTDZ5UKMRUGQ6SE
+      stat: Average
+      period_s: 60
+caveats:
+  - "Only one DMS task variant should run at a time."
+  - "DMS TargetTablePrepMode is DO_NOTHING; target tables are pre-created."
+  - "Deletes are expected to apply as physical deletes and must be verified in every run."
+  - "control.sh prepare temporarily enables SQL Server publishing/distribution for the selected X3 run."
+  - "control.sh stop stops all X3 tasks and restores SQL Server only when X3 is prepared or dirty; unprepared stop is a SQL Server no-op so other architecture runs can call it safely."
+  - "Initial snapshot behavior: migration_type=cdc and TargetTablePrepMode=DO_NOTHING do not copy rows that existed before the X3 task start; reconciliation should be scoped to the X3 run window unless a separate full-load task is introduced."
+  - "DMS reads the T-log through SQL Server MS-Replication for these primary-key tables, so the shared CDC capture-job pollinginterval should not affect X3 latency."
+  - "ECS harness roles need dms:StartReplicationTask, dms:StopReplicationTask, dms:DescribeReplicationTasks, dms:DescribeTableStatistics, and CloudWatch metric read permissions for X3."
+  - "Schema-change profile: the harness owns the SQL Server dbo_orders_v2 hook and restore; X3 relies on DMS HandleSourceTableAltered plus x3_dms ownership of bench.probe/bench.orders for target ALTER handling."
+  - "The DMS replication instance is instance-based and cannot be stopped; control.sh pause/resume stop and resume only the selected replication task for outage testing."
+  - "Each prepare starts DMS CDC fresh at the current UTC and waits for task-log source-readiness for that start; resume-processing is used only for the outage resume path."
+  - "The outage resume path also remaps DMS tables, so that remap overhead is part of X3 catch-up."
+  - "PostgreSQL targets do not preserve transaction integrity under DMS batch apply; BatchApplyPreserveTransaction is ignored, so x3-batch readers can observe temporary partial transactions."

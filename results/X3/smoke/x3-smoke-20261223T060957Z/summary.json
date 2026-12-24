@@ -1,0 +1,255 @@
+{
+  "arch": "x3",
+  "kind": "smoke",
+  "run_id": "x3-smoke-20261223T060957Z",
+  "started_utc": "2026-12-23T06:11:20.289965Z",
+  "ended_utc": "2026-12-23T06:19:02.852750Z",
+  "capture": "cdc",
+  "capture_agent": "log_reader_agent",
+  "pollinginterval_s": 5,
+  "lakebase_project": "sqllb-x3",
+  "variant": "x3-lowlat",
+  "row_operations": 50,
+  "warmup_excluded": true,
+  "latency_samples": [
+    {
+      "label": "probe insert 1798006282001",
+      "commit_est_utc": "2026-12-23T06:14:42.282000Z",
+      "visible_utc": "2026-12-23T06:14:43.624000Z",
+      "latency_ms": 1342
+    },
+    {
+      "label": "probe insert 1798006282002",
+      "commit_est_utc": "2026-12-23T06:14:43.697000Z",
+      "visible_utc": "2026-12-23T06:14:45.084000Z",
+      "latency_ms": 1387
+    },
+    {
+      "label": "probe insert 1798006282003",
+      "commit_est_utc": "2026-12-23T06:14:45.165000Z",
+      "visible_utc": "2026-12-23T06:14:46.489000Z",
+      "latency_ms": 1324
+    },
+    {
+      "label": "probe insert 1798006282004",
+      "commit_est_utc": "2026-12-23T06:14:46.579000Z",
+      "visible_utc": "2026-12-23T06:14:47.908000Z",
+      "latency_ms": 1329
+    },
+    {
+      "label": "probe insert 1798006282005",
+      "commit_est_utc": "2026-12-23T06:14:48.022000Z",
+      "visible_utc": "2026-12-23T06:14:49.374000Z",
+      "latency_ms": 1352
+    },
+    {
+      "label": "probe update 1798006282001",
+      "commit_est_utc": "2026-12-23T06:14:49.465000Z",
+      "visible_utc": "2026-12-23T06:14:52.362000Z",
+      "latency_ms": 2897
+    },
+    {
+      "label": "probe update 1798006282002",
+      "commit_est_utc": "2026-12-23T06:14:52.434000Z",
+      "visible_utc": "2026-12-23T06:14:53.844000Z",
+      "latency_ms": 1410
+    },
+    {
+      "label": "probe update 1798006282003",
+      "commit_est_utc": "2026-12-23T06:14:53.936000Z",
+      "visible_utc": "2026-12-23T06:14:55.349000Z",
+      "latency_ms": 1413
+    },
+    {
+      "label": "probe update 1798006282004",
+      "commit_est_utc": "2026-12-23T06:14:55.423000Z",
+      "visible_utc": "2026-12-23T06:14:56.741000Z",
+      "latency_ms": 1318
+    },
+    {
+      "label": "probe update 1798006282005",
+      "commit_est_utc": "2026-12-23T06:14:56.816000Z",
+      "visible_utc": "2026-12-23T06:14:58.171000Z",
+      "latency_ms": 1355
+    },
+    {
+      "label": "probe delete 1798006282001",
+      "commit_est_utc": "2026-12-23T06:14:58.259000Z",
+      "visible_utc": "2026-12-23T06:14:59.656000Z",
+      "latency_ms": 1397
+    },
+    {
+      "label": "probe delete 1798006282002",
+      "commit_est_utc": "2026-12-23T06:14:59.744000Z",
+      "visible_utc": "2026-12-23T06:15:01.100000Z",
+      "latency_ms": 1356
+    },
+    {
+      "label": "probe delete 1798006282003",
+      "commit_est_utc": "2026-12-23T06:15:01.182000Z",
+      "visible_utc": "2026-12-23T06:15:02.512000Z",
+      "latency_ms": 1330
+    },
+    {
+      "label": "probe delete 1798006282004",
+      "commit_est_utc": "2026-12-23T06:15:02.591000Z",
+      "visible_utc": "2026-12-23T06:15:03.927000Z",
+      "latency_ms": 1336
+    },
+    {
+      "label": "probe delete 1798006282005",
+      "commit_est_utc": "2026-12-23T06:15:04.042000Z",
+      "visible_utc": "2026-12-23T06:15:05.430000Z",
+      "latency_ms": 1388
+    },
+    {
+      "label": "orders insert 1798006282101",
+      "commit_est_utc": "2026-12-23T06:15:05.519000Z",
+      "visible_utc": "2026-12-23T06:15:08.356000Z",
+      "latency_ms": 2837
+    },
+    {
+      "label": "orders insert 1798006282102",
+      "commit_est_utc": "2026-12-23T06:15:08.427000Z",
+      "visible_utc": "2026-12-23T06:15:11.239000Z",
+      "latency_ms": 2812
+    },
+    {
+      "label": "orders insert 1798006282103",
+      "commit_est_utc": "2026-12-23T06:15:11.315000Z",
+      "visible_utc": "2026-12-23T06:15:14.239000Z",
+      "latency_ms": 2924
+    },
+    {
+      "label": "orders insert 1798006282104",
+      "commit_est_utc": "2026-12-23T06:15:14.331000Z",
+      "visible_utc": "2026-12-23T06:15:15.685000Z",
+      "latency_ms": 1354
+    },
+    {
+      "label": "orders insert 1798006282105",
+      "commit_est_utc": "2026-12-23T06:15:15.760000Z",
+      "visible_utc": "2026-12-23T06:15:17.092000Z",
+      "latency_ms": 1332
+    },
+    {
+      "label": "orders update 1798006282101",
+      "commit_est_utc": "2026-12-23T06:15:17.167000Z",
+      "visible_utc": "2026-12-23T06:15:18.506000Z",
+      "latency_ms": 1339
+    },
+    {
+      "label": "orders update 1798006282102",
+      "commit_est_utc": "2026-12-23T06:15:18.596000Z",
+      "visible_utc": "2026-12-23T06:15:19.941000Z",
+      "latency_ms": 1345
+    },
+    {
+      "label": "orders update 1798006282103",
+      "commit_est_utc": "2026-12-23T06:15:20.053000Z",
+      "visible_utc": "2026-12-23T06:15:21.407000Z",
+      "latency_ms": 1354
+    },
+    {
+      "label": "orders update 1798006282104",
+      "commit_est_utc": "2026-12-23T06:15:21.492000Z",
+      "visible_utc": "2026-12-23T06:15:22.986000Z",
+      "latency_ms": 1494
+    },
+    {
+      "label": "orders update 1798006282105",
+      "commit_est_utc": "2026-12-23T06:15:23.063000Z",
+      "visible_utc": "2026-12-23T06:15:24.437000Z",
+      "latency_ms": 1374
+    },
+    {
+      "label": "orders delete 1798006282101",
+      "commit_est_utc": "2026-12-23T06:15:24.514000Z",
+      "visible_utc": "2026-12-23T06:15:27.413000Z",
+      "latency_ms": 2899
+    },
+    {
+      "label": "orders delete 1798006282102",
+      "commit_est_utc": "2026-12-23T06:15:27.504000Z",
+      "visible_utc": "2026-12-23T06:15:28.848000Z",
+      "latency_ms": 1344
+    },
+    {
+      "label": "orders delete 1798006282103",
+      "commit_est_utc": "2026-12-23T06:15:28.934000Z",
+      "visible_utc": "2026-12-23T06:15:30.297000Z",
+      "latency_ms": 1363
+    },
+    {
+      "label": "orders delete 1798006282104",
+      "commit_est_utc": "2026-12-23T06:15:30.368000Z",
+      "visible_utc": "2026-12-23T06:15:31.767000Z",
+      "latency_ms": 1399
+    },
+    {
+      "label": "orders delete 1798006282105",
+      "commit_est_utc": "2026-12-23T06:15:31.850000Z",
+      "visible_utc": "2026-12-23T06:15:33.254000Z",
+      "latency_ms": 1404
+    }
+  ],
+  "latency_summary_ms": {
+    "probe_insert": {
+      "n": 5,
+      "min": 1324,
+      "p50": 1342,
+      "p95": 1387,
+      "max": 1387
+    },
+    "probe_update": {
+      "n": 5,
+      "min": 1318,
+      "p50": 1410,
+      "p95": 2897,
+      "max": 2897
+    },
+    "probe_delete": {
+      "n": 5,
+      "min": 1330,
+      "p50": 1356,
+      "p95": 1397,
+      "max": 1397
+    },
+    "orders_insert": {
+      "n": 5,
+      "min": 1332,
+      "p50": 2812,
+      "p95": 2924,
+      "max": 2924
+    },
+    "orders_update": {
+      "n": 5,
+      "min": 1339,
+      "p50": 1354,
+      "p95": 1494,
+      "max": 1494
+    },
+    "orders_delete": {
+      "n": 5,
+      "min": 1344,
+      "p50": 1399,
+      "p95": 2899,
+      "max": 2899
+    }
+  },
+  "delete_verification": {
+    "probe_deleted_count": 0,
+    "orders_deleted_count": 0
+  },
+  "pause_resume_verification": {
+    "probe_deleted_count": 0,
+    "orders_deleted_count": 0,
+    "probe_keep_op_seq": "2",
+    "probe_existing_op_seq": "3",
+    "orders_keep_status_version": "PAID:2",
+    "orders_existing_status_version": "SHIPPED:3"
+  },
+  "dms_apply_exceptions_count": 0,
+  "task_status_after_stop": "stopped",
+  "source_state_removed": true
+}
