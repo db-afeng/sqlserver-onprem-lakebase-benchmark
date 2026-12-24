@@ -4,10 +4,12 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 T="$(mktemp -d "${TMPDIR:-/tmp}/d4-install-test.XXXXXX")"
 OLD_TMP_CREATED=false
+OLD_GREP_OUT="${TMPDIR:-/tmp}/d4-install-grep.out"
+OLD_GREP_ERR="${TMPDIR:-/tmp}/d4-install-grep.err"
 cleanup() {
   rm -rf "$T"
   if [ "$OLD_TMP_CREATED" = true ]; then
-    rm -rf /tmp/d4-install-grep.out /tmp/d4-install-grep.err
+    rm -rf "$OLD_GREP_OUT" "$OLD_GREP_ERR"
   fi
 }
 trap cleanup EXIT
@@ -54,8 +56,8 @@ if PATH="$BIN:$PATH" "$ROOT/archs/d4/install.sh" --state "$STATE" --main-checkou
 fi
 rm -f "$STATE/RUN_IN_PROGRESS"
 
-if [ ! -e /tmp/d4-install-grep.out ] && [ ! -e /tmp/d4-install-grep.err ]; then
-  mkdir /tmp/d4-install-grep.out /tmp/d4-install-grep.err
+if [ ! -e "$OLD_GREP_OUT" ] && [ ! -e "$OLD_GREP_ERR" ]; then
+  mkdir "$OLD_GREP_OUT" "$OLD_GREP_ERR"
   OLD_TMP_CREATED=true
   PATH="$BIN:$PATH" "$ROOT/archs/d4/install.sh" --state "$STATE" --main-checkout "$MAIN" >"$T/install.fixed-tmp-dir.out"
 fi
