@@ -9,7 +9,7 @@
 #   archs/d2/setup.sh synced       CDF check + Continuous synced tables bench.orders / bench.probe
 #   archs/d2/setup.sh reader       native PG role sqllb_d2_reader (SELECT on bench.*), password to SM + .env
 #   archs/d2/setup.sh outputs      refresh <state>/outputs/arch-d2-runtime.json
-#   archs/d2/setup.sh install-state  copy control.sh/runbook.md/harness.yaml to <state>/archs/D2/
+#   archs/d2/setup.sh install-state  archs/d2/install.sh: self-contained control bundle in <state>/archs/D2/
 #   archs/d2/setup.sh all          everything above, in order
 #
 # Network (NCC, private endpoint, acceptance, workspace binding) and the UC
@@ -281,14 +281,12 @@ step_outputs() {
 }
 
 # ---------------------------------------------------------- install-state ---
-# Copy control.sh, runbook.md and harness.yaml to <state>/archs/D2/ (contract
-# deliverable 4) and record where the repo is, so the copy can find lib.sh.
+# Install the self-contained control bundle in <state>/archs/D2/ (contract §10,
+# "Installed control bundles"): control.sh, lib.sh, d2ctl.py, harness.yaml,
+# runbook.md, scripts/lib/{env,mssql}.sh + MAIN_CHECKOUT and a MANIFEST. No
+# `repo` pointer: install.sh deletes the one older installs wrote.
 step_install_state() {
-  local main
-  cp "$D2_DIR/control.sh" "$D2_DIR/runbook.md" "$D2_DIR/harness.yaml" "$D2_STATE_DIR/"
-  main="$(dirname "$(git -C "$D2_DIR" rev-parse --path-format=absolute --git-common-dir)")"
-  printf '%s\n' "$(cd "$D2_DIR/../.." && pwd)" "$main" | awk '!seen[$0]++' >"$D2_STATE_DIR/repo"
-  log "installed control.sh, runbook.md, harness.yaml in $D2_STATE_DIR (repo: $(paste -sd, "$D2_STATE_DIR/repo"))"
+  "$D2_DIR/install.sh" --state "$SQLLB_STATE_DIR"
 }
 
 case "${1:-}" in

@@ -2,12 +2,30 @@
 # Shared names and helpers for arch D2 (LFC integrated CDC -> synced table -> Lakebase).
 # Source from archs/d2/*.sh. Secrets are read from the main checkout's .env via
 # scripts/lib/env.sh and never printed or put on argv.
+#
+# Two layouts:
+#   repo    archs/d2/lib.sh; the shared helpers are ../../scripts/lib/{env,mssql}.sh.
+#   bundle  <state>/archs/D2/lib.sh, installed by archs/d2/install.sh; the helpers
+#           are ./scripts/lib/{env,mssql}.sh next to a MAIN_CHECKOUT file naming
+#           the main checkout. The bundle reads only itself, <state> and
+#           <main checkout>/.env; its only git call is the bundled env.sh's
+#           `git -C <main checkout>` (contract §10).
 
 D2_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [ -f "$D2_DIR/scripts/lib/env.sh" ]; then
+  D2_SHLIB="$D2_DIR/scripts/lib"
+  # Without MAIN_CHECKOUT, env.sh would take <bundle>/../.. as the checkout.
+  if [ ! -s "$D2_SHLIB/MAIN_CHECKOUT" ]; then
+    echo "lib.sh: $D2_SHLIB/MAIN_CHECKOUT is missing or empty (re-install with archs/d2/install.sh)" >&2
+    exit 1
+  fi
+else
+  D2_SHLIB="$D2_DIR/../../scripts/lib"
+fi
 # shellcheck source=../../scripts/lib/env.sh
-. "$D2_DIR/../../scripts/lib/env.sh"
+. "$D2_SHLIB/env.sh"
 # shellcheck source=../../scripts/lib/mssql.sh
-. "$D2_DIR/../../scripts/lib/mssql.sh"
+. "$D2_SHLIB/mssql.sh"
 
 # A session-level DATABRICKS_WORKSPACE_ID overrides the profile's workspace_id
 # (seen in agent sessions); always use the profile's own.

@@ -3,7 +3,13 @@
 # Offline test of archs/d2/control.sh against a fake, stateful `databricks` CLI
 # (no network, no Databricks or Lakebase calls, no source writes):
 #
-#   archs/d2/tests/test-control-no-wake.sh
+#   archs/d2/tests/test-control-no-wake.sh [DIR]
+#
+# DIR (default archs/d2) is the directory holding control.sh; pass an installed
+# bundle (archs/d2/install.sh, e.g. <state>/archs/D2) to test that copy, whose
+# only git calls may be the bundled env.sh's `git -C <main checkout>`.
+# control.sh always runs from /tmp, with a private SQLLB_STATE_DIR (the
+# bundle's own ids.json is not touched).
 #
 # 1. No harness-facing command ever calls `databricks postgres get-synced-table`
 #    (it connects to the Lakebase compute and wakes a suspended endpoint):
@@ -16,12 +22,16 @@
 #    events are gone still returns at once with no list-pipeline-events call. A
 #    young or UNHEALTHY update is checked from events since its creation only.
 set -euo pipefail
-d2="$(cd "$(dirname "$0")/.." && pwd)"
+d2="$(cd "${1:-$(dirname "$0")/..}" && pwd)"
+bundle=false
+[ ! -f "$d2/scripts/lib/env.sh" ] || bundle=true
+real_git="$(command -v git)"
 work="$(mktemp -d "${TMPDIR:-/tmp}/d2-control-test.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/bin" "$work/state" "$work/fake"
-calls="$work/calls.log"
+calls="$work/calls.log" gitlog="$work/git.log"
 : >"$calls"
+: >"$gitlog"
 LFC=11111111-0000-0000-0000-00000000lfc0
 SYNC=22222222-0000-0000-0000-0000000sync0
 EP=projects/sqllb-d2/branches/production/endpoints/ep-fake
@@ -83,15 +93,17 @@ SHIM
 for tool in psql aws docker; do
   printf '#!/usr/bin/env bash\nprintf "%s %%s\\n" "$*" >>"$CALLS"; exit 1\n' "$tool" >"$work/bin/$tool"
 done
+# git: logged to git.log (the repo layout's env.sh uses it; a bundle must not), then the real one.
+printf '#!/usr/bin/env bash\nprintf "git %%s\\n" "$*" >>"$GITLOG"\nexec "%s" "$@"\n' "$real_git" >"$work/bin/git"
 chmod +x "$work/bin/"*
 
 fail=0
 check() { if eval "$2"; then echo "PASS  $1"; else echo "FAIL  $1"; fail=1; fi; }
-ctl() { # ctl <args...>: run control.sh with the fake CLI; sets rc, appends to calls.log
+ctl() { # ctl <args...>: run control.sh from /tmp with the fake CLI; sets rc, appends to calls.log
   set +e
-  PATH="$work/bin:$PATH" CALLS="$calls" FAKE="$work/fake" LFC="$LFC" SYNC="$SYNC" EP="$EP" \
+  (cd /tmp && PATH="$work/bin:$PATH" CALLS="$calls" GITLOG="$gitlog" FAKE="$work/fake" LFC="$LFC" SYNC="$SYNC" EP="$EP" \
     SQLLB_STATE_DIR="$work/state" D2_WAIT_S="${WAIT:-60}" D2_POLL_S=1 \
-    bash "$d2/control.sh" "$@" >"$work/out.json" 2>>"$work/err.log"
+    bash "$d2/control.sh" "$@" >"$work/out.json" 2>>"$work/err.log")
   rc=$?
   set -e
 }
@@ -153,6 +165,13 @@ ctl status; check "status after stop: exit 3" '[ "$rc" = 3 ]'
 check "no command above called get-synced-table" '! grep -q "get-synced-table" "$calls"'
 check "no Postgres credential or psql" '! grep -q -E "generate-database-credential|^psql" "$calls"'
 check "no unhandled CLI call" '! grep -q "^UNHANDLED" "$calls"'
+if [ "$bundle" = true ]; then
+  main_co="$(head -n 1 "$d2/scripts/lib/MAIN_CHECKOUT")"
+  check "bundle ($d2): git only as the bundled env.sh's git -C $main_co ($(wc -l <"$gitlog" | tr -d ' ') calls)" \
+    '[ -z "$(awk -v p="git -C $main_co " "index(\$0, p) != 1" "$gitlog")" ]'
+  check "bundle: no file mentions sqllb-bench-worktrees, no repo pointer" \
+    '[ -z "$(grep -r -l -F sqllb-bench-worktrees "$d2/control.sh" "$d2/lib.sh" "$d2/d2ctl.py" "$d2/scripts" 2>&1)" ] && [ ! -e "$d2/repo" ]'
+fi
 
 # --- 3. positive control ----------------------------------------------------
 m="$(mark)"; ctl status --tables

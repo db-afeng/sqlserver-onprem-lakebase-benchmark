@@ -27,20 +27,15 @@
 # and `postgres get-endpoint`. tests/test-control-no-wake.sh checks this.
 set -euo pipefail
 
-# Runs from the repo (archs/d2/) or from its copy in <state>/archs/D2/. The copy
-# finds the repo through D2_REPO or the "repo" file written next to it by
-# `archs/d2/setup.sh install-state` (one checkout path per line, first match wins).
+# Runs from the repo (archs/d2/) or from the self-contained bundle that
+# archs/d2/install.sh installs in <state>/archs/D2/ (lib.sh, d2ctl.py and
+# scripts/lib/ next to this file, plus a MANIFEST). Either way lib.sh sits next
+# to this file; the bundle never reads a checkout other than the main
+# checkout's .env (see lib.sh).
 here="$(cd "$(dirname "$0")" && pwd)"
-d2_lib="$here/lib.sh"
-if [ ! -f "$d2_lib" ]; then
-  d2_lib=""
-  while IFS= read -r repo; do
-    if [ -n "$repo" ] && [ -f "$repo/archs/d2/lib.sh" ]; then d2_lib="$repo/archs/d2/lib.sh"; break; fi
-  done < <(printf '%s\n' "${D2_REPO:-}"; cat "$here/repo" 2>/dev/null || true)
-  [ -n "$d2_lib" ] || { echo "control.sh: can't find archs/d2/lib.sh (set D2_REPO to a checkout)" >&2; exit 1; }
-fi
+[ -f "$here/lib.sh" ] || { echo "control.sh: no lib.sh next to $0 (install the bundle with archs/d2/install.sh)" >&2; exit 1; }
 # shellcheck source=lib.sh
-. "$d2_lib"
+. "$here/lib.sh"
 
 WAIT_S="${D2_WAIT_S:-900}"
 POLL_S="${D2_POLL_S:-5}"
