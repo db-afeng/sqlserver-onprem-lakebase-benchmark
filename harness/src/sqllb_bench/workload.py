@@ -363,6 +363,7 @@ class Workload:
         self.log = log or WorkloadLog(None)
         self.gen = OpGenerator(self.rng, LiveSet(), 1, mix or Mix(), note_unicode)
         self.total_changes = 0
+        self.touch_floor: int | None = None  # set by init_state
         self.loyalty_dbs: set[str] = set()
         self._initialized = False
 
@@ -384,11 +385,14 @@ class Workload:
             )
         self.gen.live = LiveSet(sorted(common))
         self.gen.next_id = max_id + 1
+        # Every op this workload issues touches an id in its initial live set or a new id (>= next_id), so rows
+        # below this floor were never written by it (the reconciler reports their mismatches as pre-existing).
+        self.touch_floor = min([self.gen.next_id, *common])
         self.loyalty_dbs = {db for db in self.writers.databases if self.has_column("loyalty_tier", db)}
         self.gen.use_loyalty = bool(self.loyalty_dbs)
         self._initialized = True
         self.log.write(
-            f"init live_rows={len(common)} next_order_id={self.gen.next_id} "
+            f"init live_rows={len(common)} next_order_id={self.gen.next_id} touch_floor={self.touch_floor} "
             f"loyalty_tier_on={sorted(self.loyalty_dbs)} dbs={self.writers.databases}"
         )
 

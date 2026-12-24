@@ -142,7 +142,7 @@ class FakeReconciler:
         self.db = db
         self.m = member
 
-    def settle_and_reconcile(self, settle_timeout_s: float, poll_s: float = 10.0) -> ReconcileResult:
+    def settle_and_reconcile(self, settle_timeout_s: float, poll_s: float = 10.0, **kw: Any) -> ReconcileResult:
         a = time.monotonic()
         control = json.loads(self.m.session.store.get_text("control.json") or "{}")  # type: ignore[union-attr]
         time.sleep(0.8)  # long enough for several probe writes at 20/s if probing were still on
@@ -203,6 +203,9 @@ def harness(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_cloudflare: An
         gates: list[dict[str, Any]] | None = None,
         warmup: dict[str, Any] | None = None,
         cold_s: float = 0.0,
+        target: dict[str, Any] | None = None,
+        manager: Any = None,
+        profiles: dict[str, Any] | None = None,
     ) -> tuple[RunOrchestrator, FakeDB, Path]:
         db = FakeDB(delay_s, cold_s)
         states = gates or [_capture_state()]
@@ -215,7 +218,7 @@ def harness(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_cloudflare: An
         monkeypatch.setattr(ProbeAgent, "_resolve", lambda self: None)
         monkeypatch.setattr(ProbeAgent, "connect_source", lambda self: FakeSrcConn(db))
         monkeypatch.setattr(ProbeAgent, "connect_target", lambda self: FakeTgtConn(db))
-        monkeypatch.setattr(runmod, "PROFILES", {"idle": _profile("idle"), "steady": _profile("steady")})
+        monkeypatch.setattr(runmod, "PROFILES", profiles or {"idle": _profile("idle"), "steady": _profile("steady")})
         monkeypatch.setattr(runmod.Member, "reconciler", lambda self: FakeReconciler(db, self))
 
         def setup(self: runmod.SubRun) -> None:  # no SQL Server / Lakebase: targets + agents only
@@ -235,7 +238,8 @@ def harness(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_cloudflare: An
                 "capture": "cdc",
                 "aws_profile": None,
                 "variants": {"pi5": {}},
-                "target": {"kind": "postgres", "host": "fake", "user": {"value": "u"}, "password": {"value": "p"}},
+                "target": target
+                or {"kind": "postgres", "host": "fake", "user": {"value": "u"}, "password": {"value": "p"}},
                 "source": {"user": {"value": "u"}, "password": {"value": "p"}},
                 "probe": {
                     "rate_per_s": 20,
@@ -256,6 +260,7 @@ def harness(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_cloudflare: An
             RunOptions(profiles=["idle", "steady"], run_id="q", agent_title="unit"),
             state=tmp_path,
             resolver=Resolver(env_file=None, use_secrets_manager=False),
+            manager_factory=(lambda: manager) if manager is not None else None,
             echo=None,
         )
         return orch, db, tmp_path / "results" / "X2" / "q"
@@ -396,3 +401,77 @@ def test_warmup_row_never_visible_fails_the_variant(harness: Any) -> None:
     assert len(db.writes) == 1 and [(r["warmup"], r["status"], r["profile"]) for r in rows] == [
         ("1", "timeout", "warmup")
     ]
+
+
+class FakeLakebase:
+    """LakebaseManager stand-in: get-endpoint state only (``idle`` makes the next profile start on a suspended
+    compute). Any other call fails the test, e.g. a get-synced-table read."""
+
+    def __init__(self) -> None:
+        self.idle = False
+        self.reads = 0
+
+    def check_endpoint(self, ep: str) -> Any:
+        from types import SimpleNamespace
+
+        return SimpleNamespace(ok=True, endpoint=ep, min_cu=2.0, max_cu=16.0, suspend_timeout_s=300.0, detail="")
+
+    def endpoint_state(self, ep: str) -> dict[str, Any]:
+        self.reads += 1
+        return {"current_state": "IDLE" if self.idle else "ACTIVE", "autoscaling_limit_min_cu": 2.0}
+
+
+def test_pre_profile_warmup_only_when_the_compute_is_idle(harness: Any) -> None:
+    """G1: X1's Lakebase suspended while D4 settled, so X1 started profiles cold. Before each profile the endpoint
+    state is read (get-endpoint); an IDLE compute gets a 1-row warm-up, excluded from stats and changes."""
+    lb = FakeLakebase()
+
+    def idle_then_suspend(sr: runmod.SubRun) -> dict[str, dict[str, Any]]:
+        out = _profile("idle")(sr)
+        lb.idle = True  # the compute suspends while the reconciler settles
+        return out
+
+    def steady(sr: runmod.SubRun) -> dict[str, dict[str, Any]]:
+        lb.idle = False  # the warm-up woke it
+        return _profile("steady")(sr)
+
+    target = {
+        "kind": "lakebase",
+        "lakebase_project": "sqllb-x2",
+        "host": "fake",
+        "user": {"value": "u"},
+        "password": {"value": "p"},
+    }
+    orch, _db, d = harness(
+        delay_s=0.2,
+        drain_timeout_s=30,
+        target=target,
+        manager=lb,
+        profiles={"idle": idle_then_suspend, "steady": steady},
+    )
+    assert orch.execute() == 0, (d / "FAILED.md").read_text() if (d / "FAILED.md").exists() else ""
+    s = json.loads((d / "summary.json").read_text())
+    idle, st = s["profiles"]
+    assert idle["pre_profile_state"]["current_state"] == "ACTIVE" and idle["pre_profile_state"]["action"] == "none"
+    pps = st["pre_profile_state"]
+    assert pps["current_state"] == "IDLE" and pps["action"] == "warmup" and pps["warmup"]["complete"] is True
+    assert pps["warmup"]["label"] == "prewarm_steady" and pps["warmup"]["rows"] == 1
+    rows = _rows(d)
+    warm = [r for r in rows if r["profile"] == "prewarm_steady"]
+    assert len(warm) == 1 and warm[0]["warmup"] == "1" and warm[0]["status"] == "ok"
+    assert st["n"] == sum(1 for r in rows if r["profile"] == "steady" and r["status"] == "ok")  # not counted
+    assert s["changes_breakdown"]["warmup_probe_writes_excluded"] == {"x2": 1}
+    assert "warm-up ran first" in (d / "notes.md").read_text()
+
+
+def test_live_results_equal_summarize_of_the_same_dir(harness: Any) -> None:
+    """``sqllb-bench summarize`` re-derives exactly what the live run wrote: one code path for both."""
+    from sqllb_bench.report import summarize_dir
+
+    orch, _db, d = harness(delay_s=0.2, drain_timeout_s=30)
+    assert orch.execute() == 0
+    live = json.loads((d / "summary.json").read_text())
+    notes = (d / "notes.md").read_text()
+    again = summarize_dir(d, harness="unit")
+    assert live.pop("derived")["via"] == "run" and again.pop("derived")["via"] == "summarize"
+    assert again == live and (d / "notes.md").read_text() == notes

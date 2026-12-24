@@ -83,6 +83,17 @@ def main(log_level: str) -> None:
     "Without it, a report with ok: false or a timeout refuses the run, and a missing or unusable check is a "
     "warning. Recorded as a caveat in summary.json.",
 )
+@click.option(
+    "--aws-session-ends",
+    "aws_session_ends",
+    envvar="SQLLB_AWS_SESSION_ENDS",
+    default=None,
+    metavar="UTC",
+    help="When the AWS SSO session ends (ISO-8601 UTC, e.g. 2026-12-24T16:00Z; env SQLLB_AWS_SESSION_ENDS). The run "
+    "is refused unless its estimated end (run_estimate.*) is at least run_estimate.margin_s (30 min) earlier. "
+    "Without it the estimate and a WARNING are printed. The harness cannot read this itself: the CLI cache's "
+    "expiresAt is only the 1-hour access token.",
+)
 def run(
     arch: str | None,
     group_name: str | None,
@@ -100,13 +111,24 @@ def run(
     window_wait_min: float,
     window_poll_s: float,
     skip_cloudflare_check: bool,
+    aws_session_ends: str | None,
 ) -> None:
     """Execute the run protocol (contract §5, §9) for one architecture or one group."""
+    import os  # noqa: PLC0415
+
     from .cloudflare import CloudflarePlanRefused  # noqa: PLC0415
     from .config import default_config_path  # noqa: PLC0415
+    from .estimate import ENV_VAR, SessionGuardRefused, parse_session_end  # noqa: PLC0415
     from .marker import MarkerExists  # noqa: PLC0415
     from .run import RunOptions, RunOrchestrator  # noqa: PLC0415
 
+    session_end = None
+    if aws_session_ends:
+        try:
+            session_end = parse_session_end(aws_session_ends)
+        except ValueError as exc:
+            raise click.BadParameter(str(exc), param_hint="--aws-session-ends") from None
+    from_env = bool(aws_session_ends) and os.environ.get(ENV_VAR) == aws_session_ends
     st = Path(state_dir) if state_dir else _state()
     cfgs = _run_configs(st, arch, group_name, config_paths, default_config_path)
     opts = RunOptions(
@@ -122,6 +144,8 @@ def run(
         window_wait_s=window_wait_min * 60,
         window_poll_s=window_poll_s,
         skip_cloudflare_check=skip_cloudflare_check,
+        aws_session_ends=session_end,
+        aws_session_source=f"env {ENV_VAR}" if from_env else ("--aws-session-ends" if session_end else ""),
     )
     try:
         orch = RunOrchestrator(cfgs, opts, state=st)
@@ -129,7 +153,7 @@ def run(
         raise click.UsageError(str(exc)) from None
     try:
         rc = orch.execute()
-    except (MarkerExists, CloudflarePlanRefused) as exc:
+    except (MarkerExists, CloudflarePlanRefused, SessionGuardRefused) as exc:
         click.echo(f"refusing to start: {exc}", err=True)
         sys.exit(2)
     for d in orch.completed:
@@ -168,6 +192,30 @@ def _run_configs(
             f"with --group {g.name} (or --partial-group --config ... to debug one member)"
         )
     return cfgs
+
+
+@main.command()
+@click.argument("run_dir", type=click.Path(exists=True, file_okay=False))
+@click.option("--json", "as_json", is_flag=True, help="Print the full regenerated summary.json instead of a brief")
+def summarize(run_dir: str, as_json: bool) -> None:
+    """Regenerate summary.json and notes.md of a result dir from its raw files (latencies.csv, events.csv,
+    cu_timeline.csv, rtt.csv, workload.log) and the run's own records in summary.json, with the same code as a live
+    run. Idempotent. In a group, the other members' latencies.csv of the same sub-run (sibling dirs) are read too.
+    Refuses a dir of the run that holds RUN_IN_PROGRESS."""
+    from .marker import RunMarker  # noqa: PLC0415
+    from .report import brief, summarize_dir  # noqa: PLC0415
+
+    d = Path(run_dir).resolve()
+    st = _state()
+    m = RunMarker(st).read()
+    in_results = d.is_relative_to((st / "results").resolve())
+    if m and m.get("run_id") and in_results and d.name.startswith(str(m["run_id"])):
+        raise click.ClickException(f"{d} belongs to the run in progress ({m.get('arch')} {m.get('run_id')})")
+    try:
+        summary = summarize_dir(d, harness=harness_version())
+    except FileNotFoundError as exc:
+        raise click.ClickException(str(exc)) from None
+    _echo_json(summary if as_json else brief(summary))
 
 
 @main.command("validate-config")

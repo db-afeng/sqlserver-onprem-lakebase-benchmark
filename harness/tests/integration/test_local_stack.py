@@ -17,7 +17,7 @@ from sqllb_bench.creds import Resolver
 from sqllb_bench.db import mssql_connect, pg_connect
 from sqllb_bench.marker import RunMarker
 from sqllb_bench.polling import _job_running, get_polling_interval, set_polling_interval
-from sqllb_bench.reconcile import Reconciler, mssql_hash_sql, python_hash
+from sqllb_bench.reconcile import Reconciler, RunScope, mssql_hash_sql, python_hash
 from sqllb_bench.results import read_csv
 from sqllb_bench.run import RunOptions, RunOrchestrator
 from sqllb_bench.runner import LocalProbeRunner
@@ -155,6 +155,18 @@ def test_cross_engine_hash_equality_and_mismatch_report(stack: Stack) -> None:
     d = rec.reconcile(["orders"])[0]
     assert d.missing == [1] and d.extra == [99] and d.different == [4]
     assert d.different_samples == [{"pk": 4, "columns": ["note"]}]
+
+    # row facts from the real engines: last write per side and, with a run scope, pre-existing vs this run's rows
+    rec.scope = RunScope(run_id="itest", orders_floor=4)
+    facts = {(f["kind"], f["pk"]): f for f in rec.reconcile(["orders"])[0].rows}
+    assert set(facts) == {("missing", 1), ("extra", 99), ("different", 4)}
+    assert facts[("missing", 1)]["source_last_write_utc"] == "2026-12-23T01:02:03.123456Z"
+    assert facts[("missing", 1)]["target_last_write_utc"] is None
+    assert facts[("extra", 99)]["target_last_write_utc"] == "2026-12-23T00:00:00.000000Z"
+    assert facts[("extra", 99)]["source_last_write_utc"] is None
+    assert facts[("different", 4)]["source_last_write_utc"] == "2026-01-01T00:00:00.000001Z"
+    assert facts[("different", 4)]["target_last_write_utc"] == "2026-01-01T00:00:00.000001Z"
+    assert [facts[k]["written_by_run"] for k in sorted(facts)] == [True, True, False]  # different, extra, missing
 
 
 def test_workload_identical_dbs_and_reconcile(stack: Stack, tmp_path: Path) -> None:
@@ -393,7 +405,16 @@ def test_group_run_end_to_end_local(stack: Stack, tmp_path: Path) -> None:
                 assert p["n"] > 0 and p["latency_ms"]["p50"] is not None, (a, name)
         assert prof["burst"]["burst"]["time_to_last_visible_s"] is not None
         assert prof["deletes"]["deletes"]["time_to_last_delete_s"] is not None
-        assert prof["outage"]["outage"]["catchup_s"] is not None and prof["outage"]["outage"]["data_lost"] is False
+        o = prof["outage"]["outage"]
+        assert o["catchup_s"] is not None and o["data_lost"] is False
+        assert o["catchup_from_restore_done_s"] is not None and o["data_lost_basis"]["probes_written"] > 0
+        assert o["backlog"]["outage_start_to_restore"]["workload_ops"] > 0
+        assert o["backlog"]["outage_start_to_restore"]["probes"] > 0
+        # postgres targets: the pre-profile warm check records why it did nothing; coldstart is never warmed
+        assert prof["idle"]["pre_profile_state"]["action"] == "none"
+        assert prof["coldstart"]["pre_profile_state"]["action"] == "skipped"
+        assert s["preflight"]["aws_session"]["verdict"] == "unchecked"
+        assert s["derived"]["via"] == "run" and s["latencies_csv"]["duplicate_rows_dropped"] == 0
         assert prof["outage"]["latency_ms"]["max"] > 3000
         sc = prof["schema_change"]["schema_change"]
         assert sc["capture_instance_v2"] == "dbo_orders_v2" and sc["mirrored_from"]["capture_instance"] == "dbo_orders"
@@ -420,6 +441,15 @@ def test_group_run_end_to_end_local(stack: Stack, tmp_path: Path) -> None:
         assert sum(p["n"] for p in s["profiles"]) == len(measured_ok)
         assert "rate_accuracy_pct" in (d / "workload.log").read_text()
     assert outcomes == {"ITESTA": "not_propagated_pipeline_ok", "ITESTB": "propagated_automatically"}
+    # `sqllb-bench summarize` re-derives exactly what the live run wrote (same code, same files)
+    from sqllb_bench.report import summarize_dir
+
+    for d in dirs.values():
+        live = json.loads((d / "summary.json").read_text())
+        again = summarize_dir(d, harness="test")
+        for x in (live, again):
+            x.pop("derived")
+        assert again == live, d
     tables = {
         t["table"]: t
         for t in json.loads((dirs["ITESTA"] / "summary.json").read_text())["profiles"][-1]["correctness"]["tables"]

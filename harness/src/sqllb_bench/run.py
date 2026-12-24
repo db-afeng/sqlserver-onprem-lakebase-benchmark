@@ -41,7 +41,7 @@ import traceback
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -64,11 +64,13 @@ from .config import ArchConfig, GroupConfig, HookSpec, VariantSpec, as_hook, pla
 from .control import ControlError, registered_archs, run_command, run_control
 from .creds import DEFAULT_ENV_FILE, Resolver
 from .db import mssql_connect, pg_connect, source_params, target_params
+from .estimate import ENV_VAR as AWS_SESSION_ENV
+from .estimate import WHY_NOT_AUTOMATIC, check_session, estimate_run
 from .hostinfo import host_info
 from .marker import WINDOW_POLL_S, WINDOW_WAIT_S, RunMarker, acquire_exclusive
-from .reconcile import Reconciler
-from .results import catchup_after, latency_stats, notes_markdown, probes_after, read_csv, write_json
-from .rtt import rtt_summary_from_csv
+from .reconcile import Reconciler, RunScope
+from .report import derive_summary, load_inputs, render_notes, summarize_dir
+from .results import write_json
 from .runner import EcsProbeRunner, HarnessOutputs, LocalProbeRunner, ProbeRunner
 from .session import AgentSpec, SessionHandle, SourceConn, TargetConn, open_store
 from .workload import SourceWriters, Workload, WorkloadLog
@@ -88,6 +90,8 @@ class RunOptions:
     window_wait_s: float = WINDOW_WAIT_S  # how long to wait for <state>/*_WINDOW files to go away
     window_poll_s: float = WINDOW_POLL_S
     skip_cloudflare_check: bool = False  # --skip-cloudflare-check: no Cloudflare plan check; recorded as a caveat
+    aws_session_ends: datetime | None = None  # --aws-session-ends / SQLLB_AWS_SESSION_ENDS (UTC): the SSO guard
+    aws_session_source: str = ""  # where aws_session_ends came from (flag or env), for the record
 
 
 class RunAborted(RuntimeError):
@@ -189,6 +193,7 @@ class RunOrchestrator:
         self.cloudflare_start: PlanCheck | None = None
         self.caveats: list[str] = []  # caveats the harness adds to every result dir (after the config's own)
         self.result_dirs: list[Path] = []  # every result dir of this run, in creation order
+        self.aws_session: dict[str, Any] = {}  # summary.json preflight.aws_session (the SSO guard)
 
     @property
     def cfg(self) -> ArchConfig:
@@ -243,7 +248,8 @@ class RunOrchestrator:
         return self.state / "archs" / name / "control.sh"
 
     def execute(self) -> int:
-        # raises CloudflarePlanRefused before RUN_IN_PROGRESS or any control.sh is touched
+        # raises SessionGuardRefused / CloudflarePlanRefused before RUN_IN_PROGRESS or any control.sh is touched
+        self._session_guard("preflight")
         self._cloudflare_preflight()
         marker = RunMarker(self.state)
         # raises MarkerExists (another run) or SharedSourceBusy (a *_WINDOW outlasted the wait)
@@ -256,6 +262,12 @@ class RunOrchestrator:
             poll_s=self.opts.window_poll_s,
             log=self.log,
         )
+        if self.lock.get("waited_s"):
+            try:  # time spent waiting for *_WINDOW files came off the session: check again before starting
+                self._session_guard("after the shared-source wait")
+            except BaseException:
+                marker.release(self.base_run_id)
+                raise
         self.log(f"marker acquired: {self.label} run_id={self.base_run_id} variants={self.selected}")
         first = self.selected[0]
         started: list[ArchConfig] = []
@@ -325,6 +337,39 @@ class RunOrchestrator:
                 removed = marker.release(self.base_run_id)
                 self.log(f"marker {'removed' if removed else 'not owned / already gone'}")
         return rc
+
+    # -- AWS SSO session guard ---------------------------------------------------------------------------
+    def _session_guard(self, when: str) -> None:
+        """Estimate the run and refuse it unless it ends ``run_estimate.margin_s`` before the AWS SSO session
+        (``--aws-session-ends`` / SQLLB_AWS_SESSION_ENDS). Without a session end: the estimate and a WARNING."""
+        members = len(self.cfgs) + (len(self.group.shared) if self.group else 0)
+        est = estimate_run(
+            self.lead,
+            components=members,
+            variants=self.selected,
+            declared=self.declared,
+            profiles=self.opts.profiles or list(_all_profiles()),
+        )
+        rec = check_session(  # raises SessionGuardRefused
+            est,
+            self.opts.aws_session_ends,
+            margin_s=self.lead.run_estimate.margin_s,
+            source=self.opts.aws_session_source,
+        )
+        rec["when"] = when
+        self.aws_session = rec
+        if rec["verdict"] == "unchecked":
+            self.log(
+                f"WARNING: estimated run duration {est.hours} h (ends about {rec['estimated_end_utc']}); "
+                f"--aws-session-ends / {AWS_SESSION_ENV} not given, so the AWS SSO session was not checked "
+                f"({WHY_NOT_AUTOMATIC}). Run `aws sso login` right before a long run and make sure the session "
+                f"outlasts the estimate by at least {self.lead.run_estimate.margin_s / 60:.0f} min."
+            )
+        else:
+            self.log(
+                f"AWS SSO session guard ({when}): estimated {est.hours} h, ends about {rec['estimated_end_utc']}; "
+                f"session ends {rec['session_ends_utc']} ({rec['source']}); {rec['spare_s'] / 60:.0f} min spare: ok"
+            )
 
     # -- Cloudflare Free-plan preflight ------------------------------------------------------------------
     def _cloudflare_env(self) -> dict[str, str]:
@@ -412,6 +457,7 @@ class RunOrchestrator:
             s["cloudflare_end"] = rec
             if caveat:
                 s["caveats"] = [*(s.get("caveats") or []), caveat]
+                s["notes_extra"] = [*(s.get("notes_extra") or []), caveat]  # notes.md gets the line below
 
         for d in self.result_dirs:
             try:
@@ -427,6 +473,7 @@ class RunOrchestrator:
     def _teardown(self, started: list[ArchConfig], shared_started: list[str], pre_started: bool, first: str) -> None:
         if self.current is not None:
             self.current.cleanup()
+            self.current.summarize_after_failure()
         for c in reversed(started):
             try:
                 run_control(
@@ -602,6 +649,7 @@ class Member:
 
     def reconciler(self) -> Reconciler:
         t = self.cfg.target
+        wl = self.sr.workload
         return Reconciler(
             self.sr.src_connect(self.cfg.source_database),
             self.tgt_connect(),
@@ -613,6 +661,7 @@ class Member:
             },
             precision=self.cfg.reconcile.timestamp_precision,
             log=self.log,
+            scope=RunScope(run_id=self.sr.run_id, orders_floor=wl.touch_floor if wl else None),
         )
 
     # agent
@@ -1004,6 +1053,54 @@ class SubRun:
 
         self.each(run)
 
+    def pre_profile_warm(self, name: str) -> dict[str, dict[str, Any]]:
+        """Right before profile ``name`` (never coldstart, never inside a profile): read each Lakebase member's
+        endpoint state with get-endpoint (``LakebaseManager.endpoint_state``; never get-synced-table, which wakes the
+        compute). A member whose compute is IDLE gets a ``pre_profile_warmup.rows``-row warm-up through its probe
+        agent (flagged warmup=1, excluded from every stat and from ``changes``). Returns ``pre_profile_state`` per
+        member; a failed warm-up is recorded and noted, not fatal."""
+
+        def one(m: Member) -> dict[str, Any]:
+            w = m.cfg.pre_profile_warmup
+            rec: dict[str, Any] = {"checked_utc": fmt_utc(utcnow())}
+            if name == "coldstart" or name in w.skip_profiles or not w.enabled:
+                return {**rec, "action": "skipped", "reason": "coldstart" if name == "coldstart" else "config"}
+            if m.cfg.target.kind != "lakebase" or m.manager is None:
+                return {**rec, "current_state": None, "action": "none", "reason": "target is not a Lakebase project"}
+            try:
+                st = m.manager.endpoint_state(m.cfg.target.endpoint_name)
+            except Exception as exc:
+                return {**rec, "current_state": None, "action": "none", "error": f"{type(exc).__name__}: {exc}"}
+            rec |= {"current_state": st.get("current_state"), "pending_state": st.get("pending_state") or None}
+            if rec["current_state"] != "IDLE":
+                return {**rec, "action": "none"}
+            m.set_phase(f"prewarm_{name}", probing=False, lakebase_connected=True)
+            m.sync()
+            label = f"prewarm_{name}"
+            cid = m.command("warmup", rows=w.rows, interval_s=0, timeout_s=w.timeout_s, label=label)
+            r = m.wait(cid, w.timeout_s + 180)
+            rec["action"] = "warmup"
+            rec["warmup"] = {
+                "label": label,
+                "rows_requested": r.get("rows_requested"),
+                "rows": r.get("rows"),
+                "complete": bool(r.get("ok") and r.get("complete")),
+                "first_visible_ms": r.get("first_visible_ms"),
+                "elapsed_s": r.get("elapsed_s"),
+                "error": r.get("error"),
+            }
+            if rec["warmup"]["complete"]:
+                m.log(f"pre-profile {name}: compute was IDLE; {w.rows}-row warm-up visible in {r.get('elapsed_s')} s")
+            else:
+                msg = f"{name}: pre-profile warm-up (compute was IDLE) did not complete: {r.get('error')}"
+                m.extra_notes.append(msg)
+                m.log(msg)
+            return rec
+
+        out = self.each(one)
+        self.log(f"pre-profile {name}: " + json.dumps({a: r.get("current_state") for a, r in out.items()}))
+        return out
+
     def execute(self) -> None:
         self.setup()
         self.warmup()
@@ -1014,12 +1111,16 @@ class SubRun:
             # source since setup (published bench_cdc, stopped the capture job, ...).
             self.stage = f"capture-gate:{name}"
             gate = self.capture_gate(f"before {name}")
+            self.stage = f"pre-profile:{name}"
+            warm = self.pre_profile_warm(name)
             self.stage = f"profile:{name}"
             self.log(f"=== profile {name} (variant {self.variant}) ===")
             by_arch = PROFILES[name](self)
-            for e in by_arch.values():
+            for arch, e in by_arch.items():
                 e["captured_by"] = gate.get("captured_by")
                 e["capture_checked_utc"] = gate.get("checked_utc")
+                if arch in warm:
+                    e["pre_profile_state"] = warm[arch]
             reconcile = any(e.pop("reconcile", True) for e in by_arch.values())
             # Probes stop at the end of every profile: nothing writes to the source while the reconciler waits for
             # the target to settle, and every probe write belongs to the profile that issued it.
@@ -1030,8 +1131,9 @@ class SubRun:
                 self.stage = f"reconcile:{name}"
 
                 def rec(m: Member) -> dict[str, Any]:
+                    r = m.cfg.reconcile
                     res = m.reconciler().settle_and_reconcile(
-                        settle_timeout_s=m.cfg.reconcile.settle_timeout_s, poll_s=m.cfg.reconcile.settle_poll_s
+                        settle_timeout_s=r.settle_timeout_s, poll_s=r.settle_poll_s, stable_s=r.stable_mismatch_s
                     )
                     return res.correctness()
 
@@ -1067,21 +1169,18 @@ class SubRun:
             m.ended_utc = ended
             self._stop_timeline(m)
         self.stage = "collect:results"
-        shared_log = self.members[0].dir / "workload.log"
+        self._copy_workload_log()
         for m in self.members:
-            if m.index and shared_log.exists():
-                shutil.copy2(shared_log, m.dir / "workload.log")
-            self._post_process(m)
             self._metrics(m)
             summary = self._summary(m, status="complete")
+            # every derived value comes from the files in m.dir, by the same code as `sqllb-bench summarize`
+            derive_summary(summary, load_inputs(m.dir, summary), via="run", harness=harness_version())
             self.stage = "collect:cost"
             summary["cost"], detail = self._cost(m)
+            summary["notes_extra"] = self.member_notes(m)  # _cost may have added a note
             write_json(m.dir / "cost_detail.json", detail)
             write_json(m.dir / "summary.json", summary)
-            notes = [*self.o.caveats, *m.extra_notes]
-            if self.skip_reason:
-                notes.append(f"Profile 7 skipped in this variant: {self.skip_reason}.")
-            (m.dir / "notes.md").write_text(notes_markdown(summary, notes), encoding="utf-8")
+            (m.dir / "notes.md").write_text(render_notes(summary), encoding="utf-8")
             m.log(f"results written to {m.dir}")
         self.stage = "done"
         self._cleaned = True
@@ -1116,35 +1215,33 @@ class SubRun:
 
             (m.dir / "cu_timeline.csv").write_text(cu_timeline_csv([]), encoding="utf-8")
 
-    def _post_process(self, m: Member) -> None:
-        lat_rows = read_csv((m.dir / "latencies.csv").read_text() if (m.dir / "latencies.csv").exists() else "")
-        for e in m.entries:
-            labels = e.pop("labels", [e["name"]])
-            ls = latency_stats(lat_rows, labels)
-            e["n"] = ls["n"]
-            e["latency_ms"] = ls["latency_ms"]
-            e["latency_by_op"] = ls["by_op"]
-            e["timeouts"] = ls["timeouts"]
-            e["write_errors"] = ls["write_errors"]
-            e["db_commit_minus_commit_est_ms"] = ls["db_commit_minus_commit_est_ms"]
-            for ph in e.get("phases", []):
-                pl = latency_stats(lat_rows, ph.pop("labels", [ph["name"]]))
-                ph["n"], ph["latency_ms"] = pl["n"], pl["latency_ms"]
-            post = e.pop("_post", {})
-            if post.get("kind") == "outage" and post.get("restore_utc"):
-                e["outage"].update(catchup_after(lat_rows, labels, post["restore_utc"]))
-                corr = e.get("correctness") or {}
-                e["outage"]["data_lost"] = bool((corr.get("missing") or 0) or (corr.get("different") or 0))
-            if post.get("kind") == "schema_change" and post.get("altered_utc"):
-                e["schema_change"]["probes_after_change"] = probes_after(lat_rows, labels, post["altered_utc"])
-            if m.timeline is not None and e.get("started_utc") and e.get("ended_utc"):
-                e["cu"] = m.timeline.window(e["started_utc"], e["ended_utc"])
-        rtt_text = (m.dir / "rtt.csv").read_text() if (m.dir / "rtt.csv").exists() else ""
-        m.rtt = rtt_summary_from_csv(rtt_text)
-        cold = next((e for e in m.entries if e["name"] == "coldstart"), None)
-        if cold is not None and m.timeline is not None:
-            scale = {e["name"]: e["cu"] for e in m.entries if e["name"] in ("steady", "burst") and e.get("cu")}
-            cold.setdefault("coldstart", {})["scale_up_down"] = scale or "n/a (steady/burst not run)"
+    def _copy_workload_log(self) -> None:
+        """The group's one workload.log (lead member's dir) into every other member's dir."""
+        shared_log = self.members[0].dir / "workload.log"
+        for m in self.members[1:]:
+            if shared_log.exists():
+                shutil.copy2(shared_log, m.dir / "workload.log")
+
+    def member_notes(self, m: Member) -> list[str]:
+        """notes.md lines beyond the generated ones (summary.json ``notes_extra``, kept by summarize)."""
+        notes = [*self.o.caveats, *m.extra_notes]
+        if self.skip_reason:
+            notes.append(f"Profile 7 skipped in this variant: {self.skip_reason}.")
+        return notes
+
+    def summarize_after_failure(self) -> None:
+        """After a failed variant's outputs were saved (cleanup): derive its stats and notes.md from them, as
+        ``sqllb-bench summarize`` would. Best-effort; never raises."""
+        try:
+            self._copy_workload_log()
+        except Exception as exc:
+            self.log(f"after failure: could not copy workload.log: {exc}")
+        for m in self.members:
+            try:
+                summarize_dir(m.dir, harness=harness_version(), via="run (after failure)")
+                m.log(f"after failure: stats and notes.md derived from {m.dir}")
+            except Exception as exc:
+                m.log(f"after failure: could not derive stats: {type(exc).__name__}: {exc}")
 
     def _metrics(self, m: Member) -> None:
         if not m.cfg.metrics.cloudwatch:
@@ -1189,7 +1286,7 @@ class SubRun:
             "probe_runner": self.o.runner_kind,
             "rtt_ms": m.rtt or {"p50": None, "p95": None, "p99": None},
             "host": host_info(),
-            "preflight": {**m.preflight, "cloudflare": self.o.cloudflare},
+            "preflight": {**m.preflight, "cloudflare": self.o.cloudflare, "aws_session": self.o.aws_session},
             "capture_state": self.capture_state,
             "warmup": m.warmup,
             "shared_source_lock": self.o.lock,
@@ -1197,6 +1294,7 @@ class SubRun:
             "profiles_skipped": {"schema_change": self.skip_reason} if self.skip_reason else {},
             **self.change_counts(),
             "caveats": [*m.cfg.caveats, *self.o.caveats],
+            "notes_extra": self.member_notes(m),
         }
         if error:
             s["error"] = error
@@ -1338,7 +1436,6 @@ def profile_idle(sr: SubRun) -> dict[str, dict[str, Any]]:
             "ended_utc": fmt_utc(utcnow()),
             "throughput_rows_s": 0.0,
             "notes": f"1 probe/s for {p.duration_s:.0f}s, no workload",
-            "labels": ["idle"],
         },
     )
 
@@ -1359,7 +1456,6 @@ def profile_steady(sr: SubRun) -> dict[str, dict[str, Any]]:
         phases.append(
             {
                 "name": label,
-                "labels": [label],
                 "throughput_rows_s": round(st.achieved_rate, 2),
                 "workload": st.summary(),
             }
@@ -1374,7 +1470,6 @@ def profile_steady(sr: SubRun) -> dict[str, dict[str, Any]]:
             "ended_utc": fmt_utc(utcnow()),
             "throughput_rows_s": round(total_ops / total_s, 2) if total_s else 0.0,
             "phases": phases,
-            "labels": [ph["name"] for ph in phases],
             "notes": "; ".join([f"mixed I/U/D {p.mix.insert}/{p.mix.update}/{p.mix.delete}", *notes]),
         },
     )
@@ -1431,7 +1526,6 @@ def profile_burst(sr: SubRun) -> dict[str, dict[str, Any]]:
                 "watch": r,
             },
             "notes": notes,
-            "labels": ["burst"],
         }
     return out
 
@@ -1454,7 +1548,6 @@ def profile_hot_row(sr: SubRun) -> dict[str, dict[str, Any]]:
             "throughput_rows_s": round(st.achieved_rate, 2),
             "hot_row": {"rows": p.rows, "order_ids": ids, "updates": st.updates, "workload": st.summary()},
             "notes": f"{p.rate:.0f} updates/s over {p.rows} rows; final-state correctness is the key result",
-            "labels": ["hot_row"],
         },
     )
 
@@ -1521,7 +1614,6 @@ def profile_deletes(sr: SubRun) -> dict[str, dict[str, Any]]:
             },
             "notes": f"{p.rows} deletes in {info['txns']} transactions"
             + ("" if r.get("satisfied") else f"; NOT fully applied within {p.drain_timeout_s:.0f}s"),
-            "labels": ["deletes"],
         }
     return out
 
@@ -1569,10 +1661,9 @@ def profile_outage(sr: SubRun) -> dict[str, dict[str, Any]]:
                 "control_output": {"stop": c.get("stop_output", ""), "start": r.get("start_output", "")},
                 "workload": st.summary(),
             },
-            "_post": {"kind": "outage", "restore_utc": r.get("restore_utc")},
             "notes": f"apply path cut for {p.outage_s:.0f}s under {p.rate:.0f} rows/s; catch-up = last "
-            "pre-restore probe visible minus restore time",
-            "labels": ["outage"],
+            "pre-restore probe visible minus restore start (catchup_s) or minus restore command done "
+            "(catchup_from_restore_done_s)",
         }
     return out
 
@@ -1685,12 +1776,10 @@ def profile_schema_change(sr: SubRun) -> dict[str, dict[str, Any]]:
                 "observations": obs_m,
                 "workload": st_w.summary(),
             },
-            "_post": {"kind": "schema_change", "altered_utc": applied["altered_utc"]},
             "notes": f"outcome: {outcome}; harness hook on {db}"
             + (
                 f" with capture instance {applied['capture_instance_v2']}" if applied.get("capture_instance_v2") else ""
             ),
-            "labels": ["schema_change"],
         }
     return out
 
@@ -1706,7 +1795,6 @@ def _coldstart_member(sr: SubRun, m: Member) -> dict[str, Any]:
             "throughput_rows_s": None,
             "coldstart": {"status": "n/a", "reason": "target is not a Lakebase project"},
             "notes": "N/A: target is plain Postgres",
-            "labels": ["coldstart"],
             "reconcile": False,
         }
     assert m.session is not None
@@ -1758,7 +1846,13 @@ def _coldstart_member(sr: SubRun, m: Member) -> dict[str, Any]:
     if apply_stopped:
         m.control(m.cfg.control.outage_end, timeout_s=m.cfg.control.start_timeout_s)
     e2e: list[dict[str, Any]] = []
-    for i in range(p.e2e_samples):
+    if not reached:
+        # It did not suspend within max_idle_wait_s with the apply engine running, so waiting that long again
+        # (now with the apply engine back) only repeats the experiment. End-to-end is n/a; the raw wake-up
+        # samples above are kept. report.derive_coldstart records the reason in coldstart.e2e.
+        why = f"compute did not suspend within {p.max_idle_wait_s:.0f}s with the apply engine running"
+        e2e = [{"sample": i + 1, "status": "n/a", "reason": why} for i in range(p.e2e_samples)]
+    for i in range(p.e2e_samples if reached else 0):
         ok, el_w, last_w = wait_for_state(state, {"IDLE"}, p.max_idle_wait_s, p.state_poll_s, samples.append)
         if not ok:
             e2e.append(
@@ -1779,21 +1873,13 @@ def _coldstart_member(sr: SubRun, m: Member) -> dict[str, Any]:
     result["states_seen"] = sorted(set(samples))
     result["status"] = "measured" if can_raw else "n/a"
     m.set_phase("coldstart:done", probing=False, lakebase_connected=True)
-    n_ok = [x.get("latency_ms") for x in e2e if x.get("latency_ms") is not None]
-    notes = (
-        "N/A: compute never suspended, so idle cost reflects the 2 CU floor"
-        if not can_raw
-        else f"suspended after {susp.get('after_s')}s; raw cold start ms {result['raw_cold_start_ms']}; "
-        f"e2e latency ms {n_ok}"
-    )
     return {
         "name": "coldstart",
         "started_utc": t0,
         "ended_utc": fmt_utc(utcnow()),
         "throughput_rows_s": None,
         "coldstart": result,
-        "notes": notes,
-        "labels": ["coldstart"],
+        "notes": "",  # report.coldstart_note (derived from the record, also by summarize)
         "reconcile": True,
     }
 

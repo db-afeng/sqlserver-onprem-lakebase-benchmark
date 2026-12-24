@@ -139,6 +139,23 @@ def python_hash(row: dict[str, Any], columns: Sequence[Column], precision: int =
 # ---------------------------------------------------------------------------------------- compare ---
 
 
+KINDS = ("missing", "extra", "different")
+FACTS_CAP = 100  # per table and mismatch kind: rows whose facts (run_id, last write) are looked up and recorded
+LAST_WRITE_COLUMN = {"probe": "db_commit_utc", "orders": "updated_utc"}
+
+
+@dataclass(frozen=True)
+class RunScope:
+    """What this (sub-)run wrote, so a mismatch in a row it never wrote is reported as **pre-existing**.
+
+    * probe rows: every probe agent of the sub-run writes ``run_id`` (the sub-run id) into each row it writes.
+    * orders rows: the workload only touches ids >= ``orders_floor``, the lower of its first new id and the lowest
+      id in its initial live set (``Workload.touch_floor``)."""
+
+    run_id: str | None = None
+    orders_floor: int | None = None
+
+
 @dataclass
 class TableDiff:
     table: str
@@ -151,6 +168,7 @@ class TableDiff:
     columns_missing_in_target: list[str] = field(default_factory=list)
     columns_extra_in_target: list[str] = field(default_factory=list)
     different_samples: list[dict[str, Any]] = field(default_factory=list)
+    rows: list[dict[str, Any]] = field(default_factory=list)  # facts per mismatched row (up to FACTS_CAP per kind)
 
     @property
     def clean(self) -> bool:
@@ -172,7 +190,63 @@ class TableDiff:
             "extra_sample": self.extra[:sample],
             "different_sample": self.different[:sample],
             "different_detail": self.different_samples[:sample],
+            "rows": self.rows,
         }
+
+
+def written_by_run(table: str, pk: int, run_ids: Iterable[str | None], scope: RunScope) -> bool | None:
+    """True: this run may have written the row; False: it never did (pre-existing); None: unknown."""
+    if table == "probe":
+        seen = {r for r in run_ids if r}
+        if scope.run_id is None or not seen:
+            return None
+        return scope.run_id in seen
+    if scope.orders_floor is None:
+        return None
+    return pk >= scope.orders_floor
+
+
+def classify_table(t: dict[str, Any]) -> dict[str, Any]:
+    """Split one table summary's mismatches into pre-existing (a row fact says this run never wrote the row) and
+    new (everything else, including rows without a fact: beyond FACTS_CAP or unknown). Pure; used live and by
+    ``sqllb-bench summarize``."""
+    facts = t.get("rows") or []
+    pre = {k: 0 for k in KINDS}
+    sample: list[int] = []
+    for f in facts:
+        if f.get("written_by_run") is False and f.get("kind") in pre:
+            pre[str(f["kind"])] += 1
+            sample.append(int(f["pk"]))
+    new = {k: max(0, int(t.get(k) or 0) - pre[k]) for k in KINDS}
+    return {"pre_existing": pre, "pre_existing_sample": sample[:20], "new": new}
+
+
+def classify_tables(tables: Iterable[dict[str, Any]]) -> dict[str, Any]:
+    """Roll up ``classify_table`` over every table: ``{pre_existing: {kind: n}, new: {kind: n}, samples}``."""
+    pre = {k: 0 for k in KINDS}
+    new = {k: 0 for k in KINDS}
+    samples: dict[str, list[int]] = {}
+    for t in tables:
+        c = classify_table(t)
+        for k in KINDS:
+            pre[k] += c["pre_existing"][k]
+            new[k] += c["new"][k]
+        if c["pre_existing_sample"]:
+            samples[str(t.get("table"))] = c["pre_existing_sample"]
+    return {"pre_existing": pre, "new": new, "pre_existing_sample": samples}
+
+
+def _mismatch_signature(tables: list[TableDiff]) -> tuple[Any, ...]:
+    return tuple(
+        (
+            t.table,
+            len(t.missing),
+            len(t.extra),
+            len(t.different),
+            hash((tuple(t.missing), tuple(t.extra), tuple(t.different))),
+        )
+        for t in tables
+    )
 
 
 def compare_hashes(table: str, source: dict[int, str], target: dict[int, str]) -> TableDiff:
@@ -192,13 +266,20 @@ def compare_hashes(table: str, source: dict[int, str], target: dict[int, str]) -
 
 @dataclass
 class ReconcileResult:
+    """``settled``: the target matches the source except for pre-existing rows. ``stop_reason``: ``clean``,
+    ``pre_existing_only`` (settled), ``stable_mismatch`` (the same mismatch set for ``stable_for_s``; unsettled) or
+    ``timeout`` (unsettled)."""
+
     tables: list[TableDiff]
     settled: bool
     elapsed_s: float
     attempts: int
+    stop_reason: str = ""
+    stable_for_s: float | None = None
 
     def correctness(self) -> dict[str, Any]:
-        return {
+        tables = [t.summary() for t in self.tables]
+        out: dict[str, Any] = {
             "source_rows": sum(t.source_rows for t in self.tables),
             "target_rows": sum(t.target_rows for t in self.tables),
             "missing": sum(len(t.missing) for t in self.tables),
@@ -206,8 +287,27 @@ class ReconcileResult:
             "different": sum(len(t.different) for t in self.tables),
             "settled": self.settled,
             "settle_s": round(self.elapsed_s, 1),
-            "tables": [t.summary() for t in self.tables],
+            "stop_reason": self.stop_reason,
+            "tables": tables,
         }
+        out.update(classify_tables(tables))
+        if not self.settled:
+            out["unsettled"] = unsettled_record(out, self.stop_reason, self.stable_for_s)
+        return out
+
+
+def unsettled_record(corr: dict[str, Any], reason: str, stable_for_s: float | None) -> dict[str, Any]:
+    """Why a member stopped settling with new mismatches left, plus a per-table sample of them."""
+    why = {
+        "stable_mismatch": f"the same mismatch set for {stable_for_s or 0:.0f}s: stopped settling this member",
+        "timeout": "settle_timeout_s reached",
+    }.get(reason, reason or "not settled")
+    sample = {
+        str(t.get("table")): {k: t.get(f"{k}_sample") or [] for k in KINDS if t.get(k)}
+        for t in corr.get("tables") or []
+        if any(t.get(k) for k in KINDS)
+    }
+    return {"reason": why, "new": corr.get("new"), "sample": sample}
 
 
 ConnFactory = Callable[[], Any]
@@ -226,6 +326,7 @@ class Reconciler:
         table_names: dict[str, tuple[str, str]] | None = None,  # logical -> (source table, target table)
         precision: int = 6,
         log: Callable[[str], None] | None = None,
+        scope: RunScope | None = None,
     ) -> None:
         self.source_conn = source_conn
         self.target_conn = target_conn
@@ -234,6 +335,7 @@ class Reconciler:
         self.table_names = table_names or {"probe": ("probe", "probe"), "orders": ("orders", "orders")}
         self.precision = _check_precision(precision)
         self.log = log or (lambda _m: None)
+        self.scope = scope or RunScope()
 
     # -- column discovery ------------------------------------------------------------------------
     def _source_columns(self, conn: Any, table: str) -> list[str]:
@@ -323,10 +425,61 @@ class Reconciler:
             diff.columns_extra_in_target = extra_cols
             if diff.different:
                 diff.different_samples = self._explain(sconn, tconn, st, tt, cols, pk, diff.different[:20])
+            if not diff.clean:
+                try:
+                    diff.rows = self._row_facts(sconn, tconn, logical, st, tt, pk, diff)
+                except Exception as exc:  # facts only refine the report; never fail a reconcile on them
+                    self.log(f"reconcile {logical}: row facts failed: {type(exc).__name__}: {exc}")
             return diff
         finally:
             _close(sconn)
             _close(tconn)
+
+    def _row_facts(
+        self, sconn: Any, tconn: Any, logical: str, st: str, tt: str, pk: str, diff: TableDiff
+    ) -> list[dict[str, Any]]:
+        """Per mismatched row (up to FACTS_CAP per kind): the row's ``run_id`` (probe) and last write time on each
+        side where it exists (probe ``db_commit_utc``, orders ``updated_utc``), and whether this run may have
+        written it (``written_by_run``; False = pre-existing)."""
+        picked = {k: getattr(diff, k)[:FACTS_CAP] for k in KINDS}
+        src_ids = sorted({p for k in ("missing", "different") for p in picked[k]})
+        tgt_ids = sorted({p for k in ("extra", "different") for p in picked[k]})
+        ts_col = LAST_WRITE_COLUMN.get(logical)
+        with_run = logical == "probe"
+        src: dict[int, tuple[str | None, str | None]] = {}
+        tgt: dict[int, tuple[str | None, str | None]] = {}
+        if src_ids and ts_col:
+            cols = f"{mssql_ident(pk)}, " + (f"{mssql_ident('run_id')}, " if with_run else "NULL, ")
+            cols += f"CONVERT(varchar(40), CAST({mssql_ident(ts_col)} AS datetime2(6)), 126)"
+            cur = sconn.cursor()
+            cur.execute(
+                f"SELECT {cols} FROM {mssql_table(self.source_schema, st)} "
+                f"WHERE {mssql_ident(pk)} IN ({','.join(str(int(p)) for p in src_ids)})"
+            )
+            src = {int(r[0]): (_opt_str(r[1]), _iso_z(r[2])) for r in cur.fetchall()}
+        if tgt_ids and ts_col:
+            cols = f"{pg_ident(pk)}, " + (f"{pg_ident('run_id')}::text, " if with_run else "NULL::text, ")
+            cols += f"to_char({pg_ident(ts_col)}, 'YYYY-MM-DD\"T\"HH24:MI:SS.US')"
+            with tconn.cursor() as tc:
+                tc.execute(
+                    f"SELECT {cols} FROM {pg_table(self.target_schema, tt)} WHERE {pg_ident(pk)} = ANY(%s)",
+                    (tgt_ids,),
+                )
+                tgt = {int(r[0]): (_opt_str(r[1]), _iso_z(r[2])) for r in tc.fetchall()}
+        out: list[dict[str, Any]] = []
+        for kind in KINDS:
+            for p in picked[kind]:
+                s_run, s_ts = src.get(p, (None, None))
+                t_run, t_ts = tgt.get(p, (None, None))
+                fact: dict[str, Any] = {"pk": p, "kind": kind}
+                if with_run:
+                    fact["run_id"] = s_run or t_run
+                fact["source_last_write_utc"] = s_ts
+                fact["target_last_write_utc"] = t_ts
+                fact["written_by_run"] = written_by_run(logical, p, (s_run, t_run), self.scope)
+                fact["basis"] = "run_id" if with_run else "orders_floor"
+                out.append(fact)
+        return out
 
     def _explain(
         self, sconn: Any, tconn: Any, st: str, tt: str, cols: list[Column], pk: str, pks: list[int]
@@ -363,15 +516,22 @@ class Reconciler:
         *,
         settle_timeout_s: float,
         poll_s: float = 10.0,
+        stable_s: float = 0.0,
         tables: Sequence[str] | None = None,
     ) -> ReconcileResult:
         """Wait until the target looks caught up (cheap fingerprint), then run the full hash compare.
 
-        Repeats until clean or the timeout passes; the last full compare is the reported result.
+        Stops when the compare is clean, when every row that still differs is pre-existing (``RunScope``), when the
+        same mismatch set and target fingerprint have been seen for ``stable_s`` (> 0; unsettled), or at the
+        timeout (unsettled). A full compare also runs when the fingerprints differ but did not move since the last
+        poll, so a stuck target is detected without waiting for the timeout. The last full compare is reported.
         """
         t0 = time.monotonic()
         attempts = 0
-        last: list[TableDiff] | None = None
+        last: list[TableDiff] = []
+        prev_fp: tuple[tuple[int, int], tuple[int, int]] | None = None
+        sig: tuple[Any, ...] | None = None
+        sig_since = t0
         while True:
             elapsed = time.monotonic() - t0
             try:
@@ -380,16 +540,58 @@ class Reconciler:
                 self.log(f"reconcile fingerprint failed: {type(exc).__name__}: {exc}")
                 s_fp, t_fp = (0, 0), (-1, -1)
             timed_out = elapsed >= settle_timeout_s
-            if s_fp == t_fp or timed_out:
+            still = stable_s > 0 and prev_fp == (s_fp, t_fp)
+            prev_fp = (s_fp, t_fp)
+            cur: tuple[Any, ...]
+            if s_fp == t_fp or timed_out or still:
                 attempts += 1
                 last = self.reconcile(tables)
-                if all(t.clean for t in last) or timed_out:
-                    return ReconcileResult(
-                        tables=last, settled=all(t.clean for t in last), elapsed_s=elapsed, attempts=attempts
-                    )
+                verdict = settle_verdict(last)
+                if verdict:
+                    return ReconcileResult(last, True, elapsed, attempts, stop_reason=verdict)
+                cur = ("full", _mismatch_signature(last), t_fp)
             else:
+                cur = ("fingerprint", s_fp, t_fp)
                 self.log(f"reconcile waiting: source={s_fp} target={t_fp} elapsed={elapsed:.0f}s")
+            now = time.monotonic()
+            if cur != sig:
+                sig, sig_since = cur, now
+            elif stable_s > 0 and cur[0] == "full" and now - sig_since >= stable_s:
+                self.log(f"reconcile: same mismatch set for {now - sig_since:.0f}s; recording as unsettled")
+                return ReconcileResult(
+                    last, False, elapsed, attempts, stop_reason="stable_mismatch", stable_for_s=now - sig_since
+                )
+            if timed_out:
+                return ReconcileResult(last, False, elapsed, attempts, stop_reason="timeout")
             time.sleep(max(0.5, min(poll_s, settle_timeout_s - elapsed + 0.5)))
+
+
+def settle_verdict(tables: list[TableDiff]) -> str | None:
+    """``clean``; ``pre_existing_only`` when every mismatched row has a fact saying this run never wrote it;
+    else None (keep settling)."""
+    if all(t.clean for t in tables):
+        return "clean"
+    for t in tables:
+        c = classify_table(t.summary())
+        if any(c["new"].values()):
+            return None
+    return "pre_existing_only"
+
+
+def _opt_str(v: Any) -> str | None:
+    return None if v is None else str(v)
+
+
+def _iso_z(v: Any) -> str | None:
+    """'2026-12-24T02:49:06.179689' (SQL Server style 126 / Postgres to_char) -> '...Z'; None stays None."""
+    if v is None:
+        return None
+    if isinstance(v, datetime):
+        return v.strftime("%Y-%m-%dT%H:%M:%S.%f") + "Z"
+    s = str(v).strip().replace(" ", "T")
+    if "." not in s:
+        s += ".000000"
+    return s if s.endswith("Z") else s + "Z"
 
 
 def _close(conn: Any) -> None:

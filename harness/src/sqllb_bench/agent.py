@@ -422,7 +422,9 @@ class ProbeAgent:
                     {int(r[0]): int(r[1]) for r in rows}, [op.probe_id], midpoint_ns(t0, t1), (t1 - t0) / 1e6
                 )
                 if done:
-                    self._collect_done(done)
+                    # observe() has already queued the op for take_done(); collecting from that queue records it
+                    # exactly once. Passing ``done`` here as well wrote the row to latencies.csv twice (G1 D4/X1).
+                    self._collect_done()
                     break
                 time.sleep(self.spec.probe.poll_interval_ms / 1000)
         finally:

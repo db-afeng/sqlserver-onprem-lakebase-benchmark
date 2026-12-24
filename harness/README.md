@@ -111,7 +111,30 @@ insert → update → delete (`probe.op_cycle`). Updates and deletes are only is
 ```sh
 sqllb-bench run --arch x2 [--variant pi5,pi1 | --pollinginterval 5|1] [--profiles 1-8]   # <state>/archs/X2/harness.yaml
 sqllb-bench run --group G1                       # D3 + D4 + X1 measured together against one capture
+sqllb-bench run --group G1 --aws-session-ends 2026-12-25T08:00Z   # refuse if the SSO session would end first
 ```
+
+**AWS SSO session guard**, first of all (before the Cloudflare check, `RUN_IN_PROGRESS` or any `control.sh`).
+A G1 run (2026-12-24) died at stage `profile:outage` when the AWS SSO session ended about 8 h after login: the
+CLI's cached role credentials ran out and X1's `control.sh outage-start` could not call AWS. The harness can't read
+when the SSO *session* ends. The CLI cache's `expiresAt` is only the 1-hour access token, which the CLI refreshes
+silently until the session itself is over. So you pass it:
+
+* `--aws-session-ends <UTC>` (ISO-8601, e.g. `2026-12-25T08:00Z`; no offset = UTC), or env
+  `SQLLB_AWS_SESSION_ENDS`. It's your `aws sso login` time plus the permission set's session duration. Log in
+  right before a long run.
+* The harness estimates the run from the selected variants and profiles: `run_estimate.start_s` per started
+  component (members + shared), then per variant `variant_setup_s` + each planned profile (profile 7 only in the
+  last variant) + `per_profile_overhead_s` + `collect_s`, then `teardown_s`. A profile's own time comes from
+  `run_estimate.profiles_s.<name>` if set, else from its `profiles.*` config (e.g. outage = warmup + outage + post
+  + 600 s for the cut/restore commands; coldstart = `max_idle_wait_s` + 330 s per raw/e2e sample + 300 s). The
+  defaults give **6.47 h for a full G1 run**. In a group the lead member's `run_estimate` applies.
+* **Refused** (exit 2) unless the estimated end is at least `run_estimate.margin_s` (30 min) before the session
+  end. The message has the estimate, the session end and what to do (log in again, fewer profiles/variants, or
+  tune `run_estimate`). It's checked again after the shared-source wait if the run had to wait for a `*_WINDOW`.
+* **Not given:** the estimate and a `WARNING:` line are logged, and the run goes ahead.
+* `summary.json` `preflight.aws_session` records the estimate, its breakdown, the session end, its source and the
+  verdict (`ok` / `unchecked`).
 
 0. **Cloudflare Free-plan preflight**, before anything else. The harness runs `<cloudflare.script> plan --json`
    (default `<state>/tools/cloudflare/status.sh`). The timeout is `cloudflare.timeout_s` (60 s), and the script
@@ -202,11 +225,21 @@ sqllb-bench run --group G1                       # D3 + D4 + X1 measured togethe
      * **Disabling:** `warmup: {enabled: false}` turns it off. The validator then warns that profile 1 includes
        any first-change cost.
      * **Only once per variant.** The warm-up is not repeated after profile 6 restores the apply path
-       (`control.sh outage_end`), or after profile 8 lets the Lakebase compute suspend and wakes it again.
+       (`control.sh outage_end`), or after profile 8 lets the Lakebase compute suspend and wakes it again. (The
+       pre-profile warm state below only wakes a compute that is `IDLE`; it doesn't re-warm a pipeline.)
        Profiles 6 and 8 measure those effects themselves. Profile 7 (schema change) runs last, straight after
        profile 8, so its latencies (`probes_after_change`) and its outcome **can include
        first-change-after-restore effects**: a pipeline or target connection re-warming after the outage restore
        or the cold start. Read profile 7's numbers with that in mind.
+   * **Pre-profile warm state** (`pre_profile_warmup:`, on by default). While one member settles, another's
+     Lakebase can suspend: in G1, X1's compute suspended five times while D4 settled, so X1 started profiles on a
+     cold compute. Right before each profile except coldstart (after the capture gate; never inside a profile, so
+     not between the outage profile's own pre-period and the cut), each Lakebase member's endpoint state is read
+     with **get-endpoint** (`LakebaseManager.endpoint_state`; never get-synced-table, which wakes the compute).
+     A member whose compute is `IDLE` gets a `pre_profile_warmup.rows` (1) row warm-up through its probe agent,
+     labelled `prewarm_<profile>`, flagged `warmup=1` and left out of every stat and of `changes`. Each profile
+     entry records `pre_profile_state` (`current_state`, `action`: `none` / `warmup` / `skipped`, and the
+     warm-up's result). A warm-up row that isn't visible within `timeout_s` is noted, not fatal.
    * The profiles, each followed by **reconcile** per member (below). **Profile 7 runs only in the last declared
      variant, as its last profile** (once per group, since the arch under test switches to `dbo_orders_v2`).
      Earlier variants record it under `profiles_skipped`.
@@ -221,7 +254,9 @@ sqllb-bench run --group G1                       # D3 + D4 + X1 measured togethe
    * `schema_revert_hook`, `post_run` hooks, the end-of-run `capture_state_end`, and the marker removed.
 6. **On any failure** (including Ctrl-C) the probe tasks are stopped (`ecs:StopTask` if they don't exit), whatever
    was collected is saved, `summary.json` gets `status: failed`, and `FAILED.md` records the stage, cause and
-   traceback. Teardown (step 5) still runs, and teardown errors are appended to `FAILED.md`.
+   traceback. The completed profiles' stats and `notes.md` are then derived from the saved files, as
+   `sqllb-bench summarize` would (`derived.via: "run (after failure)"`). Teardown (step 5) still runs, and teardown
+   errors are appended to `FAILED.md`.
 
 ### The shared-source lock (`RUN_IN_PROGRESS` and `*_WINDOW`)
 
@@ -255,9 +290,9 @@ How to open a window from another build:
 | 3 | `burst` | 50k-row insert in **one** transaction per DB. The agent watches `count(*)` over the id range (posted before the commit) | `burst.time_to_first_visible_s`, `time_to_last_visible_s` |
 | 4 | `hot_row` | 200 updates/s spread over 10 rows for 5 min | correctness (final state) |
 | 5 | `deletes` | seeds 10k rows (waits until visible), then deletes them in 1k-row txns; the agent watches for count = 0 | `deletes.time_to_last_delete_s` |
-| 6 | `outage` | 100 rows/s; after 60 s `control.sh outage_start` (default `stop`), 10 min later `outage_end` (default `start`), then 5 min more | `outage.catchup_s` (last pre-restore probe visible − restore time), `data_lost` |
-| 7 | `schema_change` | **last variant only, last profile.** Under 100 rows/s the harness hook runs `ALTER TABLE dbo.orders ADD loyalty_tier VARCHAR(16) NULL` on the arch's source DB only. For CDC it then creates capture instance `dbo_orders_v2` with dbo_orders' role / filegroup / net-changes. Then the arch's optional `schema_change_hook`, then rows that use the column (only on that DB). The target's columns are polled. Restored in the teardown. Runs straight after profile 8, without a new warm-up, so it can include first-change-after-restore effects (see Warm-up) | `schema_change.outcome`: `propagated_automatically` / `propagated_with_manual_steps` / `column_added_no_values_yet` / `not_propagated_pipeline_ok` / `pipeline_broken`; `capture_instance_v2`, `mirrored_from`, `restore{steps, verify}` |
-| 8 | `coldstart` | 01 §4 items 1–5: (1) agent disconnects and the harness waits for `IDLE` with the apply engine running; (2) ≥3 raw cold starts (fresh connection + `SELECT 1` on suspended compute, from AWS); (3) end-to-end: a probe written while suspended, polled only after the commit; (4) scale up/down from the timeline in the steady and burst windows; (5) N/A if it never suspends. If it never suspends with the apply engine running, the apply path is stopped so (2) can still be measured; this is labelled | `coldstart.suspendability`, `raw_cold_start_ms[]`, `e2e_cold_start[]`, `scale_up_down` |
+| 6 | `outage` | 100 rows/s; after 60 s `control.sh outage_start` (default `stop`), 10 min later `outage_end` (default `start`), then 5 min more | `outage.catchup_s` (last pre-restore probe visible − restore start), `catchup_from_restore_done_s` (− restore command done; signed, negative = caught up before the command returned; X1's restore is a 49 s ECS sink start), `backlog` (workload ops from workload.log and this agent's probes written from the cut to the restore start and to the restore done), `data_lost` + `data_lost_basis` (below) |
+| 7 | `schema_change` | **last variant only, last profile.** Under 100 rows/s the harness hook runs `ALTER TABLE dbo.orders ADD loyalty_tier VARCHAR(16) NULL` on the arch's source DB only. For CDC it then creates capture instance `dbo_orders_v2` with dbo_orders' role / filegroup / net-changes. Then the arch's optional `schema_change_hook`, then rows that use the column (only on that DB). The target's columns are polled. Restored in the teardown. Runs straight after profile 8, without a new variant warm-up (only the pre-profile one if the compute is `IDLE`), so it can include first-change-after-restore effects (see Warm-up) | `schema_change.outcome`: `propagated_automatically` / `propagated_with_manual_steps` / `column_added_no_values_yet` / `not_propagated_pipeline_ok` / `pipeline_broken`; `capture_instance_v2`, `mirrored_from`, `restore{steps, verify}` |
+| 8 | `coldstart` | 01 §4 items 1–5: (1) agent disconnects and the harness waits for `IDLE` with the apply engine running; (2) ≥3 raw cold starts (fresh connection + `SELECT 1` on suspended compute, from AWS); (3) end-to-end: a probe written while suspended, polled only after the commit; (4) scale up/down from the timeline in the steady and burst windows; (5) N/A if it never suspends. If it never suspends with the apply engine running (D3: each RTM batch boundary reconnects), the apply path is stopped so (2) can still be measured; this is labelled, and (3) is recorded as an explicit n/a with the reason, without a second `max_idle_wait_s` wait | `coldstart.suspendability`, `raw_cold_start_ms[]`, `e2e_cold_start[]`, `e2e{status: measured \| n/a, latency_ms \| reason}`, `scale_up_down` |
 
 **Quiesce, then reconcile** after every profile. The workload has already stopped. The probe agents are then
 told `probing: false` and must acknowledge it: the agent switches probing off under its write lock, so once the
@@ -265,7 +300,8 @@ acknowledged control sequence is seen, no new probe write can start. In-flight p
 `probe.drain_timeout_s`; any still pending are recorded as `timeout` (`profiles[].quiesce` has `drained_s`,
 `pending_at_stop`, `expired`). So **nothing writes to the source while the reconciler waits**, and every probe
 belongs to the profile that issued it. The reconciler waits until the cheap fingerprint (row count +
-`sum(op_seq|version)`) matches or `settle_timeout_s` passes, then compares per-row MD5 over a canonical string:
+`sum(op_seq|version)`) matches, or stops moving, or `settle_timeout_s` passes, then compares per-row MD5 over a
+canonical string:
 
 * values joined with U+001F; NULL → `n`, otherwise `v` + text
 * integers as digits; decimals as `CAST(x AS decimal(38,2))`
@@ -277,6 +313,25 @@ belongs to the profile that issued it. The reconciler waits until the cheap fing
 Mismatches are reported as missing, extra and different, with the differing columns for a sample. Columns only on
 one side (e.g. `loyalty_tier` that an engine did not propagate) are reported separately, and rows are compared
 over the common columns.
+
+* **Row facts and pre-existing rows.** For up to 100 mismatched rows per kind and table, the reconciler records
+  `tables[].rows[]`: the row's `run_id` (probe), its last write on each side (`source_last_write_utc` /
+  `target_last_write_utc`: probe `db_commit_utc`, orders `updated_utc`) and `written_by_run`. A row this run
+  never wrote is **pre-existing**: a probe row with another `run_id`, or an orders row below the workload's
+  touch floor (the lower of its first new id and the lowest id in its initial live set; logged as `touch_floor`
+  in workload.log's `init` line). `correctness.pre_existing` / `new` split the counts, and notes.md says
+  `clean except N pre-existing row(s)`. In G1, D4's three leftover smoke rows (`db_commit_utc` truncated to µs by
+  D4) were reported as MISMATCH in every profile; they're pre-existing now.
+* **When settling stops.** At once when the compare is clean (`stop_reason: clean`) or every remaining mismatch is
+  pre-existing (`pre_existing_only`); both are `settled: true`. A member whose mismatch set and target fingerprint
+  stay the same for `reconcile.stable_mismatch_s` (120 s; 0 = off) stops with `stop_reason: stable_mismatch`,
+  `settled: false` and `unsettled{reason, new, sample}`, instead of holding the whole group for
+  `settle_timeout_s` (G1: 905–918 s per profile for D4). `timeout` is the last resort.
+* **`outage.data_lost`** comes only from rows written in the outage window (outage start to restore command done)
+  that never arrived: this member's window probes that timed out and are still missing or different in the
+  profile's final reconcile, plus new (not pre-existing) mismatched rows whose last write is in the window or
+  can't be dated (a lost delete has no source row). Pre-existing rows and rows last written after the window
+  don't count. `data_lost_basis` has the window and every count.
 
 **Cost** (`sqllb-bench cost --arch <id> --config … --run <run_id>` re-collects later; billing lags by hours):
 
@@ -336,7 +391,9 @@ that order, so one ref works on the Mac (.env) and in ECS (Secrets Manager).
 | `warmup` | `{enabled: true, rows: 3, interval_s: 5, timeout_s: 600}`: probe rows written and waited for before the first measured profile of each variant; `enabled: false` turns it off |
 | `workload.*` | tick (50 ms → one txn per DB per tick), RNG seed, unicode notes |
 | `profiles.*` | durations / rates / sizes per profile (defaults = contract minimums) |
-| `reconcile.*` | settle timeout, poll, timestamp precision |
+| `reconcile.*` | settle timeout, poll, `stable_mismatch_s` (120: stop settling a member whose mismatch set doesn't change), timestamp precision |
+| `pre_profile_warmup` | `{enabled: true, rows: 1, timeout_s: 600, skip_profiles: []}`: warm an `IDLE` Lakebase compute before each profile (never coldstart) |
+| `run_estimate` | `{profiles_s: {}, start_s: 600, variant_setup_s: 600, per_profile_overhead_s: 240, collect_s: 300, teardown_s: 900, margin_s: 1800}`: the SSO guard's run-duration estimate and margin (lead member's in a group) |
 | `cost.*` | warehouse id, estimate prices, extra billing filters, AWS resources for the estimate |
 | `runner.kind` | `ecs` (default) or `local` |
 | `cloudflare.script/timeout_s` | Free-plan preflight script (default `<state>/tools/cloudflare/status.sh`) and its timeout (60 s); a group run uses the lead member's |
@@ -349,7 +406,8 @@ that order, so one ref works on the Mac (.env) and in ECS (Secrets Manager).
 | File | Content |
 |---|---|
 | `summary.json` | `arch, run_id, started_utc, ended_utc, capture, pollinginterval_s` (value in effect), `lakebase_project, harness_version` (git SHA), `rtt_ms{p50,p95,p99}`, `host` (Mac + Docker), `profiles[]`, `cost{window_hours, databricks_usd, aws_usd, method, per_hour_idle_usd, per_million_changes_usd, per_month_steady_usd}`. Also `status`, `variant`, `variant_spec`, `group`, `capture_agent`, `captured_by`, `capture_state` (start) and `capture_state_end`, `profiles_skipped`, `caveats`, `preflight` (incl. `preflight.cloudflare`), `cloudflare_end`, `lakebase_config`, `changes`, `changes_breakdown`, `warmup{rows, first_visible_ms, max_visible_ms, enabled, complete, rows_requested, interval_s, timeout_s, started_utc, ended_utc, elapsed_s, write_attempts_failed, probes[]}` (`{enabled: false}` when off) |
-| `profiles[]` entries | `name, n, latency_ms{p50,p95,p99,max}, throughput_rows_s, correctness{source_rows, target_rows, missing, extra, different, settled, settle_s, tables[]}, notes`, `latency_by_op`, `timeouts`, `cu{cu_min, cu_max, states, suspended_s}`, plus the profile-specific fields above |
+| `profiles[]` entries | `name, n, latency_ms{p50,p95,p99,max}, throughput_rows_s, correctness{source_rows, target_rows, missing, extra, different, settled, settle_s, stop_reason, clean, pre_existing, new, pre_existing_sample, unsettled, tables[]{…, rows[]}}, notes`, `latency_by_op`, `timeouts`, `cu{cu_min, cu_max, states, suspended_s}`, `pre_profile_state`, plus the profile-specific fields above |
+| derived / bookkeeping | `preflight.aws_session` (SSO guard), `latencies_csv{rows, duplicate_rows_dropped}`, `derived{via: run \| summarize \| "run (after failure)", harness_version}`, `notes_extra` (notes.md lines beyond the generated ones, kept by `summarize`) |
 | `latencies.csv` | `probe_id, profile, op, commit_est_utc, visible_utc, latency_ms` (contract columns first), then `op_seq, send_utc, ack_utc, db_commit_utc, write_rtt_ms, detect_poll_ms, status, cold, warmup` (`warmup=1`: a warm-up probe, profile `warmup`, never in a stat) |
 | `rtt.csv` | `ts_utc, rtt_ms, ok, phase, error` |
 | `cu_timeline.csv` | `ts_utc, current_state` (ACTIVE / IDLE = suspended / INIT / DEGRADED), `pending_state, min_cu, max_cu, suspend_timeout_s, last_active_time, cu_fields, error` |
@@ -370,6 +428,7 @@ CU-hours (billed as DBU) come from `system.billing.usage`.
 | Command | Purpose |
 |---|---|
 | `sqllb-bench set-polling-interval <s>` | `sys.sp_cdc_change_job` on `bench_cdc`, restarts the capture job (waits until it is running again), prints before/after; refuses while a run marker or a `*_WINDOW` exists |
+| `sqllb-bench summarize <run_dir> [--json]` | regenerate `summary.json` and `notes.md` from the dir's raw files (`latencies.csv`, `events.csv`, `cu_timeline.csv`, `rtt.csv`, `workload.log`) and the run's own records in `summary.json`, with the same code as a live run (`report.py`); idempotent. In a group it also reads the other members' `latencies.csv` of the same sub-run (sibling dirs) to tell this run's probe rows from older ones. Records written before row facts existed get post-hoc facts from the PK samples. Exact duplicate latency rows are dropped (agents before this fix recorded the e2e cold-start probe twice). Refuses a dir of the run that holds `RUN_IN_PROGRESS` |
 | `sqllb-bench validate-config <file>...` | load harness.yaml with the run's own loader; OK + warnings or every error (`--json`) |
 | `sqllb-bench config-schema [--format md\|json]` | field reference / JSON Schema generated from the models |
 | `sqllb-bench capture-state` | read-only: who captures `bench_cdc` now (CDC job vs Log Reader Agent), capture instances, CT, and the gate verdict |
