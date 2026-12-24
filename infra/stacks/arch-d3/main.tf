@@ -25,13 +25,15 @@ locals {
   # Databricks builds the driver command itself (first line of driver/stdout, CONF_DRIVER_JAVA_OPTS:
   # -Xlog:gc...:stdout, -XX:+PrintFlagsFinal, --add-opens, -XX:+UseParallelGC, -Xmx), and this value should be
   # added to it, not replace it. So the list holds only the additions; put any other driver flag here too.
-  # Caveat: JDK 21 refuses to start with two collectors selected ("Multiple garbage collectors selected",
-  # checked on Temurin 21.0.10 and Red Hat 21.0.13.1), so this works only if Databricks drops its own
-  # -XX:+UseParallelGC when it is given -XX:+UseG1GC. The live proof checks driver/stdout for that.
+  # -XX:-UseParallelGC: JDK 21 refuses to start with two collectors selected ("Multiple garbage collectors
+  # selected"; checked on Temurin 21.0.10 and Red Hat 21.0.13.1). Turning off Databricks' default
+  # -XX:+UseParallelGC before selecting G1 works whether or not Databricks drops its own flag, as long as its
+  # flag comes BEFORE these options on the final command line (the live proof checks the order).
   # The cluster policy pins the same value.
   driver_java_options = join(" ", [
     "-XX:ReservedCodeCacheSize=512m",
     "-XX:+UseCodeCacheFlushing",
+    "-XX:-UseParallelGC",
     "-XX:+UseG1GC",
     "-XX:+ExplicitGCInvokesConcurrent",
   ])

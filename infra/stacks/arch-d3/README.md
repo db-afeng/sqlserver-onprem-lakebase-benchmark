@@ -15,7 +15,7 @@ Prerequisites (outside this stack):
 | Grants for `sqllb-bench-sp` | `USE_SCHEMA`, `READ_VOLUME`/`WRITE_VOLUME` on both volumes (non-authoritative `databricks_grant`) |
 | Notebook `/Shared/sqllb-bench/d3/d3_rtm_stream` | from `archs/d3/notebooks/d3_rtm_stream.scala` (SP has `CAN_READ`) |
 | Cluster policy `sqllb-bench-d3-rtm` | pins the job cluster spec, including the driver node type and `spark.driver.extraJavaOptions`; the SP has `CAN_USE` (it has no `allow-cluster-create` entitlement) |
-| Job `sqllb-bench-d3-rtm` | one notebook task on a job cluster (DBR 18 LTS, 1 x c6i.xlarge + m6i.xlarge driver, dedicated, no Photon / autoscaling / spot, RTM conf, `spark.driver.extraJavaOptions=-XX:ReservedCodeCacheSize=512m -XX:+UseCodeCacheFlushing -XX:+UseG1GC -XX:+ExplicitGCInvokesConcurrent`, tags `project`/`architecture=d3`, cluster logs to `ops/cluster-logs`, where the driver's GC log is in `<cluster_id>/driver/stdout`), `run_as` = `sqllb-bench-sp`, job parameters = notebook widgets, no schedule |
+| Job `sqllb-bench-d3-rtm` | one notebook task on a job cluster (DBR 18 LTS, 1 x c6i.xlarge + m6i.xlarge driver, dedicated, no Photon / autoscaling / spot, RTM conf, `spark.driver.extraJavaOptions=-XX:ReservedCodeCacheSize=512m -XX:+UseCodeCacheFlushing -XX:-UseParallelGC -XX:+UseG1GC -XX:+ExplicitGCInvokesConcurrent`, tags `project`/`architecture=d3`, cluster logs to `ops/cluster-logs`, where the driver's GC log is in `<cluster_id>/driver/stdout`), `run_as` = `sqllb-bench-sp`, job parameters = notebook widgets, no schedule |
 
 ```sh
 cd infra/stacks/arch-d3 && terraform init
