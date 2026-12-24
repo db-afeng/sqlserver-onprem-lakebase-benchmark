@@ -1,0 +1,58 @@
+{
+  "c0001-warmup": {
+    "action": "warmup",
+    "complete": true,
+    "elapsed_s": 14.042,
+    "ended_utc": "2026-12-24T07:38:59.905141Z",
+    "error": null,
+    "finished_utc": "2026-12-24T07:38:59.905161Z",
+    "first_visible_ms": 1537.101,
+    "id": "c0001-warmup",
+    "interval_s": 5.0,
+    "max_visible_ms": 2151.841,
+    "ok": true,
+    "probes": [
+      {
+        "commit_est_utc": "2026-12-24T07:38:47.336242Z",
+        "latency_ms": 1537.101,
+        "probe_id": 1798097880000000,
+        "status": "ok",
+        "visible_utc": "2026-12-24T07:38:48.873343Z"
+      },
+      {
+        "commit_est_utc": "2026-12-24T07:38:52.518940Z",
+        "latency_ms": 1114.629,
+        "probe_id": 1798097880000001,
+        "status": "ok",
+        "visible_utc": "2026-12-24T07:38:53.633569Z"
+      },
+      {
+        "commit_est_utc": "2026-12-24T07:38:57.751550Z",
+        "latency_ms": 2151.841,
+        "probe_id": 1798097880000002,
+        "status": "ok",
+        "visible_utc": "2026-12-24T07:38:59.903392Z"
+      }
+    ],
+    "received_utc": "2026-12-24T07:38:45.863330Z",
+    "rows": 3,
+    "rows_requested": 3,
+    "started_utc": "2026-12-24T07:38:45.863400Z",
+    "timeout_s": 600.0,
+    "write_attempts_failed": 0,
+    "write_errors": []
+  },
+  "c0002-raw_coldstart": {
+    "action": "raw_coldstart",
+    "attempts": 1,
+    "connect_ms": 1206.386,
+    "errors": [],
+    "finished_utc": "2026-12-24T08:25:56.568290Z",
+    "first_query_ms": 6.6,
+    "id": "c0002-raw_coldstart",
+    "ok": true,
+    "received_utc": "2026-12-24T08:25:55.354998Z",
+    "started_utc": "2026-12-24T08:25:55.355062Z",
+    "total_ms": 1212.99
+  }
+}

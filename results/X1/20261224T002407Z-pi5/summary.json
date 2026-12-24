@@ -1,0 +1,1531 @@
+{
+  "arch": "X1",
+  "run_id": "20261224T002407Z-pi5",
+  "status": "complete",
+  "started_utc": "2026-12-24T00:50:01.431732Z",
+  "ended_utc": "2026-12-24T04:32:18.899901Z",
+  "capture": "cdc",
+  "capture_agent": "cdc_capture_job",
+  "captured_by": "cdc_capture_job",
+  "pollinginterval_s": 5,
+  "variant": "pi5",
+  "variant_spec": {
+    "description": "CDC capture job pollinginterval 5 s (default)",
+    "pollinginterval_s": 5,
+    "env": {},
+    "commands": [],
+    "reset_commands": []
+  },
+  "variants_declared": [
+    "pi5",
+    "pi1"
+  ],
+  "group": {
+    "name": "G1",
+    "members": [
+      "d3",
+      "d4",
+      "x1"
+    ],
+    "shared": [
+      "CAPTURE-MSK"
+    ]
+  },
+  "lakebase_project": "sqllb-x1",
+  "lakebase_config": {
+    "endpoint": "projects/sqllb-x1/branches/production/endpoints/primary",
+    "min_cu": 2.0,
+    "max_cu": 16.0,
+    "suspend_timeout_s": 300.0,
+    "check": "ok"
+  },
+  "harness_version": "878dabad34522221a6c11031cd949ce19caa0b62",
+  "probe_runner": "ecs",
+  "rtt_ms": {
+    "p50": 167.016,
+    "p95": 178.353,
+    "p99": 196.964
+  },
+  "host": {
+    "os": "macOS-26.7.3-arm64-arm-64bit",
+    "python": "3.12.9",
+    "model": "Mac16,5",
+    "cpu": "Apple M4 Max",
+    "cpu_cores": "16",
+    "memory_gb": 64.0,
+    "docker": {
+      "server_version": "29.10.2",
+      "ncpu": 16,
+      "mem_gb": 7.7,
+      "os": "Docker Desktop",
+      "arch": "aarch64"
+    }
+  },
+  "preflight": {
+    "agent_state": "READY",
+    "rtt_samples_ok": 6,
+    "rtt_last_ms": 164.161759,
+    "sqlserver_select1": true,
+    "lakebase_query": true,
+    "cloudflare": {
+      "checked": true,
+      "verdict": "pass",
+      "ok": true,
+      "billing": "free",
+      "measured_utc": "2026-12-24T00:24:08Z",
+      "rc": 0,
+      "failing_checks": [],
+      "error": null,
+      "warning": null,
+      "script": "/Users/alex.feng/Documents/db-projects/sqllb-bench-state/tools/cloudflare/status.sh",
+      "tool": {
+        "manifest": true,
+        "installed_utc": "2026-12-23T11:57:27Z",
+        "source": "/Users/alex.feng/Documents/db-projects/sqllb-bench-worktrees/cloudflare-plan-check",
+        "source_commit": "2c408ff850647ed7de512f22c0315ea40a242ea8",
+        "uncommitted_changes": false,
+        "script_matches_manifest": true
+      },
+      "elapsed_s": 8.45,
+      "archive": "cloudflare_plan.json"
+    }
+  },
+  "capture_state": {
+    "checked_utc": "2026-12-24T00:50:03.258074Z",
+    "databases": [
+      {
+        "name": "bench_cdc",
+        "is_published": false,
+        "is_merge_published": false,
+        "is_subscribed": false,
+        "is_distributor": false,
+        "is_cdc_enabled": true,
+        "recovery_model_desc": "FULL"
+      },
+      {
+        "name": "bench_ct",
+        "is_published": false,
+        "is_merge_published": false,
+        "is_subscribed": false,
+        "is_distributor": false,
+        "is_cdc_enabled": false,
+        "recovery_model_desc": "SIMPLE"
+      }
+    ],
+    "cdc_jobs": [
+      {
+        "job_type": "capture",
+        "pollinginterval": 5,
+        "continuous": true,
+        "maxtrans": 500,
+        "maxscans": 10,
+        "retention": 0,
+        "threshold": 0
+      },
+      {
+        "job_type": "cleanup",
+        "pollinginterval": 0,
+        "continuous": false,
+        "maxtrans": 0,
+        "maxscans": 0,
+        "retention": 4320,
+        "threshold": 5000
+      }
+    ],
+    "capture_job": [
+      {
+        "name": "cdc.bench_cdc_capture",
+        "enabled": 1,
+        "running": 1
+      }
+    ],
+    "replication": {
+      "distribution_db_exists": 0,
+      "distributor_exists": 0
+    },
+    "publications": [],
+    "log_reader_jobs": [],
+    "capture_instances": [
+      {
+        "capture_instance": "dbo_orders",
+        "role_name": "cdc_reader",
+        "filegroup_name": null,
+        "supports_net_changes": true,
+        "index_name": "PK_orders",
+        "start_lsn": "0x0000002B000004C00054"
+      }
+    ],
+    "columns": {
+      "bench_cdc": [
+        "order_id",
+        "customer_id",
+        "status",
+        "amount",
+        "note",
+        "version",
+        "updated_utc"
+      ],
+      "bench_ct": [
+        "order_id",
+        "customer_id",
+        "status",
+        "amount",
+        "note",
+        "version",
+        "updated_utc"
+      ]
+    },
+    "change_tracking": [
+      {
+        "name": "bench_ct",
+        "is_auto_cleanup_on": 1,
+        "retention_period": 2,
+        "retention_period_units_desc": "DAYS"
+      }
+    ],
+    "captured_by": "cdc_capture_job"
+  },
+  "warmup": {
+    "rows": 3,
+    "first_visible_ms": 3412.917,
+    "max_visible_ms": 3412.917,
+    "enabled": true,
+    "complete": true,
+    "rows_requested": 3,
+    "interval_s": 5.0,
+    "timeout_s": 600.0,
+    "started_utc": "2026-12-24T00:51:04.489142Z",
+    "ended_utc": "2026-12-24T00:51:19.644543Z",
+    "elapsed_s": 15.155,
+    "write_attempts_failed": 0,
+    "probes": [
+      {
+        "commit_est_utc": "2026-12-24T00:51:05.982440Z",
+        "latency_ms": 3412.917,
+        "probe_id": 1798073429200000,
+        "status": "ok",
+        "visible_utc": "2026-12-24T00:51:09.395357Z"
+      },
+      {
+        "commit_est_utc": "2026-12-24T00:51:11.211974Z",
+        "latency_ms": 3412.54,
+        "probe_id": 1798073429200001,
+        "status": "ok",
+        "visible_utc": "2026-12-24T00:51:14.624514Z"
+      },
+      {
+        "commit_est_utc": "2026-12-24T00:51:16.444318Z",
+        "latency_ms": 3195.006,
+        "probe_id": 1798073429200002,
+        "status": "ok",
+        "visible_utc": "2026-12-24T00:51:19.639324Z"
+      }
+    ]
+  },
+  "shared_source_lock": {
+    "acquired_utc": "2026-12-24T00:24:16.409065Z",
+    "waited_s": 0.0,
+    "checks": 1,
+    "released_and_retried": 0,
+    "windows_seen": []
+  },
+  "profiles": [
+    {
+      "name": "idle",
+      "started_utc": "2026-12-24T00:51:29.761985Z",
+      "ended_utc": "2026-12-24T01:01:29.761917Z",
+      "throughput_rows_s": 0.0,
+      "notes": "1 probe/s for 600s, no workload",
+      "captured_by": "cdc_capture_job",
+      "capture_checked_utc": "2026-12-24T00:51:27.532106Z",
+      "quiesce": {
+        "drained_s": 7.62,
+        "pending_at_stop": 3,
+        "expired": 0,
+        "probe_writes_so_far": 604
+      },
+      "correctness": {
+        "source_rows": 63,
+        "target_rows": 63,
+        "missing": 0,
+        "extra": 0,
+        "different": 0,
+        "settled": true,
+        "settle_s": 0.0,
+        "tables": [
+          {
+            "table": "probe",
+            "source_rows": 55,
+            "target_rows": 55,
+            "missing": 0,
+            "extra": 0,
+            "different": 0,
+            "columns": [
+              "probe_id",
+              "run_id",
+              "op_seq",
+              "client_sent_utc",
+              "db_commit_utc",
+              "payload"
+            ],
+            "columns_missing_in_target": [],
+            "columns_extra_in_target": [],
+            "missing_sample": [],
+            "extra_sample": [],
+            "different_sample": [],
+            "different_detail": []
+          },
+          {
+            "table": "orders",
+            "source_rows": 8,
+            "target_rows": 8,
+            "missing": 0,
+            "extra": 0,
+            "different": 0,
+            "columns": [
+              "order_id",
+              "customer_id",
+              "status",
+              "amount",
+              "note",
+              "version",
+              "updated_utc"
+            ],
+            "columns_missing_in_target": [],
+            "columns_extra_in_target": [],
+            "missing_sample": [],
+            "extra_sample": [],
+            "different_sample": [],
+            "different_detail": []
+          }
+        ]
+      },
+      "n": 604,
+      "latency_ms": {
+        "p50": 3554.619,
+        "p95": 5823.066,
+        "p99": 6187.706,
+        "max": 6375.657
+      },
+      "latency_by_op": {
+        "insert": {
+          "n": 205,
+          "p50": 3575.92,
+          "p95": 5816.915,
+          "p99": 6161.776,
+          "max": 6375.657
+        },
+        "update": {
+          "n": 199,
+          "p50": 3532.148,
+          "p95": 5830.98,
+          "p99": 6198.541,
+          "max": 6321.13
+        },
+        "delete": {
+          "n": 200,
+          "p50": 3558.73,
+          "p95": 5813.893,
+          "p99": 6097.023,
+          "max": 6191.818
+        }
+      },
+      "timeouts": 0,
+      "write_errors": 0,
+      "db_commit_minus_commit_est_ms": {
+        "p50": -92.238,
+        "min": -103.045,
+        "max": -70.062
+      },
+      "cu": {
+        "samples": 113,
+        "states": [
+          "ACTIVE"
+        ],
+        "cu_min": 2.0,
+        "cu_max": 16.0,
+        "cu_basis": "configured autoscaling limits (API exposes no instantaneous CU)",
+        "suspended_s": 0.0
+      }
+    },
+    {
+      "name": "steady",
+      "started_utc": "2026-12-24T01:16:57.609776Z",
+      "ended_utc": "2026-12-24T01:37:01.800505Z",
+      "throughput_rows_s": 549.98,
+      "phases": [
+        {
+          "name": "steady_100",
+          "throughput_rows_s": 100.0,
+          "workload": {
+            "label": "steady_100",
+            "target_rows_s": 100.0,
+            "achieved_rows_s": 100.0,
+            "rate_accuracy_pct": 100.0,
+            "duration_s": 600.01,
+            "ops": 60000,
+            "inserts": 36070,
+            "updates": 17970,
+            "deletes": 5960,
+            "txns": 11998,
+            "txn_ms_p50": 6.996,
+            "txn_ms_p99": 16.247,
+            "started_utc": "2026-12-24T01:16:58.998875Z",
+            "ended_utc": "2026-12-24T01:26:59.019745Z"
+          },
+          "n": 603,
+          "latency_ms": {
+            "p50": 3728.799,
+            "p95": 5988.454,
+            "p99": 6230.96,
+            "max": 6563.516
+          }
+        },
+        {
+          "name": "steady_1000",
+          "throughput_rows_s": 999.96,
+          "workload": {
+            "label": "steady_1000",
+            "target_rows_s": 1000.0,
+            "achieved_rows_s": 999.96,
+            "rate_accuracy_pct": 100.0,
+            "duration_s": 600.02,
+            "ops": 600000,
+            "inserts": 359795,
+            "updates": 180232,
+            "deletes": 59973,
+            "txns": 11948,
+            "txn_ms_p50": 13.869,
+            "txn_ms_p99": 26.522,
+            "started_utc": "2026-12-24T01:27:01.745384Z",
+            "ended_utc": "2026-12-24T01:37:01.778803Z"
+          },
+          "n": 603,
+          "latency_ms": {
+            "p50": 4132.028,
+            "p95": 6159.123,
+            "p99": 6438.554,
+            "max": 6722.665
+          }
+        }
+      ],
+      "notes": "mixed I/U/D 60/30/10",
+      "captured_by": "cdc_capture_job",
+      "capture_checked_utc": "2026-12-24T01:16:57.601148Z",
+      "quiesce": {
+        "drained_s": 2.69,
+        "pending_at_stop": 4,
+        "expired": 0,
+        "probe_writes_so_far": 1810
+      },
+      "correctness": {
+        "source_rows": 330080,
+        "target_rows": 330080,
+        "missing": 0,
+        "extra": 0,
+        "different": 0,
+        "settled": true,
+        "settle_s": 0.0,
+        "tables": [
+          {
+            "table": "probe",
+            "source_rows": 140,
+            "target_rows": 140,
+            "missing": 0,
+            "extra": 0,
+            "different": 0,
+            "columns": [
+              "probe_id",
+              "run_id",
+              "op_seq",
+              "client_sent_utc",
+              "db_commit_utc",
+              "payload"
+            ],
+            "columns_missing_in_target": [],
+            "columns_extra_in_target": [],
+            "missing_sample": [],
+            "extra_sample": [],
+            "different_sample": [],
+            "different_detail": []
+          },
+          {
+            "table": "orders",
+            "source_rows": 329940,
+            "target_rows": 329940,
+            "missing": 0,
+            "extra": 0,
+            "different": 0,
+            "columns": [
+              "order_id",
+              "customer_id",
+              "status",
+              "amount",
+              "note",
+              "version",
+              "updated_utc"
+            ],
+            "columns_missing_in_target": [],
+            "columns_extra_in_target": [],
+            "missing_sample": [],
+            "extra_sample": [],
+            "different_sample": [],
+            "different_detail": []
+          }
+        ]
+      },
+      "n": 1206,
+      "latency_ms": {
+        "p50": 3929.255,
+        "p95": 6073.38,
+        "p99": 6369.016,
+        "max": 6722.665
+      },
+      "latency_by_op": {
+        "insert": {
+          "n": 402,
+          "p50": 3978.123,
+          "p95": 6047.006,
+          "p99": 6319.313,
+          "max": 6470.834
+        },
+        "update": {
+          "n": 402,
+          "p50": 3919.345,
+          "p95": 6079.831,
+          "p99": 6406.907,
+          "max": 6615.99
+        },
+        "delete": {
+          "n": 402,
+          "p50": 3911.773,
+          "p95": 6079.389,
+          "p99": 6359.426,
+          "max": 6722.665
+        }
+      },
+      "timeouts": 0,
+      "write_errors": 0,
+      "db_commit_minus_commit_est_ms": {
+        "p50": -27.099,
+        "min": -69.262,
+        "max": 16.735
+      },
+      "cu": {
+        "samples": 227,
+        "states": [
+          "ACTIVE",
+          "IDLE"
+        ],
+        "cu_min": 2.0,
+        "cu_max": 16.0,
+        "cu_basis": "configured autoscaling limits (API exposes no instantaneous CU)",
+        "suspended_s": 5.3
+      }
+    },
+    {
+      "name": "burst",
+      "started_utc": "2026-12-24T01:52:59.512012Z",
+      "ended_utc": "2026-12-24T01:54:11.791333Z",
+      "throughput_rows_s": 3164.6,
+      "burst": {
+        "rows": 50000,
+        "order_id_range": [
+          9500179801767667,
+          9500179801817666
+        ],
+        "commit_ack_utc": "2026-12-24T01:53:03.672515Z",
+        "first_visible_utc": "2026-12-24T01:53:13.431635Z",
+        "last_visible_utc": "2026-12-24T01:53:19.472581Z",
+        "time_to_first_visible_s": 9.759,
+        "time_to_last_visible_s": 15.8,
+        "txn_ms": {
+          "bench_cdc": 236.4,
+          "bench_ct": 418.1
+        },
+        "watch": {
+          "action": "watch_count",
+          "errors": 0,
+          "final_count": 50000,
+          "finished_utc": "2026-12-24T01:53:19.479605Z",
+          "first_change_utc": "2026-12-24T01:53:13.431635Z",
+          "id": "c0002-watch_count",
+          "initial_count": 0,
+          "ok": true,
+          "polls": 167,
+          "received_utc": "2026-12-24T01:53:01.717859Z",
+          "satisfied": true,
+          "satisfied_on_first_poll": false,
+          "satisfied_utc": "2026-12-24T01:53:19.472581Z",
+          "started_utc": "2026-12-24T01:53:01.717900Z"
+        }
+      },
+      "notes": "50000 rows in one transaction per DB",
+      "captured_by": "cdc_capture_job",
+      "capture_checked_utc": "2026-12-24T01:52:57.989806Z",
+      "quiesce": {
+        "drained_s": 0.24,
+        "pending_at_stop": 0,
+        "expired": 0,
+        "probe_writes_so_far": 1886
+      },
+      "correctness": {
+        "source_rows": 380088,
+        "target_rows": 380088,
+        "missing": 0,
+        "extra": 0,
+        "different": 0,
+        "settled": true,
+        "settle_s": 0.0,
+        "tables": [
+          {
+            "table": "probe",
+            "source_rows": 148,
+            "target_rows": 148,
+            "missing": 0,
+            "extra": 0,
+            "different": 0,
+            "columns": [
+              "probe_id",
+              "run_id",
+              "op_seq",
+              "client_sent_utc",
+              "db_commit_utc",
+              "payload"
+            ],
+            "columns_missing_in_target": [],
+            "columns_extra_in_target": [],
+            "missing_sample": [],
+            "extra_sample": [],
+            "different_sample": [],
+            "different_detail": []
+          },
+          {
+            "table": "orders",
+            "source_rows": 379940,
+            "target_rows": 379940,
+            "missing": 0,
+            "extra": 0,
+            "different": 0,
+            "columns": [
+              "order_id",
+              "customer_id",
+              "status",
+              "amount",
+              "note",
+              "version",
+              "updated_utc"
+            ],
+            "columns_missing_in_target": [],
+            "columns_extra_in_target": [],
+            "missing_sample": [],
+            "extra_sample": [],
+            "different_sample": [],
+            "different_detail": []
+          }
+        ]
+      },
+      "n": 76,
+      "latency_ms": {
+        "p50": 3875.148,
+        "p95": 11238.447,
+        "p99": 12961.213,
+        "max": 13711.018
+      },
+      "latency_by_op": {
+        "insert": {
+          "n": 30,
+          "p50": 4200.467,
+          "p95": 10977.718,
+          "p99": 11972.345,
+          "max": 12078.357
+        },
+        "update": {
+          "n": 24,
+          "p50": 3399.198,
+          "p95": 11024.996,
+          "p99": 13105.96,
+          "max": 13711.018
+        },
+        "delete": {
+          "n": 22,
+          "p50": 3623.748,
+          "p95": 9503.701,
+          "p99": 12081.936,
+          "max": 12711.278
+        }
+      },
+      "timeouts": 0,
+      "write_errors": 0,
+      "db_commit_minus_commit_est_ms": {
+        "p50": -78.068,
+        "min": -86.373,
+        "max": -72.831
+      },
+      "cu": {
+        "samples": 13,
+        "states": [
+          "ACTIVE"
+        ],
+        "cu_min": 2.0,
+        "cu_max": 16.0,
+        "cu_basis": "configured autoscaling limits (API exposes no instantaneous CU)",
+        "suspended_s": 0.0
+      }
+    },
+    {
+      "name": "hot_row",
+      "started_utc": "2026-12-24T02:09:51.009092Z",
+      "ended_utc": "2026-12-24T02:14:51.124134Z",
+      "throughput_rows_s": 199.99,
+      "hot_row": {
+        "rows": 10,
+        "order_ids": [
+          9500179801817667,
+          9500179801817668,
+          9500179801817669,
+          9500179801817670,
+          9500179801817671,
+          9500179801817672,
+          9500179801817673,
+          9500179801817674,
+          9500179801817675,
+          9500179801817676
+        ],
+        "updates": 60000,
+        "workload": {
+          "label": "hot_row",
+          "target_rows_s": 200,
+          "achieved_rows_s": 199.99,
+          "rate_accuracy_pct": 99.99,
+          "duration_s": 300.02,
+          "ops": 60000,
+          "inserts": 0,
+          "updates": 60000,
+          "deletes": 0,
+          "txns": 5998,
+          "txn_ms_p50": 7.974,
+          "txn_ms_p99": 20.476,
+          "started_utc": "2026-12-24T02:09:51.039850Z",
+          "ended_utc": "2026-12-24T02:14:51.121233Z"
+        }
+      },
+      "notes": "200 updates/s over 10 rows; final-state correctness is the key result",
+      "captured_by": "cdc_capture_job",
+      "capture_checked_utc": "2026-12-24T02:09:49.559397Z",
+      "quiesce": {
+        "drained_s": 5.95,
+        "pending_at_stop": 4,
+        "expired": 0,
+        "probe_writes_so_far": 2189
+      },
+      "correctness": {
+        "source_rows": 380097,
+        "target_rows": 380097,
+        "missing": 0,
+        "extra": 0,
+        "different": 0,
+        "settled": true,
+        "settle_s": 0.0,
+        "tables": [
+          {
+            "table": "probe",
+            "source_rows": 147,
+            "target_rows": 147,
+            "missing": 0,
+            "extra": 0,
+            "different": 0,
+            "columns": [
+              "probe_id",
+              "run_id",
+              "op_seq",
+              "client_sent_utc",
+              "db_commit_utc",
+              "payload"
+            ],
+            "columns_missing_in_target": [],
+            "columns_extra_in_target": [],
+            "missing_sample": [],
+            "extra_sample": [],
+            "different_sample": [],
+            "different_detail": []
+          },
+          {
+            "table": "orders",
+            "source_rows": 379950,
+            "target_rows": 379950,
+            "missing": 0,
+            "extra": 0,
+            "different": 0,
+            "columns": [
+              "order_id",
+              "customer_id",
+              "status",
+              "amount",
+              "note",
+              "version",
+              "updated_utc"
+            ],
+            "columns_missing_in_target": [],
+            "columns_extra_in_target": [],
+            "missing_sample": [],
+            "extra_sample": [],
+            "different_sample": [],
+            "different_detail": []
+          }
+        ]
+      },
+      "n": 303,
+      "latency_ms": {
+        "p50": 3732.188,
+        "p95": 6006.96,
+        "p99": 6271.587,
+        "max": 6429.037
+      },
+      "latency_by_op": {
+        "insert": {
+          "n": 101,
+          "p50": 3658.827,
+          "p95": 6010.534,
+          "p99": 6216.949,
+          "max": 6429.037
+        },
+        "update": {
+          "n": 101,
+          "p50": 3732.188,
+          "p95": 6053.375,
+          "p99": 6272.077,
+          "max": 6390.941
+        },
+        "delete": {
+          "n": 101,
+          "p50": 3799.615,
+          "p95": 5970.027,
+          "p99": 6247.562,
+          "max": 6303.346
+        }
+      },
+      "timeouts": 0,
+      "write_errors": 0,
+      "db_commit_minus_commit_est_ms": {
+        "p50": -84.528,
+        "min": -132.776,
+        "max": -20.827
+      },
+      "cu": {
+        "samples": 56,
+        "states": [
+          "ACTIVE"
+        ],
+        "cu_min": 2.0,
+        "cu_max": 16.0,
+        "cu_basis": "configured autoscaling limits (API exposes no instantaneous CU)",
+        "suspended_s": 0.0
+      }
+    },
+    {
+      "name": "deletes",
+      "started_utc": "2026-12-24T02:30:41.748278Z",
+      "ended_utc": "2026-12-24T02:32:19.529634Z",
+      "throughput_rows_s": 1049.9,
+      "deletes": {
+        "rows": 10000,
+        "batch": 1000,
+        "order_id_range": [
+          9500179801817677,
+          9500179801827676
+        ],
+        "lo": 9500179801817677,
+        "hi": 9500179801827676,
+        "txns": 10,
+        "first_send_utc": "2026-12-24T02:31:02.980141Z",
+        "last_ack_utc": "2026-12-24T02:31:03.063204Z",
+        "elapsed_s": 0.083,
+        "last_delete_visible_utc": "2026-12-24T02:31:12.504807Z",
+        "time_to_last_delete_s": 9.442,
+        "watch": {
+          "action": "watch_count",
+          "errors": 0,
+          "final_count": 0,
+          "finished_utc": "2026-12-24T02:31:12.507113Z",
+          "first_change_utc": "2026-12-24T02:31:09.111231Z",
+          "id": "c0004-watch_count",
+          "initial_count": 10000,
+          "ok": true,
+          "polls": 95,
+          "received_utc": "2026-12-24T02:31:02.143471Z",
+          "satisfied": true,
+          "satisfied_on_first_poll": false,
+          "satisfied_utc": "2026-12-24T02:31:12.504807Z",
+          "started_utc": "2026-12-24T02:31:02.143494Z"
+        }
+      },
+      "notes": "10000 deletes in 10 transactions",
+      "captured_by": "cdc_capture_job",
+      "capture_checked_utc": "2026-12-24T02:30:40.346841Z",
+      "quiesce": {
+        "drained_s": 3.47,
+        "pending_at_stop": 4,
+        "expired": 0,
+        "probe_writes_so_far": 2289
+      },
+      "correctness": {
+        "source_rows": 380096,
+        "target_rows": 380096,
+        "missing": 0,
+        "extra": 0,
+        "different": 0,
+        "settled": true,
+        "settle_s": 0.0,
+        "tables": [
+          {
+            "table": "probe",
+            "source_rows": 146,
+            "target_rows": 146,
+            "missing": 0,
+            "extra": 0,
+            "different": 0,
+            "columns": [
+              "probe_id",
+              "run_id",
+              "op_seq",
+              "client_sent_utc",
+              "db_commit_utc",
+              "payload"
+            ],
+            "columns_missing_in_target": [],
+            "columns_extra_in_target": [],
+            "missing_sample": [],
+            "extra_sample": [],
+            "different_sample": [],
+            "different_detail": []
+          },
+          {
+            "table": "orders",
+            "source_rows": 379950,
+            "target_rows": 379950,
+            "missing": 0,
+            "extra": 0,
+            "different": 0,
+            "columns": [
+              "order_id",
+              "customer_id",
+              "status",
+              "amount",
+              "note",
+              "version",
+              "updated_utc"
+            ],
+            "columns_missing_in_target": [],
+            "columns_extra_in_target": [],
+            "missing_sample": [],
+            "extra_sample": [],
+            "different_sample": [],
+            "different_detail": []
+          }
+        ]
+      },
+      "n": 100,
+      "latency_ms": {
+        "p50": 3896.41,
+        "p95": 9564.928,
+        "p99": 13523.004,
+        "max": 14508.416
+      },
+      "latency_by_op": {
+        "insert": {
+          "n": 33,
+          "p50": 4028.304,
+          "p95": 8713.389,
+          "p99": 12553.615,
+          "max": 13513.05
+        },
+        "update": {
+          "n": 33,
+          "p50": 3857.463,
+          "p95": 7814.276,
+          "p99": 11550.69,
+          "max": 12508.693
+        },
+        "delete": {
+          "n": 34,
+          "p50": 3942.244,
+          "p95": 9564.024,
+          "p99": 13520.484,
+          "max": 14508.416
+        }
+      },
+      "timeouts": 0,
+      "write_errors": 0,
+      "db_commit_minus_commit_est_ms": {
+        "p50": -13.493,
+        "min": -25.713,
+        "max": -2.748
+      },
+      "cu": {
+        "samples": 19,
+        "states": [
+          "ACTIVE"
+        ],
+        "cu_min": 2.0,
+        "cu_max": 16.0,
+        "cu_basis": "configured autoscaling limits (API exposes no instantaneous CU)",
+        "suspended_s": 0.0
+      }
+    },
+    {
+      "name": "outage",
+      "started_utc": "2026-12-24T02:48:05.752918Z",
+      "ended_utc": "2026-12-24T03:05:11.049562Z",
+      "throughput_rows_s": 100.0,
+      "outage": {
+        "outage_start_utc": "2026-12-24T02:49:06.180139Z",
+        "outage_cmd_done_utc": "2026-12-24T02:49:17.287713Z",
+        "restore_utc": "2026-12-24T02:59:21.747095Z",
+        "restore_cmd_done_utc": "2026-12-24T03:00:10.733215Z",
+        "outage_s": 600,
+        "control_output": {
+          "stop": "\n2026-12-24T02:49:08Z x1 control: scaling sqllb-bench-x1-sink to 0 (consumer group connect-sqllb-x1-jdbc-sink keeps the offsets)\n2026-12-24T02:49:17Z x1 control: sink stopped after 11 s\n",
+          "start": "\n2026-12-24T02:59:23Z x1 control: scaling sqllb-bench-x1-sink to 1\n2026-12-24T03:00:10Z x1 control: sink running after 49 s: task e337fbdb07234a069ae99dfcf1eab215 {\"connector\":\"RUNNING\",\"tasks\":[{\"id\":0,\"state\":\"RUNNING\"},{\"id\":1,\"state\":\"RUNNING\"},{\"id\":2,\"state\":\"RUNNING\"},{\"id\":3,\"state\":\"RUNNING\"}]}\n"
+        },
+        "workload": {
+          "label": "outage",
+          "target_rows_s": 100,
+          "achieved_rows_s": 100.0,
+          "rate_accuracy_pct": 100.0,
+          "duration_s": 1025.27,
+          "ops": 102525,
+          "inserts": 61581,
+          "updates": 30807,
+          "deletes": 10137,
+          "txns": 20498,
+          "txn_ms_p50": 7.156,
+          "txn_ms_p99": 18.32,
+          "started_utc": "2026-12-24T02:48:05.753026Z",
+          "ended_utc": "2026-12-24T03:05:11.009283Z"
+        },
+        "catchup_s": 43.715,
+        "last_backlog_probe_visible_utc": "2026-12-24T03:00:05.462209Z",
+        "probes_before_restore": 676,
+        "probes_timed_out": 0,
+        "data_lost": false
+      },
+      "notes": "apply path cut for 600s under 100 rows/s; catch-up = last pre-restore probe visible minus restore time",
+      "captured_by": "cdc_capture_job",
+      "capture_checked_utc": "2026-12-24T02:48:04.351952Z",
+      "quiesce": {
+        "drained_s": 7.65,
+        "pending_at_stop": 3,
+        "expired": 0,
+        "probe_writes_so_far": 3317
+      },
+      "correctness": {
+        "source_rows": 433267,
+        "target_rows": 433267,
+        "missing": 0,
+        "extra": 0,
+        "different": 0,
+        "settled": true,
+        "settle_s": 0.0,
+        "tables": [
+          {
+            "table": "probe",
+            "source_rows": 1873,
+            "target_rows": 1873,
+            "missing": 0,
+            "extra": 0,
+            "different": 0,
+            "columns": [
+              "probe_id",
+              "run_id",
+              "op_seq",
+              "client_sent_utc",
+              "db_commit_utc",
+              "payload"
+            ],
+            "columns_missing_in_target": [],
+            "columns_extra_in_target": [],
+            "missing_sample": [],
+            "extra_sample": [],
+            "different_sample": [],
+            "different_detail": []
+          },
+          {
+            "table": "orders",
+            "source_rows": 431394,
+            "target_rows": 431394,
+            "missing": 0,
+            "extra": 0,
+            "different": 0,
+            "columns": [
+              "order_id",
+              "customer_id",
+              "status",
+              "amount",
+              "note",
+              "version",
+              "updated_utc"
+            ],
+            "columns_missing_in_target": [],
+            "columns_extra_in_target": [],
+            "missing_sample": [],
+            "extra_sample": [],
+            "different_sample": [],
+            "different_detail": []
+          }
+        ]
+      },
+      "n": 1028,
+      "latency_ms": {
+        "p50": 140903.057,
+        "p95": 599557.208,
+        "p99": 640641.388,
+        "max": 650907.182
+      },
+      "latency_by_op": {
+        "insert": {
+          "n": 764,
+          "p50": 259203.412,
+          "p95": 599756.02,
+          "p99": 630281.0,
+          "max": 648911.016
+        },
+        "update": {
+          "n": 133,
+          "p50": 3879.693,
+          "p95": 256913.044,
+          "p99": 646944.491,
+          "max": 650907.182
+        },
+        "delete": {
+          "n": 131,
+          "p50": 3704.595,
+          "p95": 6325.752,
+          "p99": 646010.623,
+          "max": 649912.186
+        }
+      },
+      "timeouts": 0,
+      "write_errors": 0,
+      "db_commit_minus_commit_est_ms": {
+        "p50": -85.321,
+        "min": -103.606,
+        "max": -53.589
+      },
+      "cu": {
+        "samples": 192,
+        "states": [
+          "ACTIVE"
+        ],
+        "cu_min": 2.0,
+        "cu_max": 16.0,
+        "cu_basis": "configured autoscaling limits (API exposes no instantaneous CU)",
+        "suspended_s": 0.0
+      }
+    },
+    {
+      "name": "coldstart",
+      "started_utc": "2026-12-24T03:21:00.787475Z",
+      "ended_utc": "2026-12-24T03:37:13.261598Z",
+      "throughput_rows_s": null,
+      "coldstart": {
+        "quiesced_utc": "2026-12-24T03:21:03.818367Z",
+        "suspendability": {
+          "apply_engine": "running",
+          "suspended": true,
+          "after_s": 0.3,
+          "last_state": "IDLE",
+          "api_last_active_time": "2026-12-24T03:03:46Z"
+        },
+        "raw_cold_start": [
+          {
+            "sample": 1,
+            "waited_for_suspend_s": 0.3,
+            "action": "raw_coldstart",
+            "attempts": 1,
+            "connect_ms": 1251.524,
+            "errors": [],
+            "finished_utc": "2026-12-24T03:21:06.412049Z",
+            "first_query_ms": 15.255,
+            "id": "c0005-raw_coldstart",
+            "ok": true,
+            "received_utc": "2026-12-24T03:21:05.145076Z",
+            "started_utc": "2026-12-24T03:21:05.145090Z",
+            "total_ms": 1266.781
+          },
+          {
+            "sample": 2,
+            "waited_for_suspend_s": 314.7,
+            "action": "raw_coldstart",
+            "attempts": 1,
+            "connect_ms": 1172.969,
+            "errors": [],
+            "finished_utc": "2026-12-24T03:26:23.503535Z",
+            "first_query_ms": 6.037,
+            "id": "c0006-raw_coldstart",
+            "ok": true,
+            "received_utc": "2026-12-24T03:26:22.324345Z",
+            "started_utc": "2026-12-24T03:26:22.324358Z",
+            "total_ms": 1179.008
+          },
+          {
+            "sample": 3,
+            "waited_for_suspend_s": 308.6,
+            "action": "raw_coldstart",
+            "attempts": 1,
+            "connect_ms": 1216.212,
+            "errors": [],
+            "finished_utc": "2026-12-24T03:31:36.119003Z",
+            "first_query_ms": 7.725,
+            "id": "c0007-raw_coldstart",
+            "ok": true,
+            "received_utc": "2026-12-24T03:31:34.894869Z",
+            "started_utc": "2026-12-24T03:31:34.894882Z",
+            "total_ms": 1223.939
+          }
+        ],
+        "raw_cold_start_ms": [
+          1266.781,
+          1179.008,
+          1223.939
+        ],
+        "raw_cold_start_apply_engine": "running",
+        "e2e_cold_start": [
+          {
+            "sample": 1,
+            "waited_for_suspend_s": 314.0,
+            "action": "e2e_coldstart",
+            "commit_est_utc": "2026-12-24T03:36:53.125297Z",
+            "db_commit_utc": "2026-12-24T03:36:53.104173Z",
+            "finished_utc": "2026-12-24T03:37:00.363939Z",
+            "first_connect_ms": 1148.604,
+            "id": "c0008-e2e_coldstart",
+            "latency_ms": 7237.383,
+            "ok": true,
+            "probe_id": 1798073429201538,
+            "received_utc": "2026-12-24T03:36:51.667360Z",
+            "reconnects": 0,
+            "timed_out": false,
+            "visible_utc": "2026-12-24T03:37:00.362681Z"
+          }
+        ],
+        "apply_engine_status_after": "status failed: X1: control.sh status failed rc=1: {\"arch\":\"X1\",\"component\":\"debezium-jdbc-sink (Kafka Connect on ECS Fargate)\",\"state\":\"failed\",\"connector\":\"sqllb-x1-jdbc-sink\",\"connector_state\":\"RUNNING\",\"tasks\":[{\"id\":0,\"state\":\"FAILED\"},{\"id\":1,\"state\":\"RUNNING\"},{\"id\":2,\"state\":\"RUNNING\"},{\"id\":3,\"state\":\"RUNNING\"}],\"ecs\":{\"desired\":1,\"running\":1,\"pending\":0,\"failed_rollout\":null},\"task_id\":\"e337fbdb07234a069ae99dfcf1eab215\",\"capture_state\":\"running\",\"lakebase_state\":\"ACTIVE\",\"running_usd_h\":0.0790,\"bills_while_stopped_usd_h\":0,\"note\":\"Lakebase sqllb-x1 bills only while its compute is up (scale-to-zero, 300 s); shared MSK bills under CAPTURE-MSK\"}\n",
+        "states_seen": [
+          "ACTIVE",
+          "IDLE"
+        ],
+        "status": "measured",
+        "scale_up_down": {
+          "steady": {
+            "samples": 227,
+            "states": [
+              "ACTIVE",
+              "IDLE"
+            ],
+            "cu_min": 2.0,
+            "cu_max": 16.0,
+            "cu_basis": "configured autoscaling limits (API exposes no instantaneous CU)",
+            "suspended_s": 5.3
+          },
+          "burst": {
+            "samples": 13,
+            "states": [
+              "ACTIVE"
+            ],
+            "cu_min": 2.0,
+            "cu_max": 16.0,
+            "cu_basis": "configured autoscaling limits (API exposes no instantaneous CU)",
+            "suspended_s": 0.0
+          }
+        }
+      },
+      "notes": "suspended after 0.3s; raw cold start ms [1266.781, 1179.008, 1223.939]; e2e latency ms [7237.383]",
+      "reconcile": true,
+      "captured_by": "cdc_capture_job",
+      "capture_checked_utc": "2026-12-24T03:21:00.723658Z",
+      "quiesce": {
+        "drained_s": 0.23,
+        "pending_at_stop": 0,
+        "expired": 0,
+        "probe_writes_so_far": 3318
+      },
+      "correctness": {
+        "source_rows": 433269,
+        "target_rows": 433269,
+        "missing": 0,
+        "extra": 0,
+        "different": 0,
+        "settled": true,
+        "settle_s": 0.0,
+        "tables": [
+          {
+            "table": "probe",
+            "source_rows": 1875,
+            "target_rows": 1875,
+            "missing": 0,
+            "extra": 0,
+            "different": 0,
+            "columns": [
+              "probe_id",
+              "run_id",
+              "op_seq",
+              "client_sent_utc",
+              "db_commit_utc",
+              "payload"
+            ],
+            "columns_missing_in_target": [],
+            "columns_extra_in_target": [],
+            "missing_sample": [],
+            "extra_sample": [],
+            "different_sample": [],
+            "different_detail": []
+          },
+          {
+            "table": "orders",
+            "source_rows": 431394,
+            "target_rows": 431394,
+            "missing": 0,
+            "extra": 0,
+            "different": 0,
+            "columns": [
+              "order_id",
+              "customer_id",
+              "status",
+              "amount",
+              "note",
+              "version",
+              "updated_utc"
+            ],
+            "columns_missing_in_target": [],
+            "columns_extra_in_target": [],
+            "missing_sample": [],
+            "extra_sample": [],
+            "different_sample": [],
+            "different_detail": []
+          }
+        ]
+      },
+      "n": 2,
+      "latency_ms": {
+        "p50": 7237.383,
+        "p95": 7237.383,
+        "p99": 7237.383,
+        "max": 7237.383
+      },
+      "latency_by_op": {
+        "insert": {
+          "n": 2,
+          "p50": 7237.383,
+          "p95": 7237.383,
+          "p99": 7237.383,
+          "max": 7237.383
+        },
+        "update": {
+          "n": 0,
+          "p50": null,
+          "p95": null,
+          "p99": null,
+          "max": null
+        },
+        "delete": {
+          "n": 0,
+          "p50": null,
+          "p95": null,
+          "p99": null,
+          "max": null
+        }
+      },
+      "timeouts": 0,
+      "write_errors": 0,
+      "db_commit_minus_commit_est_ms": {
+        "p50": -21.124,
+        "min": -21.124,
+        "max": -21.124
+      },
+      "cu": {
+        "samples": 182,
+        "states": [
+          "ACTIVE",
+          "IDLE"
+        ],
+        "cu_min": 2.0,
+        "cu_max": 16.0,
+        "cu_basis": "configured autoscaling limits (API exposes no instantaneous CU)",
+        "suspended_s": 26.6
+      }
+    }
+  ],
+  "profiles_skipped": {
+    "schema_change": "schema_change runs only as the last profile of the last variant (pi1)"
+  },
+  "changes": 902479,
+  "changes_breakdown": {
+    "workload_rows": 892535,
+    "probe_writes": {
+      "d3": 3312,
+      "d4": 3314,
+      "x1": 3318
+    },
+    "probe_write_attempts_failed": {
+      "d3": 0,
+      "d4": 0,
+      "x1": 0
+    },
+    "warmup_probe_writes_excluded": {
+      "d3": 3,
+      "d4": 3,
+      "x1": 3
+    }
+  },
+  "caveats": [
+    "Tuned variants pi5/pi1 change only the source CDC capture job pollinginterval. Optional X1 knobs, not used: sink offset.flush.interval.ms (200 ms), batch.size (500), use.reduction.buffer; source poll.interval.ms (250 ms).",
+    "Runtime: self-managed Kafka Connect 3.9.2 on ECS Fargate (ARM64), not managed MSK Connect. The sandbox SSO role has no kafkaconnect:* permission. Same Debezium 3.8.0.Final plugins and connector configs; image pinned by digest. Differences from MSK Connect: our entrypoint does worker management, status and failed-task restarts; there is no worker autoscaling or managed patching; stop/start is 12-18 s / 55-135 s (Fargate + 262 MB image pull); cost is Fargate $0.079/h for the sink vs $0.22/h for 2 MCU.",
+    "Sink latency knob: the Debezium JDBC sink writes partial batches only on Kafka Connect's flush/commit cycle. The worker sets offset.flush.interval.ms=200; the Connect default of 60000 ms added 55-60 s per change in the build smoke.",
+    "Schema change (profile 7): after the harness creates capture instance dbo_orders_v2, the Debezium SQL Server source switches to it automatically once the stream passes the new instance's start LSN, and its events then carry loyalty_tier. The JDBC sink (schema.evolution=basic) adds bench.orders.loyalty_tier on the first such event, because bench_apply owns the table. The restore (drop _v2, then DROP COLUMN) leaves the Lakebase column in place, since the sink never drops columns.",
+    "Deletes: Debezium emits op=d (before image) and then a tombstone. The sink (delete.enabled=true, primary.key.mode=record_key) applies DELETE ... WHERE <pk> from the op=d event and drops the tombstone with a Filter/RecordIsTombstone transform (a tombstone has no source block to name the table). Verified in the build smoke: rows gone.",
+    "Delivery is at-least-once: after a sink/source restart, already-applied events can be re-applied; upsert + delete-by-key are idempotent.",
+    "G1 shares one capture: X1, D3 and D4 read the same topics. X1 stop never stops the source; X1 start starts the source only if it isn't running.",
+    "Do not stop CAPTURE-MSK while running G1 archs. Stopping it (ECS desired count 0) keeps offsets in __sqllb_capture_connect_offsets, so a restart resumes without a re-snapshot (proved in the build smoke).",
+    "Start/stop timing: stop ~12-13 s (graceful SIGTERM, offsets committed); start 55-135 s (Fargate task start + image pull + Connect start). The outage profile's catch-up time includes the sink's start time.",
+    "DATETIME2(7) arrives as io.debezium.time.NanoTimestamp and lands in timestamp(6): rounded to microseconds by Postgres.",
+    "The sink keeps a pooled connection open (connection.pool.min_size=1); whether that prevents Lakebase scale-to-zero is measured by the cold-start profile."
+  ],
+  "cost": {
+    "window_hours": 3.7049,
+    "databricks_usd": 0.6817,
+    "aws_usd": 1.9847,
+    "method": "estimate: databricks=estimate(min CU x CU price; no billing rows yet); aws=estimate(price x resource-hours)",
+    "per_hour_idle_usd": 0.5357,
+    "per_million_changes_usd": 2.9545,
+    "per_month_steady_usd": 525.39,
+    "changes": 902479,
+    "databricks_workspace_id": "7474653045314606",
+    "warnings": [
+      "zero rows: the window 2026-12-24T00:50:01.431732Z..2026-12-24T04:32:18.899901Z is not fully billed yet (latest billed hour for workspace 7474653045314606 ends 2026-12-24T01:00:00.000Z; billing lags hours); re-run `sqllb-bench cost --run <run_id>` later"
+    ],
+    "diagnostics": {
+      "workspace_id": "7474653045314606",
+      "latest_billed_end": "2026-12-24T01:00:00.000Z",
+      "rows_workspace_window": "4",
+      "workspaces_with_project_tag": "7474653045314606"
+    },
+    "collected_utc": "2026-12-24T04:33:02.151665Z"
+  },
+  "capture_state_end": {
+    "checked_utc": "2026-12-24T06:40:31.314802Z",
+    "databases": [
+      {
+        "name": "bench_cdc",
+        "is_published": false,
+        "is_merge_published": false,
+        "is_subscribed": false,
+        "is_distributor": false,
+        "is_cdc_enabled": true,
+        "recovery_model_desc": "FULL"
+      },
+      {
+        "name": "bench_ct",
+        "is_published": false,
+        "is_merge_published": false,
+        "is_subscribed": false,
+        "is_distributor": false,
+        "is_cdc_enabled": false,
+        "recovery_model_desc": "SIMPLE"
+      }
+    ],
+    "cdc_jobs": [
+      {
+        "job_type": "capture",
+        "pollinginterval": 1,
+        "continuous": true,
+        "maxtrans": 500,
+        "maxscans": 10,
+        "retention": 0,
+        "threshold": 0
+      },
+      {
+        "job_type": "cleanup",
+        "pollinginterval": 0,
+        "continuous": false,
+        "maxtrans": 0,
+        "maxscans": 0,
+        "retention": 4320,
+        "threshold": 5000
+      }
+    ],
+    "capture_job": [
+      {
+        "name": "cdc.bench_cdc_capture",
+        "enabled": 1,
+        "running": 1
+      }
+    ],
+    "replication": {
+      "distribution_db_exists": 0,
+      "distributor_exists": 0
+    },
+    "publications": [],
+    "log_reader_jobs": [],
+    "capture_instances": [
+      {
+        "capture_instance": "dbo_orders",
+        "role_name": "cdc_reader",
+        "filegroup_name": null,
+        "supports_net_changes": true,
+        "index_name": "PK_orders",
+        "start_lsn": "0x0000002B000004C00054"
+      }
+    ],
+    "columns": {
+      "bench_cdc": [
+        "order_id",
+        "customer_id",
+        "status",
+        "amount",
+        "note",
+        "version",
+        "updated_utc"
+      ],
+      "bench_ct": [
+        "order_id",
+        "customer_id",
+        "status",
+        "amount",
+        "note",
+        "version",
+        "updated_utc"
+      ]
+    },
+    "change_tracking": [
+      {
+        "name": "bench_ct",
+        "is_auto_cleanup_on": 1,
+        "retention_period": 2,
+        "retention_period_units_desc": "DAYS"
+      }
+    ],
+    "captured_by": "cdc_capture_job"
+  },
+  "cloudflare_end": {
+    "checked": true,
+    "verdict": "pass",
+    "ok": true,
+    "billing": "free",
+    "measured_utc": "2026-12-24T06:40:31Z",
+    "rc": 0,
+    "failing_checks": [],
+    "error": null,
+    "warning": null,
+    "script": "/Users/alex.feng/Documents/db-projects/sqllb-bench-state/tools/cloudflare/status.sh",
+    "tool": {
+      "manifest": true,
+      "installed_utc": "2026-12-23T11:57:27Z",
+      "source": "/Users/alex.feng/Documents/db-projects/sqllb-bench-worktrees/cloudflare-plan-check",
+      "source_commit": "2c408ff850647ed7de512f22c0315ea40a242ea8",
+      "uncommitted_changes": false,
+      "script_matches_manifest": true
+    },
+    "elapsed_s": 9.66,
+    "archive": "cloudflare_plan_end.json"
+  }
+}

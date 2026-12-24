@@ -1,0 +1,93 @@
+{
+  "c0001-warmup": {
+    "action": "warmup",
+    "complete": true,
+    "elapsed_s": 14.161,
+    "ended_utc": "2026-12-24T04:34:13.312859Z",
+    "error": null,
+    "finished_utc": "2026-12-24T04:34:13.312874Z",
+    "first_visible_ms": 6003.296,
+    "id": "c0001-warmup",
+    "interval_s": 5.0,
+    "max_visible_ms": 6003.296,
+    "ok": true,
+    "probes": [
+      {
+        "commit_est_utc": "2026-12-24T04:34:00.647727Z",
+        "latency_ms": 6003.296,
+        "probe_id": 1798086806200000,
+        "status": "ok",
+        "visible_utc": "2026-12-24T04:34:06.651023Z"
+      },
+      {
+        "commit_est_utc": "2026-12-24T04:34:06.790910Z",
+        "latency_ms": 1499.552,
+        "probe_id": 1798086806200001,
+        "status": "ok",
+        "visible_utc": "2026-12-24T04:34:08.290461Z"
+      },
+      {
+        "commit_est_utc": "2026-12-24T04:34:12.033531Z",
+        "latency_ms": 1276.834,
+        "probe_id": 1798086806200002,
+        "status": "ok",
+        "visible_utc": "2026-12-24T04:34:13.310365Z"
+      }
+    ],
+    "received_utc": "2026-12-24T04:33:59.151565Z",
+    "rows": 3,
+    "rows_requested": 3,
+    "started_utc": "2026-12-24T04:33:59.151599Z",
+    "timeout_s": 600.0,
+    "write_attempts_failed": 0,
+    "write_errors": []
+  },
+  "c0002-watch_count": {
+    "action": "watch_count",
+    "errors": 0,
+    "final_count": 50000,
+    "finished_utc": "2026-12-24T05:36:41.711293Z",
+    "first_change_utc": "2026-12-24T05:36:34.386687Z",
+    "id": "c0002-watch_count",
+    "initial_count": 0,
+    "ok": true,
+    "polls": 170,
+    "received_utc": "2026-12-24T05:36:23.532509Z",
+    "satisfied": true,
+    "satisfied_on_first_poll": false,
+    "satisfied_utc": "2026-12-24T05:36:41.704327Z",
+    "started_utc": "2026-12-24T05:36:23.532553Z"
+  },
+  "c0003-watch_count": {
+    "action": "watch_count",
+    "errors": 0,
+    "final_count": 10000,
+    "finished_utc": "2026-12-24T06:15:19.472827Z",
+    "first_change_utc": "2026-12-24T06:15:18.426626Z",
+    "id": "c0003-watch_count",
+    "initial_count": 0,
+    "ok": true,
+    "polls": 43,
+    "received_utc": "2026-12-24T06:15:08.226373Z",
+    "satisfied": true,
+    "satisfied_on_first_poll": false,
+    "satisfied_utc": "2026-12-24T06:15:19.469086Z",
+    "started_utc": "2026-12-24T06:15:08.226404Z"
+  },
+  "c0004-watch_count": {
+    "action": "watch_count",
+    "errors": 0,
+    "final_count": 0,
+    "finished_utc": "2026-12-24T06:15:31.111911Z",
+    "first_change_utc": "2026-12-24T06:15:27.804293Z",
+    "id": "c0004-watch_count",
+    "initial_count": 10000,
+    "ok": true,
+    "polls": 57,
+    "received_utc": "2026-12-24T06:15:25.009955Z",
+    "satisfied": true,
+    "satisfied_on_first_poll": false,
+    "satisfied_utc": "2026-12-24T06:15:31.109277Z",
+    "started_utc": "2026-12-24T06:15:25.009978Z"
+  }
+}
