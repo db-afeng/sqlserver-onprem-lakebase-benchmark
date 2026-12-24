@@ -24,6 +24,7 @@ from d4_logic import (
     parse_event,
     probe_values,
 )
+from pg_connection import ConnectionHolder
 from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql import functions as F
 
@@ -40,9 +41,7 @@ BRONZE_TXN_APP_ID = "sqllb-d4-bronze-v1"
 APPLY_STATE: dict[str, Any] = {"in_retry": False, "attempt": 0}
 LAST_BATCH_STATE: dict[str, Any] | None = None
 LAST_BATCH_LOCK = threading.Lock()
-PG_CONN: psycopg.Connection | None = None
-PG_CONN_LAST_USED = 0.0
-PG_CONN_LOCK = threading.Lock()
+PG_HOLDER: ConnectionHolder[psycopg.Connection] | None = None
 WARM = False
 
 
@@ -106,44 +105,30 @@ def pg_connect(meta: dict[str, Any]) -> psycopg.Connection:
 
 def pg_idle_close_s() -> float:
     try:
-        return float(os.environ.get("D4_PG_IDLE_CLOSE_S", "240"))
+        return float(os.environ.get("D4_PG_IDLE_CLOSE_S", "45"))
     except ValueError:
-        return 240.0
+        return 45.0
 
 
-def close_pg_connection() -> None:
-    global PG_CONN, PG_CONN_LAST_USED
-    with PG_CONN_LOCK:
-        conn = PG_CONN
-        PG_CONN = None
-        PG_CONN_LAST_USED = 0.0
-    if conn is not None:
-        try:
-            conn.close()
-        except Exception:  # noqa: BLE001, S110 - best-effort cleanup only.
-            pass
+def configure_pg_holder(meta: dict[str, Any]) -> None:
+    global PG_HOLDER
+    PG_HOLDER = ConnectionHolder(lambda: pg_connect(meta), idle_close_s=pg_idle_close_s())
+
+
+def pg_holder() -> ConnectionHolder[psycopg.Connection]:
+    if PG_HOLDER is None:
+        raise RuntimeError("PG connection holder is not configured")
+    return PG_HOLDER
 
 
 def close_idle_pg_connection() -> None:
-    with PG_CONN_LOCK:
-        conn = PG_CONN
-        last_used = PG_CONN_LAST_USED
-    if conn is not None and last_used and time.monotonic() - last_used >= pg_idle_close_s():
-        close_pg_connection()
+    if PG_HOLDER is not None:
+        PG_HOLDER.close_idle()
 
 
-def get_pg_connection(meta: dict[str, Any]) -> psycopg.Connection:
-    global PG_CONN
-    with PG_CONN_LOCK:
-        if PG_CONN is None or PG_CONN.closed:
-            PG_CONN = pg_connect(meta)
-        return PG_CONN
-
-
-def mark_pg_connection_used() -> None:
-    global PG_CONN_LAST_USED
-    with PG_CONN_LOCK:
-        PG_CONN_LAST_USED = time.monotonic()
+def close_pg_connection_on_pause() -> None:
+    if PG_HOLDER is not None:
+        PG_HOLDER.request_close()
 
 
 def apply_events(conn: psycopg.Connection, events) -> dict[str, int]:
@@ -170,20 +155,30 @@ def apply_events(conn: psycopg.Connection, events) -> dict[str, int]:
 
 def apply_with_retry(meta: dict[str, Any], events, attempts: int = 6) -> dict[str, int]:
     delay = 2.0
+    immediate_fresh_retry = False
     APPLY_STATE.update({"in_retry": False, "attempt": 0})
+    if PG_HOLDER is None:
+        configure_pg_holder(meta)
     if not events:
         close_idle_pg_connection()
         return {"probe_upserts": 0, "probe_deletes": 0, "orders_upserts": 0, "orders_deletes": 0}
     for attempt in range(1, attempts + 1):
+        lease = None
         try:
             APPLY_STATE.update({"in_retry": attempt > 1, "attempt": attempt})
-            result = apply_events(get_pg_connection(meta), events)
-            mark_pg_connection_used()
+            lease = pg_holder().checkout()
+            result = apply_events(lease.conn, events)
+            pg_holder().release(lease)
             APPLY_STATE.update({"in_retry": False, "attempt": 0})
             return result
         except Exception:
-            close_pg_connection()
+            reused = bool(lease and lease.reused)
+            if lease is not None:
+                pg_holder().discard(lease)
             APPLY_STATE.update({"in_retry": True, "attempt": attempt})
+            if reused and not immediate_fresh_retry:
+                immediate_fresh_retry = True
+                continue
             if attempt == attempts:
                 raise
             time.sleep(delay)
@@ -347,6 +342,7 @@ def main() -> None:
     spark = SparkSession.builder.appName("sqllb-d4-microbatch").getOrCreate()
     ensure_uc(spark)
     meta = secret_json(spark)
+    configure_pg_holder(meta)
     bootstrap = args.bootstrap or env("D4_BOOTSTRAP_SERVERS")
     topics = args.topics or env("D4_TOPICS")
 
@@ -376,6 +372,7 @@ def main() -> None:
             finally:
                 query = None
         if query is None:
+            close_pg_connection_on_pause()
             flush_last_batch()
             write_json(HEARTBEAT_FILE, {"arch": "d4", "isActive": False, "paused": True, "warm": WARM, "heartbeat_epoch_ms": int(time.time() * 1000), "trigger": args.trigger})
             time.sleep(5)

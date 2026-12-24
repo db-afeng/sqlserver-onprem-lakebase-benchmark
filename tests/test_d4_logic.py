@@ -81,7 +81,13 @@ class D4LogicTest(unittest.TestCase):
     def test_ns_timestamp_rounds_half_up_below_boundary(self) -> None:
         self.assertEqual(ns_timestamp(1_609_459_200_499_999_499).isoformat(), "2021-01-01T00:00:00.499999")
 
+    def test_ns_timestamp_rounds_100ns_step_down(self) -> None:
+        self.assertEqual(ns_timestamp(1_609_459_200_499_999_400).isoformat(), "2021-01-01T00:00:00.499999")
+
     def test_ns_timestamp_rounds_half_up_at_boundary(self) -> None:
+        self.assertEqual(ns_timestamp(1_609_459_200_499_999_500).isoformat(), "2021-01-01T00:00:00.500000")
+
+    def test_ns_timestamp_rounds_100ns_step_up(self) -> None:
         self.assertEqual(ns_timestamp(1_609_459_200_499_999_500).isoformat(), "2021-01-01T00:00:00.500000")
 
     def test_ns_timestamp_carries_to_next_second(self) -> None:
@@ -89,6 +95,9 @@ class D4LogicTest(unittest.TestCase):
 
     def test_ns_timestamp_carries_to_next_day(self) -> None:
         self.assertEqual(ns_timestamp(1_609_545_599_999_999_500).isoformat(), "2021-01-02T00:00:00")
+
+    def test_ns_timestamp_handles_pre_epoch_values(self) -> None:
+        self.assertEqual(ns_timestamp(-1_000_000_000).isoformat(), "1969-12-31T23:59:59")
 
     def test_delete_with_null_before_falls_back_to_kafka_key(self) -> None:
         raw_value = json.dumps(

@@ -26,7 +26,8 @@ NUM_WORKERS="${D4_NUM_WORKERS:-1}"
 # Jobs Compute (classic) list price and on-demand EC2, us-west-2 (see runbook "Cost"): 0.2 USD/DBU x
 # (m6i.xlarge 0.69 + c6i.xlarge 0.61 DBU/h) + EC2 (0.192 + 0.170 USD/h). Estimate; billing tables replace it.
 RUNNING_USD_H="${D4_RUNNING_USD_H:-0.622}"
-CLUSTER_LOG_DESTINATION="${D4_CLUSTER_LOG_DESTINATION:-dbfs:/Volumes/lakebase_sqlserver_catalog/sqllb_d4/cluster_logs}"
+PG_IDLE_CLOSE_S="${D4_PG_IDLE_CLOSE_S:-45}"
+CLUSTER_LOG_DESTINATION="${D4_CLUSTER_LOG_DESTINATION:-/Volumes/lakebase_sqlserver_catalog/sqllb_d4/cluster_logs}"
 FALLBACK_CLUSTER_LOG_DESTINATION="${D4_FALLBACK_CLUSTER_LOG_DESTINATION:-dbfs:/cluster-logs/sqllb-d4}"
 
 log() { printf '%s d4 control: %s\n' "$(date -u +%FT%TZ)" "$*" >&2; }
@@ -64,15 +65,20 @@ wait_for_access() {
 }
 
 record() {
-  local run="${1:-}" cluster="${2:-}" cold="${3:-}" trigger="${4:-}" status="${5:-apply_stopped}" existing_cold driver_opts
+  local run="${1:-}" cluster="${2:-}" cold="${3:-}" trigger="${4:-}" status="${5:-apply_stopped}" existing_cold existing_logs record_logs driver_opts
   existing_cold="$( [ -f "$OUT" ] && jq -r '.last_cluster_cold_start_s.value // empty' "$OUT" 2>/dev/null || true )"
+  existing_logs="$( [ -f "$OUT" ] && jq -r '.cluster.value.cluster_log_destination // empty' "$OUT" 2>/dev/null || true )"
   [ -n "$cold" ] || cold="$existing_cold"
+  record_logs="$CLUSTER_LOG_DESTINATION"
+  if [ "$status" = apply_stopped ] && [ -n "$existing_logs" ]; then
+    record_logs="$existing_logs"
+  fi
   driver_opts="$(driver_extra_java_options)"
   mkdir -p "$(dirname "$OUT")"
   jq -n --arg run "$run" --arg cluster "$cluster" --arg cold "$cold" --arg trigger "$trigger" \
     --arg status "$status" --arg sv "$SPARK_VERSION" --arg driver "$DRIVER_NODE_TYPE" --arg worker "$WORKER_NODE_TYPE" \
     --argjson workers "$NUM_WORKERS" --arg ts "$(date -u +%FT%TZ)" --arg usd "$RUNNING_USD_H" \
-    --arg driver_opts "$driver_opts" --arg logs "$CLUSTER_LOG_DESTINATION" '{
+    --arg driver_opts "$driver_opts" --arg logs "$record_logs" '{
       run_id: {sensitive: false, type: "string", value: (if $run == "" then null else $run end)},
       cluster_id: {sensitive: false, type: "string", value: (if $cluster == "" then null else $cluster end)},
       apply_status: {sensitive: false, type: "string", value: $status},
@@ -154,14 +160,16 @@ heartbeat_paused() {
 upload_code() {
   databricks workspace mkdirs "$WORKSPACE_DIR" "${DBX[@]}" >/dev/null
   databricks workspace delete "$WORKSPACE_DIR/d4_logic.py" "${DBX[@]}" >/dev/null 2>&1 || true
+  databricks workspace delete "$WORKSPACE_DIR/pg_connection.py" "${DBX[@]}" >/dev/null 2>&1 || true
   databricks workspace delete "$WORKSPACE_DIR/streaming_job.py" "${DBX[@]}" >/dev/null 2>&1 || true
   databricks workspace import "$WORKSPACE_DIR/d4_logic.py" --file "$HERE/d4_logic.py" --format RAW --overwrite "${DBX[@]}" >/dev/null
+  databricks workspace import "$WORKSPACE_DIR/pg_connection.py" --file "$HERE/pg_connection.py" --format RAW --overwrite "${DBX[@]}" >/dev/null
   databricks workspace import "$WORKSPACE_DIR/streaming_job.py" --file "$HERE/streaming_job.py" --format RAW --overwrite "${DBX[@]}" >/dev/null
 }
 
 ensure_cluster_log_destination() {
   case "$CLUSTER_LOG_DESTINATION" in
-    dbfs:/Volumes/lakebase_sqlserver_catalog/sqllb_d4/cluster_logs)
+    /Volumes/lakebase_sqlserver_catalog/sqllb_d4/cluster_logs)
       if databricks volumes read lakebase_sqlserver_catalog.sqllb_d4.cluster_logs "${DBX[@]}" >/dev/null 2>&1; then
         return 0
       fi
@@ -173,8 +181,25 @@ ensure_cluster_log_destination() {
       CLUSTER_LOG_DESTINATION="$FALLBACK_CLUSTER_LOG_DESTINATION"
       databricks fs mkdir "$CLUSTER_LOG_DESTINATION" "${DBX[@]}" >/dev/null 2>&1 || true
       ;;
+    /Volumes/*)
+      databricks fs mkdir "dbfs:$CLUSTER_LOG_DESTINATION" "${DBX[@]}" >/dev/null 2>&1 || true
+      ;;
     dbfs:*)
       databricks fs mkdir "$CLUSTER_LOG_DESTINATION" "${DBX[@]}" >/dev/null 2>&1 || true
+      ;;
+  esac
+}
+
+cluster_log_conf_json() {
+  case "$CLUSTER_LOG_DESTINATION" in
+    /Volumes/*)
+      jq -nc --arg dest "$CLUSTER_LOG_DESTINATION" '{volumes: {destination: $dest}}'
+      ;;
+    dbfs:*)
+      jq -nc --arg dest "$CLUSTER_LOG_DESTINATION" '{dbfs: {destination: $dest}}'
+      ;;
+    *)
+      die "unsupported D4 cluster log destination: $CLUSTER_LOG_DESTINATION"
       ;;
   esac
 }
@@ -193,7 +218,7 @@ ensure_capture() {
 }
 
 submit_stream() {
-  local trigger="$1" capture bootstrap topics access arn payload file run driver_opts
+  local trigger="$1" capture bootstrap topics access arn payload file run driver_opts log_conf
   capture="$(cat "$CAPTURE_OUT")"
   bootstrap="$(jq -r '.bootstrap_brokers_iam.value' <<<"$capture")"
   topics="$(jq -r '[.topics.value.probe.name, .topics.value.orders.name] | join(",")' <<<"$capture")"
@@ -201,9 +226,11 @@ submit_stream() {
   arn="$(jq -r '.instance_profile_arn.value // .instance_profile_arn // .databricks_instance_profile_arn.value // .databricks_instance_profile_arn' <<<"$access")"
   [ -n "$arn" ] && [ "$arn" != null ] || die "missing instance profile ARN in $ACCESS_OUT"
   driver_opts="$(driver_extra_java_options)"
+  log_conf="$(cluster_log_conf_json)"
   payload="$(jq -nc --arg sv "$SPARK_VERSION" --arg driver "$DRIVER_NODE_TYPE" --arg worker "$WORKER_NODE_TYPE" \
     --argjson workers "$NUM_WORKERS" --arg arn "$arn" --arg py "$WORKSPACE_DIR/streaming_job.py" --arg trig "$trigger" \
-    --arg boot "$bootstrap" --arg topics "$topics" --arg driver_opts "$driver_opts" --arg logs "$CLUSTER_LOG_DESTINATION" '{
+    --arg boot "$bootstrap" --arg topics "$topics" --arg driver_opts "$driver_opts" --arg idle_close "$PG_IDLE_CLOSE_S" \
+    --argjson log_conf "$log_conf" '{
       run_name: "sqllb-d4-stream",
       tasks: [{
         task_key: "stream",
@@ -212,13 +239,14 @@ submit_stream() {
           data_security_mode: "SINGLE_USER", enable_elastic_disk: true,
           aws_attributes: {availability: "ON_DEMAND", instance_profile_arn: $arn},
           custom_tags: {project: "sqllb-bench", architecture: "d4"},
-          cluster_log_conf: {dbfs: {destination: $logs}},
+          cluster_log_conf: $log_conf,
           spark_conf: {
             "spark.databricks.delta.schema.autoMerge.enabled": "true",
             "spark.databricks.delta.autoCompact.enabled": "false",
             "spark.databricks.delta.optimizeWrite.enabled": "false",
             "spark.driver.extraJavaOptions": $driver_opts
-          }
+          },
+          spark_env_vars: {"D4_PG_IDLE_CLOSE_S": $idle_close}
         },
         spark_python_task: {python_file: $py, source: "WORKSPACE", parameters: ["--trigger", $trig, "--bootstrap", $boot, "--topics", $topics, "--max-query-restarts", "3"]},
         timeout_seconds: 86400,

@@ -68,7 +68,8 @@ caveats:
   - "Standalone trigger sweep: run with sqllb-bench run --config <state>/archs/D4/harness-trigger-sweep.yaml --profiles 1-6,8. Profile 7 stays G1-only."
   - "Both variants keep SQL Server CDC pollinginterval at 5 s and vary only Spark processingTime via D4_TRIGGER."
   - "D4 control.sh only checks CAPTURE-MSK status; this sweep config starts/stops CAPTURE-MSK through pre_run/post_run hooks."
-  - "Jobs compute uses the same D4/D3 stall-fix driver settings as G1: m6i.xlarge driver, c6i.xlarge worker, code-cache/G1 JVM flags, and a $0.622/h fallback running compute estimate before Lakebase CU usage."
+  - "Jobs compute uses the same D4/D3 stall-fix driver settings as G1: m6i.xlarge driver, c6i.xlarge worker, code-cache/G1 JVM flags, cluster_log_conf.volumes to /Volumes/lakebase_sqlserver_catalog/sqllb_d4/cluster_logs where supported, and a $0.622/h fallback running compute estimate before Lakebase CU usage."
+  - "The driver reuses one psycopg connection across batches, retries reused-connection failures once immediately with a fresh connection, and closes it after a 45 s idle period or on outage pause so Lakebase can suspend when no data flows."
   - "Bronze auto-compaction and optimize-write are disabled; OPTIMIZE, if used, is explicit out-of-band maintenance."
   - "The driver-side collect/foreachBatch apply design is unchanged and has an observed throughput ceiling of about 1,000-3,300 records/s per batch."
   - "Profile 7 schema change is not part of this sweep; loyalty_tier is retained in bronze raw events but Lakebase target evolution is manual/G1-owned."
@@ -85,9 +86,13 @@ cost:
   enabled: true
   warehouse_id: 6aeda13d215a8cce
   lakebase_cu_hour_usd: 0.092
+  dbu_usd: 0.20
   databricks_filters: []
   use_cost_explorer: true
   aws_resources:
+    - {name: ec2-m6i.xlarge-d4-driver, hourly_usd: 0.192, share: 1.0, always_on: false}
+    - {name: ec2-c6i.xlarge-d4-worker, hourly_usd: 0.17, share: 1.0, always_on: false}
+    - {name: ebs-elastic-disk-d4-2x-gp3, hourly_usd: 0.011, share: 1.0, always_on: false}
     - {name: ecs-fargate-arm-capture-source-1vcpu-4gb, hourly_usd: 0.0466, share: 0.3333}
     - {name: msk-3x-kafka.m7g.large, hourly_usd: 0.612, share: 0.3333}
     - {name: msk-storage-300gb-gp2, hourly_usd: 0.0411, share: 0.3333}
