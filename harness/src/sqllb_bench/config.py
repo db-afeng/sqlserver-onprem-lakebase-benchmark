@@ -274,11 +274,16 @@ class ReconcileConfig(_Model):
     written by this run: a probe row with another ``run_id``, or an orders row below the lowest id this run's
     workload could touch). It also stops when the same mismatch set (and target fingerprint) has been seen for
     ``stable_mismatch_s``: that member is then recorded as unsettled with a sample, instead of holding a whole
-    group for ``settle_timeout_s``. ``stable_mismatch_s: 0`` turns the stability rule off."""
+    group for ``settle_timeout_s``. ``stable_mismatch_s: 0`` turns the stability rule off.
+
+    The default 300 s is longer than the worst apply stall seen so far: in G1 (2026-12-24) D4's driver stopped for
+    up to 133 s at a time (full GC on the m6i.large driver), and a target that is still catching up looks
+    unchanged for that long. A shorter cut-off would record a member as unsettled while its data is still on the
+    way. Raise it per arch if a pipeline stalls longer; lower it only for one that never stalls."""
 
     settle_timeout_s: float = 900
     settle_poll_s: float = 10
-    stable_mismatch_s: float = Field(default=120, ge=0)
+    stable_mismatch_s: float = Field(default=300, ge=0)
     timestamp_precision: int = 6
     tables: list[Literal["probe", "orders"]] = ["probe", "orders"]
 

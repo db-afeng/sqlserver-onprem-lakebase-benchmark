@@ -170,7 +170,13 @@ def posthoc_facts(t: dict[str, Any], inp: RawInputs) -> list[dict[str, Any]]:
 
 
 def derive_correctness(corr: dict[str, Any], inp: RawInputs) -> None:
-    """Pre-existing vs new mismatches. Live row facts are kept; records without them get post-hoc facts."""
+    """Pre-existing vs new mismatches. Live row facts are kept; records without them get post-hoc facts.
+
+    A record from before the reconciler gave a ``stop_reason`` (or one this function derived earlier,
+    ``settle_basis: post-hoc``) also gets ``settled`` / ``stop_reason`` / ``unsettled`` derived the way the live
+    reconciler decides them. That reconciler only stopped when the compare was clean or at the timeout, so: clean
+    -> settled, ``clean``; only pre-existing rows differ -> settled, ``pre_existing_only``; new mismatches ->
+    unsettled, ``timeout``. ``settle_s`` stays as recorded (how long that run actually waited)."""
     tables = corr.get("tables") or []
     for t in tables:
         facts = t.get("rows")
@@ -179,9 +185,15 @@ def derive_correctness(corr: dict[str, Any], inp: RawInputs) -> None:
             t["rows"] = posthoc_facts(t, inp)
     corr.update(classify_tables(tables))
     corr["clean"] = not any(int(corr.get(k) or 0) for k in KINDS)
-    if "stop_reason" not in corr:  # recorded before the reconciler said why it stopped: derive it here
+    if "stop_reason" not in corr or corr.get("settle_basis") == POSTHOC:
+        corr["settle_basis"] = POSTHOC
         corr.pop("unsettled", None)
-        if not corr.get("settled") and any(corr["new"].values()):
+        if corr["clean"]:
+            corr["settled"], corr["stop_reason"] = True, "clean"
+        elif not any(corr["new"].values()):
+            corr["settled"], corr["stop_reason"] = True, "pre_existing_only"
+        else:
+            corr["settled"], corr["stop_reason"] = False, "timeout"
             corr["unsettled"] = unsettled_record(corr, "timeout", None)
 
 

@@ -324,9 +324,15 @@ over the common columns.
   D4) were reported as MISMATCH in every profile; they're pre-existing now.
 * **When settling stops.** At once when the compare is clean (`stop_reason: clean`) or every remaining mismatch is
   pre-existing (`pre_existing_only`); both are `settled: true`. A member whose mismatch set and target fingerprint
-  stay the same for `reconcile.stable_mismatch_s` (120 s; 0 = off) stops with `stop_reason: stable_mismatch`,
+  stay the same for `reconcile.stable_mismatch_s` (300 s; 0 = off) stops with `stop_reason: stable_mismatch`,
   `settled: false` and `unsettled{reason, new, sample}`, instead of holding the whole group for
   `settle_timeout_s` (G1: 905–918 s per profile for D4). `timeout` is the last resort.
+  * **Why 300 s:** the cut-off must be longer than the longest apply stall, because a target that is still
+    catching up looks unchanged during a stall. In G1, D4's driver stopped for up to 133 s at a time (full GC on
+    the m6i.large driver). Set it per arch: raise it for a pipeline that stalls longer.
+  * **Older records:** `sqllb-bench summarize` derives `settled` / `stop_reason` / `unsettled` the same way for a
+    reconcile record written before `stop_reason` existed (`settle_basis: post-hoc`; `settle_s` stays as
+    recorded). So G1's D4 profiles read `settled: true`, `pre_existing_only`, after their 905 s waits.
 * **`outage.data_lost`** comes only from rows written in the outage window (outage start to restore command done)
   that never arrived: this member's window probes that timed out and are still missing or different in the
   profile's final reconcile, plus new (not pre-existing) mismatched rows whose last write is in the window or
@@ -391,7 +397,7 @@ that order, so one ref works on the Mac (.env) and in ECS (Secrets Manager).
 | `warmup` | `{enabled: true, rows: 3, interval_s: 5, timeout_s: 600}`: probe rows written and waited for before the first measured profile of each variant; `enabled: false` turns it off |
 | `workload.*` | tick (50 ms → one txn per DB per tick), RNG seed, unicode notes |
 | `profiles.*` | durations / rates / sizes per profile (defaults = contract minimums) |
-| `reconcile.*` | settle timeout, poll, `stable_mismatch_s` (120: stop settling a member whose mismatch set doesn't change), timestamp precision |
+| `reconcile.*` | settle timeout, poll, `stable_mismatch_s` (300: stop settling a member whose mismatch set doesn't change; keep it above the arch's longest apply stall), timestamp precision |
 | `pre_profile_warmup` | `{enabled: true, rows: 1, timeout_s: 600, skip_profiles: []}`: warm an `IDLE` Lakebase compute before each profile (never coldstart) |
 | `run_estimate` | `{profiles_s: {}, start_s: 600, variant_setup_s: 600, per_profile_overhead_s: 240, collect_s: 300, teardown_s: 900, margin_s: 1800}`: the SSO guard's run-duration estimate and margin (lead member's in a group) |
 | `cost.*` | warehouse id, estimate prices, extra billing filters, AWS resources for the estimate |
@@ -406,7 +412,7 @@ that order, so one ref works on the Mac (.env) and in ECS (Secrets Manager).
 | File | Content |
 |---|---|
 | `summary.json` | `arch, run_id, started_utc, ended_utc, capture, pollinginterval_s` (value in effect), `lakebase_project, harness_version` (git SHA), `rtt_ms{p50,p95,p99}`, `host` (Mac + Docker), `profiles[]`, `cost{window_hours, databricks_usd, aws_usd, method, per_hour_idle_usd, per_million_changes_usd, per_month_steady_usd}`. Also `status`, `variant`, `variant_spec`, `group`, `capture_agent`, `captured_by`, `capture_state` (start) and `capture_state_end`, `profiles_skipped`, `caveats`, `preflight` (incl. `preflight.cloudflare`), `cloudflare_end`, `lakebase_config`, `changes`, `changes_breakdown`, `warmup{rows, first_visible_ms, max_visible_ms, enabled, complete, rows_requested, interval_s, timeout_s, started_utc, ended_utc, elapsed_s, write_attempts_failed, probes[]}` (`{enabled: false}` when off) |
-| `profiles[]` entries | `name, n, latency_ms{p50,p95,p99,max}, throughput_rows_s, correctness{source_rows, target_rows, missing, extra, different, settled, settle_s, stop_reason, clean, pre_existing, new, pre_existing_sample, unsettled, tables[]{…, rows[]}}, notes`, `latency_by_op`, `timeouts`, `cu{cu_min, cu_max, states, suspended_s}`, `pre_profile_state`, plus the profile-specific fields above |
+| `profiles[]` entries | `name, n, latency_ms{p50,p95,p99,max}, throughput_rows_s, correctness{source_rows, target_rows, missing, extra, different, settled, settle_s, stop_reason, clean, pre_existing, new, pre_existing_sample, unsettled, settle_basis, tables[]{…, rows[]}}, notes`, `latency_by_op`, `timeouts`, `cu{cu_min, cu_max, states, suspended_s}`, `pre_profile_state`, plus the profile-specific fields above |
 | derived / bookkeeping | `preflight.aws_session` (SSO guard), `latencies_csv{rows, duplicate_rows_dropped}`, `derived{via: run \| summarize \| "run (after failure)", harness_version}`, `notes_extra` (notes.md lines beyond the generated ones, kept by `summarize`) |
 | `latencies.csv` | `probe_id, profile, op, commit_est_utc, visible_utc, latency_ms` (contract columns first), then `op_seq, send_utc, ack_utc, db_commit_utc, write_rtt_ms, detect_poll_ms, status, cold, warmup` (`warmup=1`: a warm-up probe, profile `warmup`, never in a stat) |
 | `rtt.csv` | `ts_utc, rtt_ms, ok, phase, error` |

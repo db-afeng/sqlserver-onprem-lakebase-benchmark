@@ -160,6 +160,9 @@ def test_summarize_regenerates_a_failed_dir_and_is_idempotent(tmp_path: Path, mo
     # the leftover probe row is not this run's (not in its latencies.csv): pre-existing, not a run mismatch
     corr = steady["correctness"]
     assert corr["pre_existing"]["different"] == 1 and corr["new"]["different"] == 0
+    # ... and settled like the live reconciler would have it; settle_s stays the time that run waited
+    assert corr["settled"] is True and corr["stop_reason"] == "pre_existing_only" and "unsettled" not in corr
+    assert corr["settle_basis"] == "post-hoc" and corr["settle_s"] == 905.0
     notes = (d / "notes.md").read_text()
     assert "- **idle**: n=10, p50 2450.0 ms" in notes and "clean except 1 pre-existing row(s)" in notes
     assert notes.count("This variant run FAILED at stage profile:outage (SSO expired).") == 1  # hand note kept
@@ -295,7 +298,63 @@ def test_data_lost_for_an_old_record_uses_post_hoc_facts() -> None:
     # a sample row this run did write stays a run mismatch (and the record is marked unsettled)
     e["correctness"]["tables"][0]["different_sample"] = [94001, 1, 94003]
     derive_entries([e], RawInputs(lat_rows=rows, own_probe_ids={1}, run_probe_ids={1, 2}))
-    assert e["correctness"]["new"]["different"] == 1 and e["correctness"]["unsettled"]["sample"]
+    c = e["correctness"]
+    assert c["new"]["different"] == 1 and c["unsettled"]["sample"] == {"probe": {"different": [94001, 1, 94003]}}
+    assert c["settled"] is False and c["stop_reason"] == "timeout"
+
+
+def test_old_reconcile_record_gets_settled_like_the_live_reconciler() -> None:
+    """Blocker from the PR #15 review: summarize reclassified old rows as pre-existing but kept settled: false."""
+
+    def old(different_sample: list[int], different: int) -> dict[str, Any]:
+        return {
+            "name": "idle",
+            "correctness": {  # the pre-PR #15 shape: no stop_reason, no row facts
+                "missing": 0,
+                "extra": 0,
+                "different": different,
+                "settled": different == 0,
+                "settle_s": 905.1 if different else 0.0,
+                "tables": [
+                    {
+                        "table": "probe",
+                        "missing": 0,
+                        "extra": 0,
+                        "different": different,
+                        "different_sample": different_sample,
+                    },
+                    {"table": "orders", "missing": 0, "extra": 0, "different": 0},
+                ],
+            },
+        }
+
+    inp = RawInputs(own_probe_ids={1}, run_probe_ids={1, 2})
+    g1 = old([9400000030084816, 9400000030084818, 9400179801214900], 3)  # D4 pi5 idle as recorded
+    derive_entries([g1], inp)
+    c = g1["correctness"]
+    assert (c["settled"], c["stop_reason"], c["settle_basis"]) == (True, "pre_existing_only", "post-hoc")
+    assert "unsettled" not in c and c["new"]["different"] == 0 and c["settle_s"] == 905.1
+    clean = old([], 0)
+    derive_entries([clean], inp)
+    assert (clean["correctness"]["settled"], clean["correctness"]["stop_reason"]) == (True, "clean")
+    # re-deriving is stable, and a derived verdict follows the facts if they change (e.g. siblings appear)
+    once = json.dumps(g1, sort_keys=True)
+    derive_entries([g1], inp)
+    assert json.dumps(g1, sort_keys=True) == once
+    derive_entries([g1], RawInputs(own_probe_ids={1}, run_probe_ids={1, 9400000030084816}))
+    assert (c["settled"], c["stop_reason"], c["new"]["different"]) == (False, "timeout", 1) and c["unsettled"]
+    derive_entries([g1], inp)
+    assert (c["settled"], c["stop_reason"]) == (True, "pre_existing_only") and "unsettled" not in c
+    # a live record (it has its own stop_reason) is left as the reconciler decided it
+    live = old([5], 1)
+    live["correctness"] |= {"stop_reason": "stable_mismatch", "settled": False, "unsettled": {"reason": "r"}}
+    live["correctness"]["tables"][0]["rows"] = [
+        {"pk": 5, "kind": "different", "written_by_run": True, "basis": "run_id"}
+    ]
+    derive_entries([live], inp)
+    lc = live["correctness"]
+    assert (lc["settled"], lc["stop_reason"], lc["unsettled"]) == (False, "stable_mismatch", {"reason": "r"})
+    assert "settle_basis" not in lc
 
 
 def test_workload_floor_from_the_init_line() -> None:

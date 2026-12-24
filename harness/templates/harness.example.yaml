@@ -136,7 +136,9 @@ profiles:                     # contract §4 minimums are the defaults; shorten 
 reconcile:
   settle_timeout_s: 900
   settle_poll_s: 10
-  stable_mismatch_s: 120      # same mismatch set this long -> stop settling this member, record it unsettled
+  # Same mismatch set this long -> stop settling this member and record it unsettled. Keep it above the longest
+  # apply stall of the arch (D4: driver stalls up to 133 s in G1), or a catching-up target is cut off too early.
+  stable_mismatch_s: 300
   timestamp_precision: 6
 
 cost:
