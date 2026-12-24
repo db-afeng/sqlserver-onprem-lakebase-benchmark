@@ -98,11 +98,22 @@ fi
 } >"$stage/MANIFEST"
 chmod 644 "$stage/MANIFEST"
 
-if grep -rF 'sqllb-bench-worktrees' "$stage" >/dev/null; then
-  echo "refusing to install: bundled files mention sqllb-bench-worktrees" >&2
-  grep -rFn 'sqllb-bench-worktrees' "$stage" >&2 || true
-  exit 1
-fi
+set +e
+grep -rF 'sqllb-bench-worktrees' "$stage" >/dev/null
+grep_rc=$?
+set -e
+case "$grep_rc" in
+  0)
+    echo "refusing to install: bundled files mention sqllb-bench-worktrees" >&2
+    grep -rFn 'sqllb-bench-worktrees' "$stage" >&2 || true
+    exit 1
+    ;;
+  1) ;;
+  *)
+    echo "refusing to install: grep failed while checking bundled files (rc=$grep_rc)" >&2
+    exit 1
+    ;;
+esac
 
 install_file() {
   local src="$1" rel="$2" target tmp
