@@ -1,0 +1,19 @@
+2026-12-24T07:38:11.929164Z probe agent started (ecs): arn:aws:ecs:us-west-2:332745928618:task/sqllb-bench/2ebffba5eecd4012a0911e8d7de5f599 session=s3://sqllb-bench-harness-332745928618/sessions/D4/20261224T071225Z-pi1/
+2026-12-24T07:38:35.163772Z preflight ok: {'agent_state': 'READY', 'rtt_samples_ok': 6, 'rtt_last_ms': 162.768415, 'sqlserver_select1': True, 'lakebase_query': True}
+2026-12-24T07:38:44.401403Z phase -> warmup (probing=False, lakebase_connected=True)
+2026-12-24T07:39:10.328161Z warm-up: 3/3 rows visible, first 6326.167 ms, max 11572.499 ms in 23.721 s
+2026-12-24T07:39:11.742342Z phase -> outage (probing=True, lakebase_connected=True)
+2026-12-24T07:40:21.630956Z control D4 outage-start rc=0 in 9.0s
+2026-12-24T07:50:33.879472Z control D4 outage-end rc=0 in 11.8s
+2026-12-24T07:56:13.014875Z phase -> outage:settle (probing=False, lakebase_connected=True)
+2026-12-24T08:12:22.022787Z reconcile outage: {"source_rows": 872502, "target_rows": 872502, "missing": 0, "extra": 0, "different": 3, "settled": false, "settle_s": 908.4}
+2026-12-24T08:12:24.372794Z phase -> coldstart (probing=False, lakebase_connected=True)
+2026-12-24T08:12:25.018201Z phase -> coldstart (probing=False, lakebase_connected=False)
+2026-12-24T08:33:51.351581Z control D4 status rc=0 in 5.9s
+2026-12-24T08:33:52.372652Z phase -> coldstart:done (probing=False, lakebase_connected=True)
+2026-12-24T09:26:11.251579Z phase -> coldstart:settle (probing=False, lakebase_connected=True)
+2026-12-24T09:41:52.597333Z reconcile coldstart: {"source_rows": 872504, "target_rows": 872504, "missing": 0, "extra": 0, "different": 3, "settled": false, "settle_s": 903.7}
+2026-12-24T09:41:55.442666Z phase -> schema_change (probing=True, lakebase_connected=True)
+2026-12-24T09:48:05.704832Z phase -> schema_change:settle (probing=False, lakebase_connected=True)
+2026-12-24T10:04:05.763026Z reconcile schema_change: {"source_rows": 890726, "target_rows": 890726, "missing": 0, "extra": 0, "different": 3, "settled": false, "settle_s": 910.9}
+2026-12-24T10:05:20.154931Z results written to /Users/alex.feng/Documents/db-projects/sqllb-bench-state/results/D4/20261224T071225Z-pi1

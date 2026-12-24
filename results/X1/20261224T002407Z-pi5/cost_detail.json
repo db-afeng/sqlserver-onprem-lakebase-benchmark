@@ -1,0 +1,69 @@
+{
+  "window": {
+    "start_utc": "2026-12-24T00:50:01.431732Z",
+    "end_utc": "2026-12-24T04:32:18.899901Z",
+    "hours": 3.7049
+  },
+  "databricks": {
+    "rows": [],
+    "error": null,
+    "lakebase_dbu": 0.0,
+    "workspace_id": "7474653045314606",
+    "diagnostics": {
+      "workspace_id": "7474653045314606",
+      "latest_billed_end": "2026-12-24T01:00:00.000Z",
+      "rows_workspace_window": "4",
+      "workspaces_with_project_tag": "7474653045314606"
+    }
+  },
+  "aws": {
+    "cost_explorer": {
+      "usd": 0.0,
+      "method": "unavailable",
+      "by_architecture": {},
+      "error": "ClientError: An error occurred (AccessDeniedException) when calling the GetCostAndUsage operation: User: arn:aws:sts::332745928618:assumed-role/AWSReservedSSO_databricks-sandbox-admin_cb35520eb3ee11c2/alex.feng@databricks.com is not authorized to perform: ce:GetCostAndUsage on resource: arn:aws:ce:us-east-1:332745928618:/GetCostAndUsage because no identity-based policy allows the ce:GetCostAndUsage action"
+    },
+    "estimate": {
+      "usd": 1.9847264461637975,
+      "always_on_hourly": 0.53571001,
+      "resources": [
+        {
+          "name": "ecs-fargate-arm-x1-sink-2vcpu-4gb",
+          "hourly_usd": 0.079,
+          "share": 1.0,
+          "always_on": true
+        },
+        {
+          "name": "ecs-fargate-arm-capture-source-1vcpu-4gb",
+          "hourly_usd": 0.0466,
+          "share": 0.3333,
+          "always_on": true
+        },
+        {
+          "name": "msk-3x-kafka.m7g.large",
+          "hourly_usd": 0.612,
+          "share": 0.3333,
+          "always_on": true
+        },
+        {
+          "name": "msk-storage-300gb-gp2",
+          "hourly_usd": 0.0411,
+          "share": 0.3333,
+          "always_on": true
+        },
+        {
+          "name": "shared-mesh-node-c7i.xlarge",
+          "hourly_usd": 0.1785,
+          "share": 1.0,
+          "always_on": true
+        },
+        {
+          "name": "shared-nat-gateway",
+          "hourly_usd": 0.045,
+          "share": 1.0,
+          "always_on": true
+        }
+      ]
+    }
+  }
+}

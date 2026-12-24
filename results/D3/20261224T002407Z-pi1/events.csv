@@ -1,0 +1,3 @@
+ts_utc,component,event,detail,downtime_ms
+2026-12-24T05:36:21.570540Z,target,error,AdminShutdown: terminating connection due to administrator command,
+2026-12-24T05:36:21.692446Z,target,reconnect,connect_ms=71.8,121.9

@@ -1,0 +1,32 @@
+2026-12-24T00:50:35.318370Z probe agent started (ecs): arn:aws:ecs:us-west-2:332745928618:task/sqllb-bench/74ae574b18da4407a93f00c3aa2e6c0f session=s3://sqllb-bench-harness-332745928618/sessions/X1/20261224T002407Z-pi5/
+2026-12-24T00:51:03.434099Z preflight ok: {'agent_state': 'READY', 'rtt_samples_ok': 6, 'rtt_last_ms': 164.161759, 'sqlserver_select1': True, 'lakebase_query': True}
+2026-12-24T00:51:03.971740Z phase -> warmup (probing=False, lakebase_connected=True)
+2026-12-24T00:51:19.819858Z warm-up: 3/3 rows visible, first 3412.917 ms, max 3412.917 ms in 15.155 s
+2026-12-24T00:51:29.760915Z phase -> idle (probing=True, lakebase_connected=True)
+2026-12-24T01:01:32.431765Z phase -> idle:settle (probing=False, lakebase_connected=True)
+2026-12-24T01:16:56.671222Z reconcile idle: {"source_rows": 63, "target_rows": 63, "missing": 0, "extra": 0, "different": 0, "settled": true, "settle_s": 0.0}
+2026-12-24T01:16:58.997917Z phase -> steady_100 (probing=True, lakebase_connected=True)
+2026-12-24T01:27:01.744948Z phase -> steady_1000 (probing=True, lakebase_connected=True)
+2026-12-24T01:37:04.503590Z phase -> steady:settle (probing=False, lakebase_connected=True)
+2026-12-24T01:52:56.934228Z reconcile steady: {"source_rows": 330080, "target_rows": 330080, "missing": 0, "extra": 0, "different": 0, "settled": true, "settle_s": 0.0}
+2026-12-24T01:52:59.511846Z phase -> burst (probing=True, lakebase_connected=True)
+2026-12-24T01:54:14.616352Z phase -> burst:settle (probing=False, lakebase_connected=True)
+2026-12-24T02:09:48.535000Z reconcile burst: {"source_rows": 380088, "target_rows": 380088, "missing": 0, "extra": 0, "different": 0, "settled": true, "settle_s": 0.0}
+2026-12-24T02:09:51.007878Z phase -> hot_row (probing=True, lakebase_connected=True)
+2026-12-24T02:14:53.944904Z phase -> hot_row:settle (probing=False, lakebase_connected=True)
+2026-12-24T02:30:39.424201Z reconcile hot_row: {"source_rows": 380097, "target_rows": 380097, "missing": 0, "extra": 0, "different": 0, "settled": true, "settle_s": 0.0}
+2026-12-24T02:30:41.747650Z phase -> deletes (probing=True, lakebase_connected=True)
+2026-12-24T02:32:21.820876Z phase -> deletes:settle (probing=False, lakebase_connected=True)
+2026-12-24T02:48:03.322550Z reconcile deletes: {"source_rows": 380096, "target_rows": 380096, "missing": 0, "extra": 0, "different": 0, "settled": true, "settle_s": 0.0}
+2026-12-24T02:48:05.752651Z phase -> outage (probing=True, lakebase_connected=True)
+2026-12-24T02:49:17.287524Z control X1 outage-start rc=0 in 11.1s
+2026-12-24T03:00:10.732965Z control X1 outage-end rc=0 in 49.0s
+2026-12-24T03:05:13.758658Z phase -> outage:settle (probing=False, lakebase_connected=True)
+2026-12-24T03:20:59.719243Z reconcile outage: {"source_rows": 433267, "target_rows": 433267, "missing": 0, "extra": 0, "different": 0, "settled": true, "settle_s": 0.0}
+2026-12-24T03:21:01.254907Z phase -> coldstart (probing=False, lakebase_connected=True)
+2026-12-24T03:21:01.908553Z phase -> coldstart (probing=False, lakebase_connected=False)
+2026-12-24T03:37:12.367060Z control X1 status rc=1 in 11.3s
+2026-12-24T03:37:13.260670Z phase -> coldstart:done (probing=False, lakebase_connected=True)
+2026-12-24T04:15:59.306740Z phase -> coldstart:settle (probing=False, lakebase_connected=True)
+2026-12-24T04:31:43.197675Z reconcile coldstart: {"source_rows": 433269, "target_rows": 433269, "missing": 0, "extra": 0, "different": 0, "settled": true, "settle_s": 0.0}
+2026-12-24T04:33:02.154754Z results written to /Users/alex.feng/Documents/db-projects/sqllb-bench-state/results/X1/20261224T002407Z-pi5

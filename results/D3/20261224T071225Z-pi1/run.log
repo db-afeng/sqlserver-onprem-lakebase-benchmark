@@ -1,0 +1,19 @@
+2026-12-24T07:38:05.872468Z probe agent started (ecs): arn:aws:ecs:us-west-2:332745928618:task/sqllb-bench/0c41aee92b404253a47f39598066a095 session=s3://sqllb-bench-harness-332745928618/sessions/D3/20261224T071225Z-pi1/
+2026-12-24T07:38:33.916941Z preflight ok: {'agent_state': 'READY', 'rtt_samples_ok': 6, 'rtt_last_ms': 169.847677, 'sqlserver_select1': True, 'lakebase_query': True}
+2026-12-24T07:38:44.408973Z phase -> warmup (probing=False, lakebase_connected=True)
+2026-12-24T07:39:00.382576Z warm-up: 3/3 rows visible, first 1537.101 ms, max 2151.841 ms in 14.042 s
+2026-12-24T07:39:11.295876Z phase -> outage (probing=True, lakebase_connected=True)
+2026-12-24T07:40:17.831611Z control D3 outage-start rc=0 in 5.2s
+2026-12-24T07:50:37.923042Z control D3 outage-end rc=0 in 15.8s
+2026-12-24T07:56:12.158764Z phase -> outage:settle (probing=False, lakebase_connected=True)
+2026-12-24T08:12:17.457715Z reconcile outage: {"source_rows": 872502, "target_rows": 872502, "missing": 0, "extra": 0, "different": 0, "settled": true, "settle_s": 0.0}
+2026-12-24T08:12:24.374342Z phase -> coldstart (probing=False, lakebase_connected=True)
+2026-12-24T08:12:25.045839Z phase -> coldstart (probing=False, lakebase_connected=False)
+2026-12-24T09:26:09.034039Z control D3 status rc=0 in 9.6s
+2026-12-24T09:26:09.938049Z phase -> coldstart:done (probing=False, lakebase_connected=True)
+2026-12-24T09:26:10.374978Z phase -> coldstart:settle (probing=False, lakebase_connected=True)
+2026-12-24T09:41:48.515525Z reconcile coldstart: {"source_rows": 872504, "target_rows": 872504, "missing": 0, "extra": 0, "different": 0, "settled": true, "settle_s": 0.0}
+2026-12-24T09:41:54.987938Z phase -> schema_change (probing=True, lakebase_connected=True)
+2026-12-24T09:48:05.254825Z phase -> schema_change:settle (probing=False, lakebase_connected=True)
+2026-12-24T10:04:01.587391Z reconcile schema_change: {"source_rows": 890726, "target_rows": 890726, "missing": 0, "extra": 0, "different": 0, "settled": true, "settle_s": 0.0}
+2026-12-24T10:05:04.358883Z results written to /Users/alex.feng/Documents/db-projects/sqllb-bench-state/results/D3/20261224T071225Z-pi1

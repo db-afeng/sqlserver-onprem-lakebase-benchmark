@@ -1,0 +1,99 @@
+{
+  "c0001-warmup": {
+    "action": "warmup",
+    "complete": true,
+    "elapsed_s": 13.632,
+    "ended_utc": "2026-12-24T07:38:58.940377Z",
+    "error": null,
+    "finished_utc": "2026-12-24T07:38:58.940401Z",
+    "first_visible_ms": 2248.835,
+    "id": "c0001-warmup",
+    "interval_s": 5.0,
+    "max_visible_ms": 2248.835,
+    "ok": true,
+    "probes": [
+      {
+        "commit_est_utc": "2026-12-24T07:38:46.775248Z",
+        "latency_ms": 2248.835,
+        "probe_id": 1798097892200000,
+        "status": "ok",
+        "visible_utc": "2026-12-24T07:38:49.024083Z"
+      },
+      {
+        "commit_est_utc": "2026-12-24T07:38:52.019752Z",
+        "latency_ms": 1644.661,
+        "probe_id": 1798097892200001,
+        "status": "ok",
+        "visible_utc": "2026-12-24T07:38:53.664413Z"
+      },
+      {
+        "commit_est_utc": "2026-12-24T07:38:57.215101Z",
+        "latency_ms": 1720.503,
+        "probe_id": 1798097892200002,
+        "status": "ok",
+        "visible_utc": "2026-12-24T07:38:58.935603Z"
+      }
+    ],
+    "received_utc": "2026-12-24T07:38:45.308075Z",
+    "rows": 3,
+    "rows_requested": 3,
+    "started_utc": "2026-12-24T07:38:45.308152Z",
+    "timeout_s": 600.0,
+    "write_attempts_failed": 0,
+    "write_errors": []
+  },
+  "c0002-raw_coldstart": {
+    "action": "raw_coldstart",
+    "attempts": 1,
+    "connect_ms": 1154.67,
+    "errors": [],
+    "finished_utc": "2026-12-24T08:12:30.146503Z",
+    "first_query_ms": 15.032,
+    "id": "c0002-raw_coldstart",
+    "ok": true,
+    "received_utc": "2026-12-24T08:12:28.976431Z",
+    "started_utc": "2026-12-24T08:12:28.976496Z",
+    "total_ms": 1169.706
+  },
+  "c0003-raw_coldstart": {
+    "action": "raw_coldstart",
+    "attempts": 1,
+    "connect_ms": 1295.75,
+    "errors": [],
+    "finished_utc": "2026-12-24T08:17:37.423816Z",
+    "first_query_ms": 27.39,
+    "id": "c0003-raw_coldstart",
+    "ok": true,
+    "received_utc": "2026-12-24T08:17:36.100327Z",
+    "started_utc": "2026-12-24T08:17:36.100384Z",
+    "total_ms": 1323.144
+  },
+  "c0004-raw_coldstart": {
+    "action": "raw_coldstart",
+    "attempts": 1,
+    "connect_ms": 1172.599,
+    "errors": [],
+    "finished_utc": "2026-12-24T08:22:53.936791Z",
+    "first_query_ms": 6.059,
+    "id": "c0004-raw_coldstart",
+    "ok": true,
+    "received_utc": "2026-12-24T08:22:52.757813Z",
+    "started_utc": "2026-12-24T08:22:52.757848Z",
+    "total_ms": 1178.66
+  },
+  "c0005-e2e_coldstart": {
+    "action": "e2e_coldstart",
+    "commit_est_utc": "2026-12-24T08:28:06.278125Z",
+    "db_commit_utc": "2026-12-24T08:28:06.272180Z",
+    "finished_utc": "2026-12-24T08:28:13.710288Z",
+    "first_connect_ms": 1139.243,
+    "id": "c0005-e2e_coldstart",
+    "latency_ms": 7430.742,
+    "ok": true,
+    "probe_id": 1798097892200773,
+    "received_utc": "2026-12-24T08:28:04.848073Z",
+    "reconnects": 0,
+    "timed_out": false,
+    "visible_utc": "2026-12-24T08:28:13.708868Z"
+  }
+}

@@ -1,0 +1,140 @@
+{
+  "ok": true,
+  "measured_utc": "2026-12-24T00:24:08Z",
+  "billing": "free",
+  "checks": [
+    {
+      "name": "subscriptions",
+      "ok": true,
+      "expected": "only Zero Trust Free (rate plan teams_free) at price 0",
+      "actual": "teams_free at price 0",
+      "detail": "billing free: only Zero Trust Free"
+    },
+    {
+      "name": "seats",
+      "ok": true,
+      "expected": "under 50 users holding an access_seat or gateway_seat (Free limit 50; warn at 45; expected 0)",
+      "actual": "0",
+      "detail": "0 of 50 Free seats in use (0 Zero Trust users listed)"
+    },
+    {
+      "name": "tunnel",
+      "ok": true,
+      "expected": "exactly 1 Cloudflare Tunnel, onprem-sqlserver (the one in the tunnel token), healthy",
+      "actual": "onprem-sqlserver (healthy)",
+      "detail": "id 910eae29-f1b4-4e8e-a772-a09bc69bce69"
+    },
+    {
+      "name": "tunnel_connectors",
+      "ok": true,
+      "expected": "exactly 1 active connector, arch linux_* (the Docker cloudflared)",
+      "actual": "linux_arm64 active (4 edge connections)",
+      "detail": "connector 704c3a66-ff0f-407e-8d19-470fca6ae1d7"
+    },
+    {
+      "name": "mesh_node",
+      "ok": true,
+      "expected": "exactly 1 Mesh node, sqllb-bench-aws-relay, healthy",
+      "actual": "sqllb-bench-aws-relay (healthy)",
+      "detail": "id 25724c82-21fa-4e3d-a9bc-39ce380bd6a2"
+    },
+    {
+      "name": "mesh_stale_nodes",
+      "ok": true,
+      "expected": "exactly 1 Mesh registration (identity warp_connector@...), and it is the Mesh node's connected client",
+      "actual": "1 Mesh registration, 1 connected client, 0 stale",
+      "detail": "device 01a2a0f7-2bc1-1ce8-8987-625ad05641a5"
+    },
+    {
+      "name": "routes",
+      "ok": true,
+      "expected": "exactly 2 routes: 172.28.0.0/24 -> onprem-sqlserver, 10.20.0.0/16 -> sqllb-bench-aws-relay; no hostname routes",
+      "actual": "10.20.0.0/16 -> sqllb-bench-aws-relay, 172.28.0.0/24 -> onprem-sqlserver",
+      "detail": "ok"
+    },
+    {
+      "name": "device_identities",
+      "ok": true,
+      "expected": "every enrolled device has the Mesh identity warp_connector@<team>.cloudflareaccess.com",
+      "actual": "1 enrolled device: warp_connector@blue-wind-64b4.cloudflareaccess.com",
+      "detail": "ok"
+    },
+    {
+      "name": "device_profiles",
+      "ok": true,
+      "expected": "the default profile + \"sqllb-bench Mesh nodes\"",
+      "actual": "default, \"sqllb-bench Mesh nodes\"",
+      "detail": "ok"
+    },
+    {
+      "name": "zones",
+      "ok": true,
+      "expected": "0 zones",
+      "actual": "0",
+      "detail": "none visible to this token (it lists only zones it can read)"
+    },
+    {
+      "name": "proxy_endpoints",
+      "ok": true,
+      "expected": "0 Gateway proxy endpoints",
+      "actual": "0",
+      "detail": "none"
+    },
+    {
+      "name": "infrastructure_targets",
+      "ok": true,
+      "expected": "0 Access infrastructure targets",
+      "actual": "0",
+      "detail": "none"
+    },
+    {
+      "name": "access_apps",
+      "ok": true,
+      "expected": "0 Access applications",
+      "actual": "0",
+      "detail": "none"
+    },
+    {
+      "name": "dex_tests",
+      "ok": true,
+      "expected": "0 DEX tests",
+      "actual": "0",
+      "detail": "none"
+    },
+    {
+      "name": "gateway_egress_rules",
+      "ok": true,
+      "expected": "0 Gateway egress policies (dedicated egress IPs are not in Free)",
+      "actual": "0",
+      "detail": "none (2 Gateway policies in total)"
+    },
+    {
+      "name": "gateway_browser_isolation",
+      "ok": true,
+      "expected": "unset (Browser Isolation is not in Free)",
+      "actual": "unset",
+      "detail": "Gateway settings: browser_isolation"
+    },
+    {
+      "name": "gateway_antivirus",
+      "ok": true,
+      "expected": "unset",
+      "actual": "unset",
+      "detail": "Gateway settings: antivirus"
+    },
+    {
+      "name": "gateway_tls_decryption",
+      "ok": true,
+      "expected": "unset",
+      "actual": "{\"enabled\":false}",
+      "detail": "Gateway settings: tls_decrypt"
+    },
+    {
+      "name": "logpush_jobs",
+      "ok": true,
+      "expected": "0 Logpush jobs",
+      "actual": "unknown (HTTP 403)",
+      "detail": "this API token can't read Logpush jobs; not counted as a failure"
+    }
+  ]
+}

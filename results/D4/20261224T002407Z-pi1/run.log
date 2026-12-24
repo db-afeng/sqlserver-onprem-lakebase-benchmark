@@ -1,0 +1,22 @@
+2026-12-24T04:33:26.164131Z probe agent started (ecs): arn:aws:ecs:us-west-2:332745928618:task/sqllb-bench/a293fdf8283743799021193fc91a45b4 session=s3://sqllb-bench-harness-332745928618/sessions/D4/20261224T002407Z-pi1/
+2026-12-24T04:33:53.482518Z preflight ok: {'agent_state': 'READY', 'rtt_samples_ok': 6, 'rtt_last_ms': 166.85961, 'sqlserver_select1': True, 'lakebase_query': True}
+2026-12-24T04:33:58.478636Z phase -> warmup (probing=False, lakebase_connected=True)
+2026-12-24T04:34:15.738145Z warm-up: 3/3 rows visible, first 3974.558 ms, max 4270.168 ms in 16.164 s
+2026-12-24T04:34:16.649207Z phase -> idle (probing=True, lakebase_connected=True)
+2026-12-24T04:44:18.897953Z phase -> idle:settle (probing=False, lakebase_connected=True)
+2026-12-24T05:00:03.316290Z reconcile idle: {"source_rows": 433359, "target_rows": 433359, "missing": 0, "extra": 0, "different": 3, "settled": false, "settle_s": 915.2}
+2026-12-24T05:00:06.200593Z phase -> steady_100 (probing=True, lakebase_connected=True)
+2026-12-24T05:10:08.536520Z phase -> steady_1000 (probing=True, lakebase_connected=True)
+2026-12-24T05:20:11.223807Z phase -> steady:settle (probing=False, lakebase_connected=True)
+2026-12-24T05:36:18.509542Z reconcile steady: {"source_rows": 763259, "target_rows": 763259, "missing": 0, "extra": 0, "different": 3, "settled": false, "settle_s": 927.0}
+2026-12-24T05:36:21.469901Z phase -> burst (probing=True, lakebase_connected=True)
+2026-12-24T05:37:39.836068Z phase -> burst:settle (probing=False, lakebase_connected=True)
+2026-12-24T05:53:30.074410Z reconcile burst: {"source_rows": 813275, "target_rows": 813275, "missing": 0, "extra": 0, "different": 3, "settled": false, "settle_s": 907.1}
+2026-12-24T05:53:32.807692Z phase -> hot_row (probing=True, lakebase_connected=True)
+2026-12-24T05:58:35.074887Z phase -> hot_row:settle (probing=False, lakebase_connected=True)
+2026-12-24T06:15:02.554431Z reconcile hot_row: {"source_rows": 813285, "target_rows": 813285, "missing": 0, "extra": 0, "different": 3, "settled": false, "settle_s": 907.6}
+2026-12-24T06:15:05.606850Z phase -> deletes (probing=True, lakebase_connected=True)
+2026-12-24T06:15:44.820943Z phase -> deletes:settle (probing=False, lakebase_connected=True)
+2026-12-24T06:31:31.328410Z reconcile deletes: {"source_rows": 813284, "target_rows": 813284, "missing": 0, "extra": 0, "different": 3, "settled": false, "settle_s": 904.4}
+2026-12-24T06:31:34.356070Z phase -> outage (probing=True, lakebase_connected=True)
+2026-12-24T06:33:38.160738Z control D4 outage-start rc=0 in 62.9s
