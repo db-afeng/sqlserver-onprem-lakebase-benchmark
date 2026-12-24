@@ -15,11 +15,11 @@
 # only when this tree is a git checkout's top level; from an export or copy MANIFEST records `unknown`.
 # Refuses while <state>/RUN_IN_PROGRESS or any <state>/*_WINDOW exists. Stages the bundle in a private temp
 # dir and checks it there: bash -n, the harness validator on harness.yaml, `grep -rF` for the worktrees
-# directory name, and the staged `status` from /tmp. Then replaces each file by writing a temp copy next to
-# it and renaming it into place (control.sh last; a control.sh that is already running keeps reading its
-# old file), checks the installed files against MANIFEST and runs the installed `status` from /tmp (exit 0
-# running or 3 stopped/paused; status reads Lakebase only through get-endpoint, which never wakes it).
-# Runtime files in <state>/archs/D3 are left alone. Never reads .env.
+# directory name (fails closed: only grep's exit 1 counts as no match), and the staged `status` from /tmp.
+# Then replaces each file by writing a temp copy next to it and renaming it into place (control.sh last; a
+# running control.sh keeps reading its old file), checks the installed files against MANIFEST and for the
+# worktrees name again, and runs the installed `status` from /tmp (exit 0 running or 3 stopped/paused;
+# status reads Lakebase only through get-endpoint, which never wakes it). Leaves runtime files alone.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"
@@ -28,6 +28,20 @@ GUARD="sqllb-bench-""worktrees" # split so that this file can mention it without
 
 log() { printf '[d3-install] %s\n' "$*" >&2; }
 die() { log "ERROR: $*"; exit 1; }
+
+# check_guard WHAT DIR PATH...: die if a file under DIR mentions $GUARD. Fails closed: grep exit 1 is the only
+# "no match"; 0 (a match) and anything else (2 = error, e.g. an unreadable file, a missing grep, or a failed
+# cd, mapped to 3) abort the install.
+check_guard() {
+  local what="$1" dir="$2" out rc=0
+  shift 2
+  out="$(cd "$dir" 2>/dev/null || exit 3; grep -rlF -- "$GUARD" "$@")" || rc=$?
+  case "$rc" in
+    1) ;;
+    0) die "$what file(s) mention $GUARD: $(printf '%s\n' "$out" | paste -sd' ' -)" ;;
+    *) die "$what: grep for $GUARD in $dir failed (rc=$rc); refusing, since the bundle can't be checked" ;;
+  esac
+}
 
 state="${SQLLB_STATE_DIR:-$DEFAULT_STATE}"
 while [ $# -gt 0 ]; do
@@ -114,8 +128,7 @@ fi
 for f in "${FILES[@]}"; do chmod "$(mode_of "$f")" "$stage/$f"; done
 [ "$dirty" != true ] || log "WARNING: installing uncommitted changes: $dirty_files"
 
-hits="$(cd "$stage" && grep -rlF "$GUARD" . || true)"
-[ -z "$hits" ] || die "bundle file(s) mention $GUARD: $(echo "$hits" | paste -sd' ' -)"
+check_guard "bundle" "$stage" .
 
 # run_status DIR: control.sh status from /tmp with the harness's environment (SQLLB_STATE_DIR set, no
 # ENV_FILE). Prints the JSON line; fails unless exit 0 (running) or 3 (stopped or paused).
@@ -136,8 +149,7 @@ for f in "${FILES[@]}"; do
 done
 
 (cd "$dest" && grep -E '^[0-9a-f]{64}  ' MANIFEST | shasum -a 256 -c --status) || die "installed files don't match $dest/MANIFEST"
-hits="$(cd "$dest" && grep -lF "$GUARD" "${FILES[@]}" || true)"
-[ -z "$hits" ] || die "installed bundle file(s) mention $GUARD: $(echo "$hits" | paste -sd' ' -)"
+check_guard "installed bundle" "$dest" "${FILES[@]}"
 log "installed $dest from $ref $commit (dirty: $dirty)"
 log "status of the installed bundle, run from /tmp:"
 run_status "$dest"

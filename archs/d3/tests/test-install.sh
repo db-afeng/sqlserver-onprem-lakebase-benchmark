@@ -14,6 +14,9 @@
 #    that fails: exit 3 (stopped), no git call, MANIFEST `unknown`.
 # 3. Refusals leave the installed bundle unchanged: a staged file mentioning the worktrees dir, a failing
 #    harness validator, <state>/RUN_IN_PROGRESS, another build's *_WINDOW.
+# 4. The worktrees guard fails closed: with a `grep` shim that exits 2 on the guard search, the install
+#    refuses at the staged check (installed files unchanged) and, when only the post-swap check fails, still
+#    exits non-zero; no lock or temp files are left either way.
 set -euo pipefail
 d3="$(cd "$(dirname "$0")/.." && pwd)"
 repo="$(cd "$d3/../.." && pwd)"
@@ -42,7 +45,21 @@ case "$1 $2" in
 esac
 SHIM
 printf '#!/bin/sh\necho "git $*" >>"%s/git.log"\nexit 97\n' "$work/nogit" >"$work/nogit/git"
-chmod +x "$work/bin/databricks" "$work/nogit/git"
+# grep shim: the N+1-th and later guard searches (an argument equal to the worktrees dir name) exit 2, as
+# for an I/O error; everything else goes to the real grep. GREP_FAIL_AFTER=N, count in GREP_COUNT.
+real_grep="$(command -v grep)"
+mkdir -p "$work/badgrep"
+cat >"$work/badgrep/grep" <<SHIM
+#!/bin/sh
+for a in "\$@"; do
+  if [ "\$a" = "$guard" ]; then
+    n=\$(( \$(cat "\$GREP_COUNT" 2>/dev/null || echo 0) + 1 )); echo "\$n" >"\$GREP_COUNT"
+    if [ "\$n" -gt "\$GREP_FAIL_AFTER" ]; then echo "grep: simulated read error" >&2; exit 2; fi
+  fi
+done
+exec "$real_grep" "\$@"
+SHIM
+chmod +x "$work/bin/databricks" "$work/nogit/git" "$work/badgrep/grep"
 
 fail=0
 check() { if eval "$2"; then echo "PASS  $1"; else echo "FAIL  $1"; fail=1; fi; }
@@ -50,6 +67,15 @@ install() { # install <install.sh> [STATE]: run the installer with the fake CLI;
   set +e
   env -u SQLLB_STATE_DIR PATH="$work/bin:$PATH" CALLS="$calls" GIT_CEILING_DIRECTORIES="$work" TMPDIR="$work/tmp" \
     bash "$1" --state "${2:-$state}" >"$work/install.out" 2>"$work/install.err"
+  rc=$?
+  set -e
+}
+install_badgrep() { # install_badgrep N: the installer with the grep shim failing after N guard searches; sets rc
+  rm -f "$work/grep.count"
+  set +e
+  env -u SQLLB_STATE_DIR PATH="$work/badgrep:$work/bin:$PATH" CALLS="$calls" GREP_FAIL_AFTER="$1" \
+    GREP_COUNT="$work/grep.count" GIT_CEILING_DIRECTORIES="$work" TMPDIR="$work/tmp" \
+    bash "$d3/install.sh" --state "$state" >"$work/install.out" 2>"$work/install.err"
   rc=$?
   set -e
 }
@@ -134,6 +160,18 @@ install "$d3/install.sh"
 check "refuses while another build's *_WINDOW exists (rc=$rc); installed files unchanged" \
   '[ "$rc" != 0 ] && grep -q D4_SMOKE_WINDOW "$work/install.err" && [ "$(fingerprint)" = "$before" ] && [ -z "$(leftovers "$dest")" ]'
 rm -f "$state/D4_SMOKE_WINDOW"
+
+# --- 4. the worktrees guard fails closed ----------------------------------------------------------
+install_badgrep 0
+check "grep rc 2 on the staged guard check: refused (rc=$rc); installed files unchanged, no leftovers" \
+  '[ "$rc" != 0 ] && grep -q "^\[d3-install\] ERROR: bundle: grep for $guard .* failed (rc=2)" "$work/install.err" &&
+   [ "$(cat "$work/grep.count")" = 1 ] && [ "$(fingerprint)" = "$before" ] && [ -z "$(leftovers "$dest")" ]'
+install_badgrep 1
+check "grep rc 2 on the installed guard check (after the swap): exit non-zero (rc=$rc), no leftovers" \
+  '[ "$rc" != 0 ] && grep -q "^\[d3-install\] ERROR: installed bundle: grep for $guard .* failed (rc=2)" "$work/install.err" &&
+   [ "$(cat "$work/grep.count")" = 2 ] && [ -z "$(leftovers "$dest")" ]'
+install "$d3/install.sh"
+check "with the real grep again: exit 0 (rc=$rc), MANIFEST checks" '[ "$rc" = 0 ] && manifest_ok "$dest"'
 
 if [ "$fail" = 0 ]; then echo "ALL PASS"; else
   echo "FAILED"
