@@ -605,24 +605,33 @@ resume_task() {
 }
 
 status_json() {
-  local instance_id tasks
+  local instance_id instance_status tasks rendered stopped_rc
   instance_id="$(jq -r '.replication_instance_id.value' "$OUTPUTS_JSON")"
   tasks="$(aws_dms describe-replication-tasks \
     --filters "Name=replication-instance-arn,Values=$(jq -r '.replication_instance_arn.value' "$OUTPUTS_JSON")" \
     --query 'ReplicationTasks[].{id:ReplicationTaskIdentifier,status:Status,stop_reason:StopReason,task_arn:ReplicationTaskArn}' \
-    --output json)"
+    --output json)" || return $?
+  instance_status="$(aws_dms describe-replication-instances \
+    --filters "Name=replication-instance-id,Values=$instance_id" \
+    --query 'ReplicationInstances[0].ReplicationInstanceStatus' \
+    --output text)" || return $?
 
-  jq -cn \
+  rendered="$(jq -cn \
     --arg arch x3 \
     --arg selected_variant "$VARIANT" \
     --arg instance_id "$instance_id" \
-    --arg instance_status "$(aws_dms describe-replication-instances --filters "Name=replication-instance-id,Values=$instance_id" --query 'ReplicationInstances[0].ReplicationInstanceStatus' --output text)" \
+    --arg instance_status "$instance_status" \
     --argjson dms_hourly_usd "$DMS_HOURLY_USD" \
     --arg note "DMS instance-based replication instances cannot be stopped; stop only halts replication tasks." \
     --argjson tasks "$tasks" \
-    '{arch:$arch, selected_variant:$selected_variant, instance:{id:$instance_id,status:$instance_status,hourly_usd_estimate:$dms_hourly_usd}, tasks:$tasks, stopped_cost_note:$note}'
+    '{arch:$arch, selected_variant:$selected_variant, instance:{id:$instance_id,status:$instance_status,hourly_usd_estimate:$dms_hourly_usd}, tasks:$tasks, stopped_cost_note:$note}')" || return $?
+  printf '%s\n' "$rendered"
   if jq -e 'all(.[]; (.status == "ready" or .status == "stopped" or .status == "failed"))' >/dev/null <<<"$tasks"; then
     return 3
+  fi
+  stopped_rc=$?
+  if [ "$stopped_rc" -ne 1 ]; then
+    return "$stopped_rc"
   fi
 }
 
