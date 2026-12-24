@@ -4,7 +4,7 @@ D4 is the Databricks micro-batch path for group G1. It consumes the shared CAPTU
 
 ```
 bench_cdc CDC -> CAPTURE-MSK -> MSK sqllb.bench_cdc.dbo.{probe,orders}
-                    -> Databricks DBR 18 jobs compute (m6i.large driver + c6i.xlarge worker)
+                    -> Databricks DBR 18 jobs compute (m6i.xlarge driver + c6i.xlarge worker)
                     -> Delta lakebase_sqlserver_catalog.sqllb_d4.bronze_events
                     -> Lakebase sqllb-d4 bench.probe / bench.orders
 ```
@@ -16,8 +16,8 @@ bench_cdc CDC -> CAPTURE-MSK -> MSK sqllb.bench_cdc.dbo.{probe,orders}
 | Lakebase project `sqllb-d4`, schema `bench`, tables `probe` and `orders`, roles `bench_apply` and `bench_probe` | Databricks Lakebase | `archs/d4/lakebase.sh setup` |
 | Secret `sqllb-bench/lakebase/d4` and `.env` `LAKEBASE_D4_*` | AWS Secrets Manager and main checkout `.env` | `lakebase.sh` |
 | Secret scope `sqllb-bench`, key `lakebase-d4` | Databricks workspace secrets | `lakebase.sh`; consumed by Spark |
-| UC schema/volume/table `lakebase_sqlserver_catalog.sqllb_d4` | Unity Catalog | Spark job creates if missing |
-| Streaming run + job cluster | Databricks DBR 18 jobs compute, `m6i.large` driver + one `c6i.xlarge` worker, on-demand, no autoscaling/spot, run `timeout_seconds` safety net | `control.sh start` |
+| UC schema/volumes/table `lakebase_sqlserver_catalog.sqllb_d4` | Unity Catalog | Spark job creates if missing |
+| Streaming run + job cluster | Databricks DBR 18 jobs compute, `m6i.xlarge` driver + one `c6i.xlarge` worker, on-demand, no autoscaling/spot, run `timeout_seconds` safety net | `control.sh start` |
 
 ## Apply Semantics
 
@@ -33,11 +33,13 @@ Every micro-batch parses Debezium JSON envelopes, ignores null tombstones for ap
 - `c`, `u`, `r`: `INSERT ... ON CONFLICT DO UPDATE`
 - `d`: `DELETE FROM bench.<table> WHERE pk = ?`
 
-After the Lakebase transaction succeeds, the batch idempotently appends raw Kafka records to `lakebase_sqlserver_catalog.sqllb_d4.bronze_events`, including tombstones, with Delta `txnAppId=sqllb-d4-bronze-v1` and `txnVersion=<batch_id>`. Replays therefore re-apply idempotent Lakebase writes and Delta skips duplicate bronze commits for already committed batch IDs.
+After the Lakebase transaction succeeds, the batch idempotently appends raw Kafka records to `lakebase_sqlserver_catalog.sqllb_d4.bronze_events`, including tombstones, with Delta `txnAppId=sqllb-d4-bronze-v1` and `txnVersion=<batch_id>`. Replays therefore re-apply idempotent Lakebase writes and Delta skips duplicate bronze commits for already committed batch IDs. Bronze auto-compaction and optimize-write are disabled on the table and job because G1 showed auto-compaction every 8-10 writes; any `OPTIMIZE` is an explicit out-of-band maintenance step, not part of the benchmark apply loop.
 
 `sqllb-d4-bronze-v1` is intentionally stable for the current checkpoint so replayed batch IDs are idempotent. If the D4 checkpoint is reset or deleted, bump the app id before replaying, otherwise Delta may treat new batch IDs as already committed for the old app id.
 
 The target tables are owned by native Postgres role `bench_apply` per contract §9. The role password is stored in AWS Secrets Manager, Databricks secret scope `sqllb-bench`, and the main `.env`; it is not printed. This is a documented deviation from OAuth because OAuth database tokens expire hourly and D4 runs long-lived streams. The native secret can be rotated by rerunning `lakebase.sh setup`.
+
+The driver reuses one `psycopg` connection across micro-batches, while still committing one Postgres transaction per batch. Transient apply errors close that connection and retry with the existing backoff, so the next attempt reconnects cleanly. If no data flows, the driver closes the connection after `D4_PG_IDLE_CLOSE_S` seconds (default 240) so the Lakebase endpoint can still suspend after its 300 s idle timeout.
 
 ## Control
 
@@ -57,6 +59,8 @@ archs/d4/control.sh stop           # cancels stream; Databricks terminates the j
 The job cluster reuses the instance profile produced by the D3/shared access task in `<state>/outputs/spark-msk-access.json`; D4 does not create another profile. D4 never starts or stops CAPTURE-MSK itself. The G1 harness owns shared capture startup; D4 `start` only waits up to about 120 s for CAPTURE-MSK to already be running and fails with a clear message otherwise.
 
 Before the streaming query starts, the driver warms Lakebase with a `SELECT 1`, warms Delta by reading the bronze snapshot, and warms the MSK IAM path with a one-row bounded Kafka batch read. `control.sh start` gates on a fresh heartbeat with `warm=true`, so the first harness profile does not absorb driver warm-up. `control.sh start` is idempotent for the same trigger: if the recorded Databricks run is `RUNNING` and the warm driver heartbeat is fresh, it logs a no-op and returns 0. If the requested `D4_TRIGGER` differs from the recorded run trigger, `start` restarts the stream so trigger sweeps do not reuse the previous processingTime.
+
+Driver settings match the D3 stall fix: `m6i.xlarge` driver, `c6i.xlarge` worker, and `spark.driver.extraJavaOptions` includes `-XX:ReservedCodeCacheSize=512m -XX:+UseCodeCacheFlushing` merged with any `D4_DRIVER_EXTRA_JAVA_OPTIONS`. Cluster log delivery is enabled at `dbfs:/Volumes/lakebase_sqlserver_catalog/sqllb_d4/cluster_logs`, a UC volume created by the Spark job. If phase-2 proof shows that access mode cannot deliver cluster logs to a UC volume, use `D4_CLUSTER_LOG_DESTINATION=dbfs:/cluster-logs/sqllb-d4` for the installed bundle.
 
 ## Trigger Sweep
 
@@ -85,12 +89,13 @@ The smoke uses `bench_writer`, sleeps a random 0-5 seconds before each source wr
 
 ## Cost
 
-When stopped, D4 itself is intended to bill `$0/hr`: the Spark run is cancelled, the jobs-compute cluster terminates, and Lakebase can suspend after 300 seconds. Shared G1 MSK continues to bill under CAPTURE-MSK until the orchestrator tears it down. While running, the D4-specific fallback estimate is `$0.456/hr` for one `m6i.large` driver plus one `c6i.xlarge` worker, using the D3 formula `0.20 * DBU + EC2`, plus active Lakebase CU usage; system billing replaces this during benchmark runs.
+When stopped, D4 itself is intended to bill `$0/hr`: the Spark run is cancelled, the jobs-compute cluster terminates, and Lakebase can suspend after 300 seconds. Shared G1 MSK continues to bill under CAPTURE-MSK until the orchestrator tears it down. While running, the D4-specific fallback estimate is `$0.620/hr` for one `m6i.xlarge` driver plus one `c6i.xlarge` worker, using the D3 formula `0.20 * DBU + EC2`: `(0.68 + 0.61) DBU/h * $0.20 + ($0.192 + $0.170) EC2/h`. Add active Lakebase CU usage; system billing replaces this estimate during benchmark runs.
 
 ## Known Quirks
 
 - The first start may read old retained topic events from offset 0 if the checkpoint volume is empty, which is expected for a new architecture target.
 - The micro-batch apply runs on the Spark driver through `psycopg` executemany and preserves one Postgres transaction per batch.
+- The driver-side collect/apply design is intentionally unchanged in this fix round. Its observed throughput ceiling is about 1,000-3,300 records/s per batch; higher throughput work would need a different apply design and is out of scope here.
 - `failOnDataLoss=false` is intentional for retained shared topics and restart resilience. Correctness reconciliation catches any source/target divergence.
 - `psycopg[binary]==3.2.13` is installed as a pinned job library. A fully offline wheel in UC/workspace would remove the runtime PyPI dependency, but was not added in this fix round.
 - Review evidence includes two exact failure fixes: run `62512303661351` failed with `TABLE_OR_VIEW_NOT_FOUND d4_bronze_batch`, fixed by replacing the temporary-view bronze `MERGE` with idempotent Delta append; run `691002859338844` failed after three restarts with `FileNotFoundError status.json.tmp`, fixed by splitting driver heartbeat and batch status into separate files with UUID temp names and best-effort writes.

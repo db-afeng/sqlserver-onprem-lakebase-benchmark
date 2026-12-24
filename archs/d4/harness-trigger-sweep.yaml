@@ -68,6 +68,8 @@ caveats:
   - "Standalone trigger sweep: run with sqllb-bench run --config <state>/archs/D4/harness-trigger-sweep.yaml --profiles 1-6,8. Profile 7 stays G1-only."
   - "Both variants keep SQL Server CDC pollinginterval at 5 s and vary only Spark processingTime via D4_TRIGGER."
   - "D4 control.sh only checks CAPTURE-MSK status; this sweep config starts/stops CAPTURE-MSK through pre_run/post_run hooks."
+  - "Bronze auto-compaction and optimize-write are disabled; OPTIMIZE, if used, is explicit out-of-band maintenance."
+  - "The driver-side collect/foreachBatch apply design is unchanged and has an observed throughput ceiling of about 1,000-3,300 records/s per batch."
   - "Profile 7 schema change is not part of this sweep; loyalty_tier is retained in bronze raw events but Lakebase target evolution is manual/G1-owned."
 
 probe:

@@ -5,9 +5,10 @@ from __future__ import annotations
 import base64
 import datetime as dt
 import json
+from collections.abc import Iterable
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import Any, Iterable
+from typing import Any
 
 UTC = dt.UTC
 
@@ -52,23 +53,24 @@ def debezium_decimal(value: str | None, scale: int = 2) -> Decimal | None:
 
 
 def ns_timestamp(value: int | None) -> dt.datetime | None:
-    """Convert Debezium NanoTimestamp to naive UTC timestamp(6)."""
+    """Convert Debezium NanoTimestamp to naive UTC timestamp(6), rounded half-up."""
     if value is None:
         return None
-    seconds, ns_remainder = divmod(int(value), 1_000_000_000)
-    micros = ns_remainder // 1_000
+    seconds, micros = divmod((int(value) + 500) // 1_000, 1_000_000)
     return dt.datetime.fromtimestamp(seconds, UTC).replace(tzinfo=None, microsecond=micros)
 
 
 def _key_payload(raw_key: str | bytes | None) -> dict[str, Any]:
     if raw_key is None:
         return {}
-    if isinstance(raw_key, bytes):
-        raw_key = raw_key.decode("utf-8")
     try:
-        return (json.loads(raw_key).get("payload") or {})
-    except Exception:
+        if isinstance(raw_key, bytes):
+            raw_key = raw_key.decode("utf-8")
+        doc = json.loads(raw_key)
+    except (json.JSONDecodeError, UnicodeDecodeError):
         return {}
+    payload = doc.get("payload") if isinstance(doc, dict) else None
+    return payload if isinstance(payload, dict) else {}
 
 
 def parse_event(
