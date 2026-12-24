@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # D3 apply engine: Spark Real-Time Mode job "sqllb-bench-d3-rtm" (job cluster: classic jobs compute,
-# dedicated access mode, DBR 18 LTS, 1 x c6i.xlarge worker + m6i.large driver, runs as sqllb-bench-sp)
+# dedicated access mode, DBR 18 LTS, 1 x c6i.xlarge worker + m6i.xlarge driver, runs as sqllb-bench-sp)
 # reading the shared MSK capture topics and writing Lakebase sqllb-d3.
 #
 #   control.sh start         check that the shared capture source runs (it never starts it: the G1 harness starts
@@ -37,8 +37,9 @@ STOP_TIMEOUT_S="${STOP_TIMEOUT_S:-900}"
 STOP_GRACE_S="${STOP_GRACE_S:-120}"
 STATUS_MAX_AGE_S="${STATUS_MAX_AGE_S:-30}"
 # Jobs Compute (classic) list price and on-demand EC2, us-west-2 (see runbook "Cost"): 0.2 USD/DBU x
-# (m6i.large 0.34 + c6i.xlarge 0.61 DBU/h) + EC2 (0.096 + 0.17 USD/h). Estimate; billing tables lag hours.
-RUNNING_USD_H=0.456
+# (m6i.xlarge 0.69 + c6i.xlarge 0.61 DBU/h) + EC2 (0.192 + 0.17 USD/h) = 0.26 + 0.362. Estimate; billing
+# tables lag hours. (m6i.large driver until 2026-12-24: 0.456.)
+RUNNING_USD_H=0.622
 
 log() { printf '%s d3 control: %s\n' "$(date -u +%FT%TZ)" "$*" >&2; }
 die() { log "$*"; exit 1; }

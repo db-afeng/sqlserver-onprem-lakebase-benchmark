@@ -17,6 +17,22 @@ locals {
   cluster_log_dir = "${local.volume_root}/${databricks_volume.ops.name}/cluster-logs"
   expected_tasks  = local.capture.topics.probe.partitions + local.capture.topics.orders.partitions
 
+  # Driver JVM: the code-cache flags Databricks already gives the executors (CONF_EXECUTOR_JAVA_OPTS). The
+  # driver otherwise runs with the ergonomic 240 MB code cache, and in G1 run 20261224T002407Z 7 of its 9
+  # full GCs of 27-59 s were "CodeCache GC Threshold". Databricks builds the driver command itself (first
+  # line of driver/stdout, CONF_DRIVER_JAVA_OPTS: -Xlog:gc...:stdout, -XX:+PrintFlagsFinal, --add-opens,
+  # ParallelGC, -Xmx); spark.driver.extraJavaOptions is meant to be added to those, not replace them (the
+  # live proof checks driver/stdout). So this list holds only the additions: put any other driver flag here
+  # too. The cluster policy pins the same value.
+  driver_java_options = join(" ", ["-XX:ReservedCodeCacheSize=512m", "-XX:+UseCodeCacheFlushing"])
+
+  spark_conf = {
+    "spark.databricks.streaming.realTimeMode.enabled" = "true"
+    "spark.sql.execution.arrow.maxRecordsPerBatch"    = "1" # RTM low-latency setting for Python UDFs (DBR <= 18); no Python here
+    "spark.sql.session.timeZone"                      = "UTC"
+    "spark.driver.extraJavaOptions"                   = local.driver_java_options
+  }
+
   job_parameters = {
     sink_mode            = "foreach"
     bootstrap_servers    = local.capture.bootstrap_brokers_iam
@@ -140,6 +156,7 @@ resource "databricks_cluster_policy" "d3" {
     "aws_attributes.availability"                                = { type = "fixed", value = "ON_DEMAND" }
     "aws_attributes.instance_profile_arn"                        = { type = "fixed", value = local.access.instance_profile_arn }
     "spark_conf.spark.databricks.streaming.realTimeMode.enabled" = { type = "fixed", value = "true" }
+    "spark_conf.spark.driver.extraJavaOptions"                   = { type = "fixed", value = local.driver_java_options }
     "custom_tags.project"                                        = { type = "fixed", value = local.tags.project }
     "custom_tags.architecture"                                   = { type = "fixed", value = local.tags.architecture }
   })
@@ -189,12 +206,11 @@ resource "databricks_job" "d3" {
         zone_id              = "auto"
         instance_profile_arn = local.access.instance_profile_arn
       }
-      spark_conf = {
-        "spark.databricks.streaming.realTimeMode.enabled" = "true"
-        "spark.sql.execution.arrow.maxRecordsPerBatch"    = "1" # RTM low-latency setting for Python UDFs (DBR <= 18); no Python here
-        "spark.sql.session.timeZone"                      = "UTC"
-      }
+      spark_conf  = local.spark_conf
       custom_tags = local.tags
+      # Delivered every ~5 min to <cluster_log_dir>/<cluster_id>/{driver,eventlog}/. The driver's GC log
+      # (Databricks default -Xlog:gc,gc+heap,gc+metaspace to stdout) is in driver/stdout and the hourly
+      # driver/stdout--<date>--<hh>-00 files; the JVM command and -XX:+PrintFlagsFinal are at the top.
       cluster_log_conf {
         volumes {
           destination = local.cluster_log_dir

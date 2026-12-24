@@ -29,11 +29,14 @@ SQL Server bench_cdc (CDC capture job) ◀── Debezium 3.8.0.Final source (Ka
 
 - **Compute:** Jobs Compute job cluster created per run (no all-purpose cluster): DBR `18.x-scala2.13` (18 LTS, Spark 4.1.0),
   1 × `c6i.xlarge` worker (4 vCPU = 4 task slots = probe 1 + orders 3 Kafka partitions; RTM holds one slot per partition for
-  the whole batch) + `m6i.large` driver, dedicated access mode, `runtime_engine=STANDARD` (no Photon), fixed size (no
-  autoscaling), `ON_DEMAND` (no spot), elastic disk (c6i/m6i have no local disks). Spark conf
-  `spark.databricks.streaming.realTimeMode.enabled=true`, `spark.sql.execution.arrow.maxRecordsPerBatch=1` (RTM's Python
-  latency setting on DBR ≤ 18; there is no Python in the hot path), `spark.sql.session.timeZone=UTC`. Custom tags
-  `project=sqllb-bench`, `architecture=d3`. A cluster policy pins this spec; it is the only way the SP can create clusters.
+  the whole batch) + `m6i.xlarge` driver (4 vCPU, 16 GiB; `m6i.large` until 2026-12-24, see "Driver JVM and GC"),
+  dedicated access mode, `runtime_engine=STANDARD` (no Photon), fixed size (no autoscaling), `ON_DEMAND` (no spot),
+  elastic disk (c6i/m6i have no local disks). Spark conf `spark.databricks.streaming.realTimeMode.enabled=true`,
+  `spark.sql.execution.arrow.maxRecordsPerBatch=1` (RTM's Python latency setting on DBR ≤ 18; there is no Python in the
+  hot path), `spark.sql.session.timeZone=UTC`, `spark.driver.extraJavaOptions=-XX:ReservedCodeCacheSize=512m
+  -XX:+UseCodeCacheFlushing`. Cluster logs go to `/Volumes/lakebase_sqlserver_catalog/sqllb_d3/ops/cluster-logs`. Custom
+  tags `project=sqllb-bench`, `architecture=d3`. A cluster policy pins this spec (driver node type and driver JVM options
+  included); it is the only way the SP can create clusters.
 - **Why a job cluster, run as `sqllb-bench-sp`:** Jobs Compute lists at $0.20/DBU against $0.65/DBU for all-purpose in this
   (Enterprise) workspace, the cluster exists only while D3 runs, and that's how a customer would deploy an always-on stream.
   Running as the shared SP (contract §8) makes the job independent of a person's session and permissions; the SP gets
@@ -110,7 +113,40 @@ Measured 2026-12-23 (control.sh output in `results/D3/smoke/20261223/*-control-l
 | `stop` | **22–60 s** | desired=stop → queries stop and writers close within ~1 s; the run ends in 11–52 s (notebook exit + job teardown) → job cluster TERMINATED at 19–60 s |
 | `outage-start` (pause) | **8 s** | queries stopped, cluster stays RUNNING |
 | `outage-end` (resume) | **14 s** | queries restarted from their checkpoints, all 4 tasks running |
-| RTM batch boundary (every 5 min) | **6–7 s without a reader** | e.g. batch-1 tasks finished 06:52:43, batch-2 tasks started 06:52:49–50 (≈3 s batch commit + metrics, ≈3 s planning; `queryPlanning` ≈ 7.7 s per batch on the 2-vCPU driver). A change that arrives in that window waits for it, so about 2 % of changes get up to ~6.5 s extra. A longer `rt_batch_duration` makes the window rarer, and a bigger driver may make it shorter (not measured) |
+| RTM batch boundary (every 5 min) | **6–7 s without a reader** | e.g. batch-1 tasks finished 06:52:43, batch-2 tasks started 06:52:49–50 (≈3 s batch commit + metrics, ≈3 s planning; `queryPlanning` ≈ 7.7 s per batch on the 2-vCPU driver). A change that arrives in that window waits for it, so about 2 % of changes get up to ~6.5 s extra. A longer `rt_batch_duration` makes the window rarer. Measured on the old m6i.large driver; the m6i.xlarge driver may make it shorter (not measured yet). A driver GC pause that overlaps the boundary lengthens it (see below) |
+
+## Driver JVM and GC (G1 finding, 2026-12-24)
+
+In G1 run `20261224T002407Z` D3's pi5 steady profile had p99 37 s and max 49 s. One driver garbage collection caused it.
+
+- **What the driver did.** The old `m6i.large` driver (2 vCPU, 8 GiB) ran Zulu 21 with Databricks' defaults:
+  `-Xms1493m -Xmx1493m -XX:+UseParallelGC` and the ergonomic 240 MB code cache (`ReservedCodeCacheSize = 251658240`,
+  `{ergonomic}` in `-XX:+PrintFlagsFinal`). The executors already get `-XX:ReservedCodeCacheSize=512m
+  -XX:+UseCodeCacheFlushing` from Databricks (`CONF_EXECUTOR_JAVA_OPTS`), but the driver doesn't. In 6 h (cluster
+  `1224-002605-00hgav4i`, 00:33–06:39Z) the driver logged 19 full GCs. 10 were short (0.1–4.9 s, warm-up) and **9 took
+  27.6–59.5 s**: 7 `Pause Full (CodeCache GC Threshold)` and 2 `Pause Full (System.gc())`. The heap stayed at about
+  800 MB live of 1.47 GB, and metaspace grew to about 700 MB. The pi1 re-run's driver (`1224-071425-rs5mgnbm`) had a
+  41.4 s CodeCache full GC at 07:39:42Z.
+- **A driver pause only hurts when it overlaps a batch boundary.** Between boundaries the long-running RTM tasks on the
+  worker read Kafka and write Lakebase without the driver. At a boundary the driver has to commit the batch and then plan
+  and launch the next one, so a paused driver keeps the stream reader-less for the whole pause. The 53.2 s pause
+  `01:18:06–01:18:59Z` (`810M->793M(1474M) 53212.696ms`) overlapped boundary 9. The 43 probes committed
+  01:18:19.6–01:19:01.6 all became visible at 01:19:08.8, and that single event set the profile's p99 and max. The other
+  long pauses fell between boundaries or outside probe windows and left no mark on latency.
+- **Change (the same as D4):** driver `m6i.xlarge` (4 vCPU, 16 GiB) and `spark.driver.extraJavaOptions =
+  -XX:ReservedCodeCacheSize=512m -XX:+UseCodeCacheFlushing`, which the policy pins too. `UseCodeCacheFlushing` is already
+  `true` by default on this JDK (PrintFlagsFinal `{default}`), so the flag that changes anything is the 512 MB code
+  cache. The bigger driver gives ParallelGC twice the cores and more memory headroom. Nothing here stops the 2
+  `System.gc()` collections. The next G1 run measures the effect. Until then, treat it as unproven.
+- **Where to look.** Cluster logs reach `ops/cluster-logs/<cluster_id>/` about every 5 min. In `driver/stdout` and its
+  hourly `driver/stdout--<date>--<hh>-00` files, line 1 (`CONF_DRIVER_JAVA_OPTS`) and the `Driver command is ...` line show
+  the driver's JVM options, `-XX:+PrintFlagsFinal` prints the final values (`ReservedCodeCacheSize`, `MaxHeapSize`), and
+  every GC is logged (`-Xlog:gc,gc+heap=info,gc+metaspace=info:stdout`, a Databricks default). List the long pauses with:
+
+  ```sh
+  databricks fs cp dbfs:/Volumes/lakebase_sqlserver_catalog/sqllb_d3/ops/cluster-logs/<cluster_id>/driver/stdout . --profile sqlserver-lakebase
+  grep 'Pause Full' stdout   # duration is the last field
+  ```
 
 ## Smoke evidence (2026-12-23)
 
@@ -171,16 +207,17 @@ separately. `median` in the per-run files is `statistics.median` (mean of the tw
 
 | Component | $/h while D3 runs | $/h while stopped |
 |---|---|---|
-| Jobs Compute DBUs: m6i.large driver + c6i.xlarge worker ≈ 0.34 + 0.61 DBU/h [estimate] × $0.20 (ENTERPRISE_JOBS_COMPUTE list price) | ≈ 0.19 | 0 |
-| EC2 on-demand: m6i.large $0.096 + c6i.xlarge $0.170 | 0.266 | 0 |
+| Jobs Compute DBUs: m6i.xlarge driver + c6i.xlarge worker ≈ 0.69 + 0.61 DBU/h [estimate] × $0.20 (ENTERPRISE_JOBS_COMPUTE list price) | ≈ 0.26 | 0 |
+| EC2 on-demand: m6i.xlarge $0.192 + c6i.xlarge $0.170 | 0.362 | 0 |
 | EBS elastic disk (2 × ~32 GB gp3 at $0.08/GB-month) | ≈ 0.007 | 0 |
-| **D3 compute total** | **≈ 0.46** | **0** |
+| **D3 compute total** (`control.sh status` reports `running_usd_h` 0.622, without EBS) | **≈ 0.63** | **0** |
 | Lakebase `sqllb-d3`: the writer keeps 4 connections open, so the endpoint stays up at ≥ 2 CU while D3 runs (≈ $0.18/h at the contract's unverified $0.092/CU-h; exact cost from `system.billing.usage`, `billing_origin_product = 'LAKEBASE'`) | ≈ 0.18+ | 0 once suspended (300 s after the last connection) |
 | Shared, billed under CAPTURE-MSK: MSK brokers + storage | (0.653) | (0.653) |
 
 - **While stopped D3 bills nothing**: the job cluster exists only during a run, and the UC volumes, job, policy, IAM and
   Lakebase storage are negligible. The paused state (outage) keeps billing the cluster.
-- For comparison, all-purpose compute lists at $0.65/DBU, so the same cluster as an interactive cluster would cost ≈ $0.88/h.
+- The `m6i.xlarge` driver adds ≈ $0.17/h over the old `m6i.large` (0.35 DBU/h × $0.20 + $0.096 EC2): ≈ $0.46/h → ≈ $0.63/h.
+- For comparison, all-purpose compute lists at $0.65/DBU, so the same cluster as an interactive cluster would cost ≈ $1.21/h.
 - The DBU/h per node type is an estimate (the pricing calculator didn't render, and billing rows lag by hours). Check with
   `SELECT sku_name, SUM(usage_quantity) FROM system.billing.usage WHERE usage_metadata.job_id = '1117854948868036' GROUP BY 1`
   against the run durations in `<state>/outputs/arch-d3-runtime.json`.
@@ -194,12 +231,19 @@ export TF_VAR_owner=alex.feng@databricks.com
 archs/d3/lakebase.sh setup && archs/d3/lakebase.sh check
 (cd infra/stacks/arch-d3 && terraform init && env -u DATABRICKS_WORKSPACE_ID terraform apply \
    && env -u DATABRICKS_WORKSPACE_ID terraform output -json > <state>/outputs/arch-d3.json)
-cp archs/d3/{control.sh,runbook.md,harness.yaml} <state>/archs/D3/
-<state>/tools/validate-harness-config.sh <state>/archs/D3/harness.yaml
+archs/d3/install.sh   # control.sh, harness.yaml, runbook.md + MANIFEST into <state>/archs/D3 (contract §10; see below)
 # smoke: archs/d3/smoke.sh iud --n 5   (needs CAPTURE-MSK + D3 running)
 # destroy: control.sh stop; terraform destroy in arch-d3; archs/d3/lakebase.sh destroy --yes;
 #          spark-msk-access last (D4 uses it)
 ```
+
+`archs/d3/install.sh [--state DIR]` installs the bundle that the harness runs. It refuses while `<state>/RUN_IN_PROGRESS`
+or any `<state>/*_WINDOW` exists. It stages the files in a temp dir and checks them there: `bash -n`, the harness
+validator on `harness.yaml`, a `grep -F` for the worktrees directory name, and `status` run from `/tmp`. It writes
+`MANIFEST` (source ref, commit, dirty flag, sha256 per file), then swaps each file in by temp copy + rename
+(`control.sh` last). Finally it checks the installed files against `MANIFEST` and runs the installed `status` from `/tmp`.
+`control.sh` needs only `<state>` (outputs, the CAPTURE-MSK control script), `databricks`, `jq` and the capture script's
+`aws`. It never reads `.env` or a checkout. Offline test: `archs/d3/tests/test-install.sh`.
 
 One-time manual steps already done in this workspace: `alex.feng@databricks.com` was given `roles/servicePrincipal.user`
 on `sqllb-bench-sp` (needed to set the job's `run_as`; the existing manager rule was kept), and `sqllb-bench-sp` already
@@ -212,8 +256,12 @@ had `USE CATALOG` on `lakebase_sqlserver_catalog`.
 - Databricks package cells (the writer) compile only when the notebook runs as a notebook (job or `jobs submit`), not
   through the 1.2 command-execution API.
 - `status.json` is rewritten in place every second, so `control.sh` retries a read that catches it mid-write.
-- The writer keeps 4 Lakebase connections for as long as the queries run, so `sqllb-d3` never scales to zero while D3 is
-  running. It can suspend once D3 is stopped or paused.
+- **`sqllb-d3` never scales to zero while the RTM queries run.** Every ~5-minute batch boundary closes and reopens the
+  writer's 4 connections, which resets the 300 s suspend timer even when no changes arrive. G1 pi5 (profile 8): no
+  suspend with the apply engine running. With the queries paused (`outage-start`) the compute suspended after about
+  219 s, and the raw cold start was 1.14–1.19 s. End-to-end cold start is n/a for D3, because it needs a suspended compute
+  while D3 runs. It also suspends once D3 is stopped.
+- A driver full GC only delays changes when it overlaps a batch boundary (see "Driver JVM and GC").
 - Schema change: the parse schema is fixed, so `loyalty_tier` is ignored (not propagated). Rows keep flowing.
 - RTM batch boundary every 5 minutes: 6–7 s without a reader (see Control). It shows up as occasional ~5 s outliers.
 - A graceful stop or pause aborts the in-flight RTM epoch (the driver log shows `ERROR WriteToDataSourceV2Exec ... aborting`
