@@ -17,14 +17,24 @@ locals {
   cluster_log_dir = "${local.volume_root}/${databricks_volume.ops.name}/cluster-logs"
   expected_tasks  = local.capture.topics.probe.partitions + local.capture.topics.orders.partitions
 
-  # Driver JVM: the code-cache flags Databricks already gives the executors (CONF_EXECUTOR_JAVA_OPTS). The
-  # driver otherwise runs with the ergonomic 240 MB code cache, and in G1 run 20261224T002407Z 7 of its 9
-  # full GCs of 27-59 s were "CodeCache GC Threshold". Databricks builds the driver command itself (first
-  # line of driver/stdout, CONF_DRIVER_JAVA_OPTS: -Xlog:gc...:stdout, -XX:+PrintFlagsFinal, --add-opens,
-  # ParallelGC, -Xmx); spark.driver.extraJavaOptions is meant to be added to those, not replace them (the
-  # live proof checks driver/stdout). So this list holds only the additions: put any other driver flag here
-  # too. The cluster policy pins the same value.
-  driver_java_options = join(" ", ["-XX:ReservedCodeCacheSize=512m", "-XX:+UseCodeCacheFlushing"])
+  # Driver JVM, contract §10 "D3/D4 compute" (D4 uses the identical string). In G1 run 20261224T002407Z the
+  # m6i.large driver (ParallelGC, ergonomic 240 MB code cache) had 9 full GCs of 27-59 s: 7 "CodeCache GC
+  # Threshold", 2 System.gc(). Hence the executors' code-cache flags (CONF_EXECUTOR_JAVA_OPTS) plus G1, with
+  # System.gc() run as a concurrent cycle: under ParallelGC every full GC is stop-the-world and grows with
+  # the heap, which the 4x bigger driver would make worse.
+  # Databricks builds the driver command itself (first line of driver/stdout, CONF_DRIVER_JAVA_OPTS:
+  # -Xlog:gc...:stdout, -XX:+PrintFlagsFinal, --add-opens, -XX:+UseParallelGC, -Xmx), and this value should be
+  # added to it, not replace it. So the list holds only the additions; put any other driver flag here too.
+  # Caveat: JDK 21 refuses to start with two collectors selected ("Multiple garbage collectors selected",
+  # checked on Temurin 21.0.10 and Red Hat 21.0.13.1), so this works only if Databricks drops its own
+  # -XX:+UseParallelGC when it is given -XX:+UseG1GC. The live proof checks driver/stdout for that.
+  # The cluster policy pins the same value.
+  driver_java_options = join(" ", [
+    "-XX:ReservedCodeCacheSize=512m",
+    "-XX:+UseCodeCacheFlushing",
+    "-XX:+UseG1GC",
+    "-XX:+ExplicitGCInvokesConcurrent",
+  ])
 
   spark_conf = {
     "spark.databricks.streaming.realTimeMode.enabled" = "true"

@@ -37,8 +37,9 @@ STOP_TIMEOUT_S="${STOP_TIMEOUT_S:-900}"
 STOP_GRACE_S="${STOP_GRACE_S:-120}"
 STATUS_MAX_AGE_S="${STATUS_MAX_AGE_S:-30}"
 # Jobs Compute (classic) list price and on-demand EC2, us-west-2 (see runbook "Cost"): 0.2 USD/DBU x
-# (m6i.xlarge 0.69 + c6i.xlarge 0.61 DBU/h) + EC2 (0.192 + 0.17 USD/h) = 0.26 + 0.362. Estimate; billing
-# tables lag hours. (m6i.large driver until 2026-12-24: 0.456.)
+# (m6i.xlarge 0.69 + c6i.xlarge 0.61 DBU/h) + EC2 (0.192 + 0.17 USD/h) = 0.26 + 0.362. Estimate: the DBU/h
+# per node type (0.69 for m6i.xlarge) is not confirmed in system.billing, which lags hours. (m6i.large driver
+# until 2026-12-24: 0.456.)
 RUNNING_USD_H=0.622
 
 log() { printf '%s d3 control: %s\n' "$(date -u +%FT%TZ)" "$*" >&2; }

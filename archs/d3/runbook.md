@@ -34,7 +34,7 @@ SQL Server bench_cdc (CDC capture job) ◀── Debezium 3.8.0.Final source (Ka
   elastic disk (c6i/m6i have no local disks). Spark conf `spark.databricks.streaming.realTimeMode.enabled=true`,
   `spark.sql.execution.arrow.maxRecordsPerBatch=1` (RTM's Python latency setting on DBR ≤ 18; there is no Python in the
   hot path), `spark.sql.session.timeZone=UTC`, `spark.driver.extraJavaOptions=-XX:ReservedCodeCacheSize=512m
-  -XX:+UseCodeCacheFlushing`. Cluster logs go to `/Volumes/lakebase_sqlserver_catalog/sqllb_d3/ops/cluster-logs`. Custom
+  -XX:+UseCodeCacheFlushing -XX:+UseG1GC -XX:+ExplicitGCInvokesConcurrent`. Cluster logs go to `/Volumes/lakebase_sqlserver_catalog/sqllb_d3/ops/cluster-logs`. Custom
   tags `project=sqllb-bench`, `architecture=d3`. A cluster policy pins this spec (driver node type and driver JVM options
   included); it is the only way the SP can create clusters.
 - **Why a job cluster, run as `sqllb-bench-sp`:** Jobs Compute lists at $0.20/DBU against $0.65/DBU for all-purpose in this
@@ -133,19 +133,35 @@ In G1 run `20261224T002407Z` D3's pi5 steady profile had p99 37 s and max 49 s. 
   `01:18:06–01:18:59Z` (`810M->793M(1474M) 53212.696ms`) overlapped boundary 9. The 43 probes committed
   01:18:19.6–01:19:01.6 all became visible at 01:19:08.8, and that single event set the profile's p99 and max. The other
   long pauses fell between boundaries or outside probe windows and left no mark on latency.
-- **Change (the same as D4):** driver `m6i.xlarge` (4 vCPU, 16 GiB) and `spark.driver.extraJavaOptions =
-  -XX:ReservedCodeCacheSize=512m -XX:+UseCodeCacheFlushing`, which the policy pins too. `UseCodeCacheFlushing` is already
-  `true` by default on this JDK (PrintFlagsFinal `{default}`), so the flag that changes anything is the 512 MB code
-  cache. The bigger driver gives ParallelGC twice the cores and more memory headroom. Nothing here stops the 2
-  `System.gc()` collections. The next G1 run measures the effect. Until then, treat it as unproven.
+- **Change (contract §10 "D3/D4 compute", identical for D4):** driver `m6i.xlarge` (4 vCPU, 16 GiB) and
+  `spark.driver.extraJavaOptions = -XX:ReservedCodeCacheSize=512m -XX:+UseCodeCacheFlushing -XX:+UseG1GC
+  -XX:+ExplicitGCInvokesConcurrent`, which the policy pins too.
+  - The 512 MB code cache is what the executors already get. `UseCodeCacheFlushing` is already `true` by default on this
+    JDK (PrintFlagsFinal `{default}`), so it changes nothing by itself.
+  - G1 replaces ParallelGC. Under ParallelGC every full GC is a single stop-the-world pause that grows with the heap, and
+    the 4× bigger driver would make that worse. In HotSpot's G1, a code-cache threshold starts a concurrent cycle (class
+    unloading during concurrent mark) instead of a full GC.
+  - `ExplicitGCInvokesConcurrent` turns `System.gc()` into a concurrent G1 cycle instead of a stop-the-world full GC.
+  - The next G1 run measures the effect. Until then, treat it as unproven.
+- **Risk to check in the live proof: two collectors.** Databricks' default driver options contain `-XX:+UseParallelGC`.
+  JDK 21 refuses to start when two collectors are selected: `Error occurred during initialization of VM / Multiple
+  garbage collectors selected` (checked offline on Temurin 21.0.10 and Red Hat 21.0.13.1; `-XX:+IgnoreUnrecognizedVMOptions`
+  doesn't help, and `-XX:-UseParallelGC` before `-XX:+UseG1GC` avoids it). So the change works only if Databricks drops its
+  own GC flag when `spark.driver.extraJavaOptions` selects one. The proof must show, in `driver/stdout`, Databricks'
+  defaults still present (`-Xlog:gc...:stdout`, `--add-opens`, `-Xmx`), our 4 flags appended, no `-XX:+UseParallelGC` left
+  in effect, `Using G1` in the GC log, and `UseG1GC = true` in PrintFlagsFinal. If Databricks keeps its flag instead, the
+  driver JVM exits with that VM error and the job cluster never starts.
 - **Where to look.** Cluster logs reach `ops/cluster-logs/<cluster_id>/` about every 5 min. In `driver/stdout` and its
   hourly `driver/stdout--<date>--<hh>-00` files, line 1 (`CONF_DRIVER_JAVA_OPTS`) and the `Driver command is ...` line show
-  the driver's JVM options, `-XX:+PrintFlagsFinal` prints the final values (`ReservedCodeCacheSize`, `MaxHeapSize`), and
-  every GC is logged (`-Xlog:gc,gc+heap=info,gc+metaspace=info:stdout`, a Databricks default). List the long pauses with:
+  the driver's JVM options, `-XX:+PrintFlagsFinal` prints the final values (`ReservedCodeCacheSize`, `MaxHeapSize`,
+  `UseG1GC`, `UseParallelGC`, `ExplicitGCInvokesConcurrent`), and every GC is logged
+  (`-Xlog:gc,gc+heap=info,gc+metaspace=info:stdout`, a Databricks default; the first GC line names the collector, e.g.
+  `Using G1`). List the full GCs, and with G1 also the longest pauses, with:
 
   ```sh
   databricks fs cp dbfs:/Volumes/lakebase_sqlserver_catalog/sqllb_d3/ops/cluster-logs/<cluster_id>/driver/stdout . --profile sqlserver-lakebase
   grep 'Pause Full' stdout   # duration is the last field
+  grep -E '\[gc *\] GC\([0-9]+\) Pause' stdout | awk '{print $NF, $0}' | sort -rn | head   # longest pauses first
   ```
 
 ## Smoke evidence (2026-12-23)
