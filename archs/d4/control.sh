@@ -40,24 +40,21 @@ PY
 }
 
 driver_extra_java_options() {
-  local opts="${D4_DRIVER_EXTRA_JAVA_OPTIONS:-}"
-  case " $opts " in
-    *" -XX:ReservedCodeCacheSize=512m "*) ;;
-    *) opts="${opts:+$opts }-XX:ReservedCodeCacheSize=512m" ;;
-  esac
-  case " $opts " in
-    *" -XX:+UseCodeCacheFlushing "*) ;;
-    *) opts="${opts:+$opts }-XX:+UseCodeCacheFlushing" ;;
-  esac
-  case " $opts " in
-    *" -XX:+UseG1GC "*) ;;
-    *) opts="${opts:+$opts }-XX:+UseG1GC" ;;
-  esac
-  case " $opts " in
-    *" -XX:+ExplicitGCInvokesConcurrent "*) ;;
-    *) opts="${opts:+$opts }-XX:+ExplicitGCInvokesConcurrent" ;;
-  esac
-  printf '%s' "$opts"
+  python3 - <<'PY'
+import os
+import shlex
+
+required = [
+    "-XX:ReservedCodeCacheSize=512m",
+    "-XX:+UseCodeCacheFlushing",
+    "-XX:-UseParallelGC",
+    "-XX:+UseG1GC",
+    "-XX:+ExplicitGCInvokesConcurrent",
+]
+raw = os.environ.get("D4_DRIVER_JAVA_OPTS") or os.environ.get("D4_DRIVER_EXTRA_JAVA_OPTIONS", "")
+tokens = [token for token in shlex.split(raw) if token not in required]
+print(" ".join(tokens + required))
+PY
 }
 
 wait_for_access() {
