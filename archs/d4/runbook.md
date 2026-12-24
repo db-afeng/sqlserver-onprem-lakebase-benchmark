@@ -60,7 +60,7 @@ The job cluster reuses the instance profile produced by the D3/shared access tas
 
 Before the streaming query starts, the driver warms Lakebase with a `SELECT 1`, warms Delta by reading the bronze snapshot, and warms the MSK IAM path with a one-row bounded Kafka batch read. `control.sh start` gates on a fresh heartbeat with `warm=true`, so the first harness profile does not absorb driver warm-up. `control.sh start` is idempotent for the same trigger: if the recorded Databricks run is `RUNNING` and the warm driver heartbeat is fresh, it logs a no-op and returns 0. If the requested `D4_TRIGGER` differs from the recorded run trigger, `start` restarts the stream so trigger sweeps do not reuse the previous processingTime.
 
-Driver settings match the D3 stall fix: `m6i.xlarge` driver, `c6i.xlarge` worker, and `spark.driver.extraJavaOptions` includes `-XX:ReservedCodeCacheSize=512m -XX:+UseCodeCacheFlushing` merged with any `D4_DRIVER_EXTRA_JAVA_OPTIONS`. Cluster log delivery is enabled at `dbfs:/Volumes/lakebase_sqlserver_catalog/sqllb_d4/cluster_logs`, a UC volume created by the Spark job. If phase-2 proof shows that access mode cannot deliver cluster logs to a UC volume, use `D4_CLUSTER_LOG_DESTINATION=dbfs:/cluster-logs/sqllb-d4` for the installed bundle.
+Driver settings match the D3 stall fix: `m6i.xlarge` driver, `c6i.xlarge` worker, and `spark.driver.extraJavaOptions` includes `-XX:ReservedCodeCacheSize=512m -XX:+UseCodeCacheFlushing -XX:+UseG1GC -XX:+ExplicitGCInvokesConcurrent` merged with any `D4_DRIVER_EXTRA_JAVA_OPTIONS`. Phase-2 proof must show from driver logs that the JVM runs G1 and that Databricks appended these options instead of replacing its own. Cluster log delivery is enabled at `dbfs:/Volumes/lakebase_sqlserver_catalog/sqllb_d4/cluster_logs`, a UC volume created by the Spark job. If phase-2 proof shows that access mode cannot deliver cluster logs to a UC volume, use `D4_CLUSTER_LOG_DESTINATION=dbfs:/cluster-logs/sqllb-d4` for the installed bundle.
 
 ## Trigger Sweep
 
@@ -89,7 +89,7 @@ The smoke uses `bench_writer`, sleeps a random 0-5 seconds before each source wr
 
 ## Cost
 
-When stopped, D4 itself is intended to bill `$0/hr`: the Spark run is cancelled, the jobs-compute cluster terminates, and Lakebase can suspend after 300 seconds. Shared G1 MSK continues to bill under CAPTURE-MSK until the orchestrator tears it down. While running, the D4-specific fallback estimate is `$0.620/hr` for one `m6i.xlarge` driver plus one `c6i.xlarge` worker, using the D3 formula `0.20 * DBU + EC2`: `(0.68 + 0.61) DBU/h * $0.20 + ($0.192 + $0.170) EC2/h`. Add active Lakebase CU usage; system billing replaces this estimate during benchmark runs.
+When stopped, D4 itself is intended to bill `$0/hr`: the Spark run is cancelled, the jobs-compute cluster terminates, and Lakebase can suspend after 300 seconds. Shared G1 MSK continues to bill under CAPTURE-MSK until the orchestrator tears it down. While running, the D4-specific fallback estimate is `$0.622/hr` for one `m6i.xlarge` driver plus one `c6i.xlarge` worker, using D3's identical-spec formula `0.20 * DBU + EC2`: `(0.69 + 0.61) DBU/h * $0.20 + ($0.192 + $0.170) EC2/h`. The `0.69 DBU/h` driver number is an estimate. Add active Lakebase CU usage; system billing replaces this estimate during benchmark runs.
 
 ## Known Quirks
 

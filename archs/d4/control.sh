@@ -24,8 +24,8 @@ DRIVER_NODE_TYPE="${D4_DRIVER_NODE_TYPE:-m6i.xlarge}"
 WORKER_NODE_TYPE="${D4_WORKER_NODE_TYPE:-c6i.xlarge}"
 NUM_WORKERS="${D4_NUM_WORKERS:-1}"
 # Jobs Compute (classic) list price and on-demand EC2, us-west-2 (see runbook "Cost"): 0.2 USD/DBU x
-# (m6i.xlarge 0.68 + c6i.xlarge 0.61 DBU/h) + EC2 (0.192 + 0.170 USD/h). Estimate; billing tables replace it.
-RUNNING_USD_H="${D4_RUNNING_USD_H:-0.620}"
+# (m6i.xlarge 0.69 + c6i.xlarge 0.61 DBU/h) + EC2 (0.192 + 0.170 USD/h). Estimate; billing tables replace it.
+RUNNING_USD_H="${D4_RUNNING_USD_H:-0.622}"
 CLUSTER_LOG_DESTINATION="${D4_CLUSTER_LOG_DESTINATION:-dbfs:/Volumes/lakebase_sqlserver_catalog/sqllb_d4/cluster_logs}"
 FALLBACK_CLUSTER_LOG_DESTINATION="${D4_FALLBACK_CLUSTER_LOG_DESTINATION:-dbfs:/cluster-logs/sqllb-d4}"
 
@@ -47,6 +47,14 @@ driver_extra_java_options() {
   case " $opts " in
     *" -XX:+UseCodeCacheFlushing "*) ;;
     *) opts="${opts:+$opts }-XX:+UseCodeCacheFlushing" ;;
+  esac
+  case " $opts " in
+    *" -XX:+UseG1GC "*) ;;
+    *) opts="${opts:+$opts }-XX:+UseG1GC" ;;
+  esac
+  case " $opts " in
+    *" -XX:+ExplicitGCInvokesConcurrent "*) ;;
+    *) opts="${opts:+$opts }-XX:+ExplicitGCInvokesConcurrent" ;;
   esac
   printf '%s' "$opts"
 }
