@@ -167,6 +167,8 @@ def schema_reference() -> str:
         ("metrics.cloudwatch[]", c.CloudWatchMetric),
         ("probe", c.ProbeConfig),
         ("warmup", c.WarmupConfig),
+        ("pre_profile_warmup", c.PreProfileWarmupConfig),
+        ("run_estimate", c.RunEstimateConfig),
         ("workload", c.WorkloadConfig),
         ("profiles.idle", c.IdleProfile),
         ("profiles.steady", c.SteadyProfile),

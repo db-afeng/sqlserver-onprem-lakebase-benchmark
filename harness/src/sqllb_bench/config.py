@@ -136,6 +136,50 @@ class WarmupConfig(_Model):
     timeout_s: float = Field(default=600.0, gt=0, le=7200)
 
 
+ProfileName = Literal["idle", "steady", "burst", "hot_row", "deletes", "outage", "schema_change", "coldstart"]
+
+
+class PreProfileWarmupConfig(_Model):
+    """Warm state before each measured profile. Right before a profile (after the capture gate, before the profile
+    starts, so never inside the outage profile's own pre-period), each Lakebase member's endpoint state is read with
+    the get-endpoint API (``LakebaseManager.endpoint_state``; never get-synced-table, which wakes the compute). A
+    member whose compute is IDLE (suspended) gets a ``rows``-row warm-up through its probe agent, flagged
+    ``warmup=1`` and left out of every stat and of ``changes``. Profile 8 (coldstart) is never warmed. Each profile
+    entry records ``pre_profile_state`` per member. A warm-up row that is not visible within ``timeout_s`` is
+    recorded (and noted), not fatal: the profile then measures the broken path itself."""
+
+    enabled: bool = True
+    rows: int = Field(default=1, ge=1, le=10)
+    timeout_s: float = Field(default=600.0, gt=0, le=7200)
+    skip_profiles: list[ProfileName] = []  # in addition to coldstart, which is always skipped
+
+
+class RunEstimateConfig(_Model):
+    """Run-duration estimate for the AWS SSO guard (``sqllb-bench run --aws-session-ends <UTC>``; README §3).
+
+    The estimate is ``start_s`` per started component (members + shared), then per selected variant
+    ``variant_setup_s`` + each planned profile (``profiles_s[name]`` if given, else a default derived from that
+    profile's config) + ``per_profile_overhead_s`` (capture gate, pre-profile warm check, quiesce, settle) +
+    ``collect_s``, then ``teardown_s``. The run is refused unless it ends at least ``margin_s`` before the session
+    end. In a group run the lead member's settings apply."""
+
+    profiles_s: dict[ProfileName, float] = {}
+    start_s: float = Field(default=600, ge=0)  # per started component (G1 2026-12-24: D3 734 s, D4 659 s, X1 54 s)
+    variant_setup_s: float = Field(default=600, ge=0)
+    per_profile_overhead_s: float = Field(default=240, ge=0)
+    collect_s: float = Field(default=300, ge=0)
+    teardown_s: float = Field(default=900, ge=0)
+    margin_s: float = Field(default=1800, ge=0)
+
+    @field_validator("profiles_s")
+    @classmethod
+    def _nonneg(cls, v: dict[str, float]) -> dict[str, float]:
+        bad = [k for k, s in v.items() if s < 0]
+        if bad:
+            raise ValueError(f"profiles_s must be >= 0 ({bad})")
+        return v
+
+
 class Mix(_Model):
     insert: int = 60
     update: int = 30
@@ -224,8 +268,22 @@ class WorkloadConfig(_Model):
 
 
 class ReconcileConfig(_Model):
+    """After every profile the reconciler waits for the target to settle, then compares full table state.
+
+    It stops waiting as soon as the target matches, or every row that still differs is **pre-existing** (not
+    written by this run: a probe row with another ``run_id``, or an orders row below the lowest id this run's
+    workload could touch). It also stops when the same mismatch set (and target fingerprint) has been seen for
+    ``stable_mismatch_s``: that member is then recorded as unsettled with a sample, instead of holding a whole
+    group for ``settle_timeout_s``. ``stable_mismatch_s: 0`` turns the stability rule off.
+
+    The default 300 s is longer than the worst apply stall seen so far: in G1 (2026-12-24) D4's driver stopped for
+    up to 133 s at a time (full GC on the m6i.large driver), and a target that is still catching up looks
+    unchanged for that long. A shorter cut-off would record a member as unsettled while its data is still on the
+    way. Raise it per arch if a pipeline stalls longer; lower it only for one that never stalls."""
+
     settle_timeout_s: float = 900
     settle_poll_s: float = 10
+    stable_mismatch_s: float = Field(default=300, ge=0)
     timestamp_precision: int = 6
     tables: list[Literal["probe", "orders"]] = ["probe", "orders"]
 
@@ -410,6 +468,8 @@ class ArchConfig(_Model):
     control: ControlConfig = ControlConfig()
     probe: ProbeConfig = ProbeConfig()
     warmup: WarmupConfig = WarmupConfig()
+    pre_profile_warmup: PreProfileWarmupConfig = PreProfileWarmupConfig()
+    run_estimate: RunEstimateConfig = RunEstimateConfig()
     workload: WorkloadConfig = WorkloadConfig()
     profiles: ProfilesConfig = ProfilesConfig()
     reconcile: ReconcileConfig = ReconcileConfig()

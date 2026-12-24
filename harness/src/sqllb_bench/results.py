@@ -58,23 +58,33 @@ def latency_stats(rows: Iterable[dict[str, str]], labels: Iterable[str]) -> dict
     }
 
 
-def catchup_after(rows: Iterable[dict[str, str]], labels: Iterable[str], restore_utc: str) -> dict[str, Any]:
-    """Catch-up time = when the last probe committed before the restore became visible, minus restore time."""
+def catchup_after(
+    rows: Iterable[dict[str, str]], labels: Iterable[str], restore_utc: str, restore_done_utc: str | None = None
+) -> dict[str, Any]:
+    """Catch-up = when the last probe committed before the restore started became visible, minus the restore start
+    (``catchup_s``, floored at 0) and minus the moment the restore command finished
+    (``catchup_from_restore_done_s``, signed: negative = the backlog was in before the command returned). The
+    second excludes the restore command itself (X1: a 49 s ECS sink start)."""
     t_restore = parse_utc(restore_utc)
     before = [
         r for r in measured(rows, labels) if r.get("commit_est_utc") and parse_utc(r["commit_est_utc"]) < t_restore
     ]
     vis = [parse_utc(r["visible_utc"]) for r in before if r.get("status") == "ok" and r.get("visible_utc")]
     lost = sum(1 for r in before if r.get("status") == "timeout")
-    if not vis:
-        return {"catchup_s": None, "probes_before_restore": len(before), "probes_timed_out": lost}
-    last = max(vis)
-    return {
-        "catchup_s": round(max(0.0, (last - t_restore).total_seconds()), 3),
-        "last_backlog_probe_visible_utc": last.strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
+    out: dict[str, Any] = {
+        "catchup_s": None,
+        "catchup_from_restore_done_s": None,
         "probes_before_restore": len(before),
         "probes_timed_out": lost,
     }
+    if not vis:
+        return out
+    last = max(vis)
+    out["catchup_s"] = round(max(0.0, (last - t_restore).total_seconds()), 3)
+    if restore_done_utc:
+        out["catchup_from_restore_done_s"] = round((last - parse_utc(restore_done_utc)).total_seconds(), 3)
+    out["last_backlog_probe_visible_utc"] = last.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    return out
 
 
 def probes_after(rows: Iterable[dict[str, str]], labels: Iterable[str], since_utc: str) -> dict[str, Any]:
@@ -88,6 +98,22 @@ def probes_after(rows: Iterable[dict[str, str]], labels: Iterable[str], since_ut
         "timeouts_after": sum(1 for r in sel if r.get("status") == "timeout"),
         "latency_ms_after": {"p50": s["p50"], "p95": s["p95"], "max": s["max"]},
     }
+
+
+def reconcile_status(corr: dict[str, Any]) -> str:
+    """``clean``, ``clean except N pre-existing row(s) (...)``, ``MISMATCH [(N of them pre-existing)]`` or ``n/a``."""
+    if not corr:
+        return "n/a"
+    kinds = ("missing", "extra", "different")
+    if not any(int(corr.get(k) or 0) for k in kinds):
+        return "clean"
+    new = corr.get("new")
+    pre = corr.get("pre_existing") or {}
+    n_pre = sum(int(v) for v in pre.values())
+    if isinstance(new, dict) and not any(new.values()):
+        detail = ", ".join(f"{k} {v}" for k, v in pre.items() if v)
+        return f"clean except {n_pre} pre-existing row(s) ({detail}: rows this run never wrote)"
+    return f"MISMATCH ({n_pre} of them pre-existing)" if n_pre else "MISMATCH"
 
 
 def write_json(path: Path, obj: Any) -> None:
@@ -127,18 +153,54 @@ def notes_markdown(summary: dict[str, Any], extra: list[str]) -> str:
             f"row(s) visible; first after {w.get('first_visible_ms')} ms, max {w.get('max_visible_ms')} ms. "
             "Warm-up probes are flagged `warmup=1` in latencies.csv and excluded from every stat and from `changes`."
         )
+    lc = summary.get("latencies_csv") or {}
+    if lc.get("duplicate_rows_dropped"):
+        lines.append(
+            f"- latencies.csv: {lc['duplicate_rows_dropped']} exact duplicate row(s) dropped before the stats (the "
+            "probe agent used to record the end-to-end cold-start probe twice)."
+        )
     for p in summary.get("profiles", []):
         corr = p.get("correctness") or {}
         bad = (corr.get("missing") or 0) + (corr.get("extra") or 0) + (corr.get("different") or 0)
         lat = p.get("latency_ms") or {}
-        line = (
-            f"- **{p.get('name')}**: n={p.get('n')}, p50 {lat.get('p50')} ms, p95 {lat.get('p95')} ms, "
-            f"max {lat.get('max')} ms; reconcile {'clean' if bad == 0 and corr else 'MISMATCH' if corr else 'n/a'}"
-        )
-        if bad:
+        cs = p.get("coldstart") if isinstance(p.get("coldstart"), dict) else {}
+        e2e = (cs or {}).get("e2e") or {}
+        if e2e.get("status") == "n/a":
+            head = f"- **{p.get('name')}**: end-to-end n/a (n={p.get('n')})"
+        else:
+            head = (
+                f"- **{p.get('name')}**: n={p.get('n')}, p50 {lat.get('p50')} ms, p95 {lat.get('p95')} ms, "
+                f"max {lat.get('max')} ms"
+            )
+        status = reconcile_status(corr)
+        line = f"{head}; reconcile {status}"
+        if bad and status.startswith("MISMATCH"):
             line += f" (missing {corr.get('missing')}, extra {corr.get('extra')}, different {corr.get('different')})"
+        uns = corr.get("unsettled") or {}
+        if uns:
+            line += f"; unsettled: {uns.get('reason')}"
         if p.get("timeouts"):
             line += f"; {p['timeouts']} probe(s) timed out"
+        o = p.get("outage") if p.get("name") == "outage" and isinstance(p.get("outage"), dict) else None
+        if o:
+            bl = (o.get("backlog") or {}).get("outage_start_to_restore") or {}
+            line += (
+                f"; catch-up {o.get('catchup_s')} s from restore start, {o.get('catchup_from_restore_done_s')} s "
+                f"from restore done; backlog {bl.get('workload_ops')} workload ops + {bl.get('probes')} probes; "
+                f"data lost: {o.get('data_lost')}"
+            )
+        pps = p.get("pre_profile_state") if isinstance(p.get("pre_profile_state"), dict) else {}
+        w = (pps or {}).get("warmup") or {}
+        if w:
+            seen = (
+                f"visible after {w.get('first_visible_ms')} ms"
+                if w.get("complete")
+                else f"NOT visible: {w.get('error')}"
+            )
+            line += (
+                f"; compute was {pps.get('current_state')} before the profile, so a {w.get('rows_requested')}-row "
+                f"warm-up ran first ({seen}; excluded from stats)"
+            )
         if p.get("notes"):
             line += f". {p['notes']}"
         lines.append(line)

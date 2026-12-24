@@ -105,6 +105,9 @@ def test_failure_writes_failed_md_and_cleans_up(state: tuple[Path, Path], monkey
     assert "source went away" in failed and "profile:steady" in failed
     assert (d / "summary.json").exists() and '"status": "failed"' in (d / "summary.json").read_text()
     assert cleaned == ["20261223T000000Z-pi5"]
+    # whatever was collected is derived right away (as `sqllb-bench summarize` would), with a notes.md
+    s = json.loads((d / "summary.json").read_text())
+    assert s["derived"]["via"] == "run (after failure)" and (d / "notes.md").exists()
     assert log.read_text().splitlines()[-1] == "X2 stop"  # own arch stopped even on failure
     assert not RunMarker(st).path.exists()
 
@@ -284,3 +287,91 @@ def test_variant_selection_and_profile7_placement() -> None:
     last, why2 = plan_profiles(allp, "pi1", ["pi5", "pi1"])
     assert last[-1] == "schema_change" and last[-2] == "coldstart" and why2 is None
     assert plan_profiles(["idle"], "pi5", ["pi5", "pi1"]) == (["idle"], None)
+
+
+# ------------------------------------------------------------------------------------------ SSO session guard ---
+
+
+def test_run_estimate_for_g1_defaults_and_overrides() -> None:
+    from sqllb_bench.config import PROFILE_ORDER
+    from sqllb_bench.estimate import estimate_run
+
+    allp = list(PROFILE_ORDER)
+    est = estimate_run(_member("d3"), components=4, variants=["pi5", "pi1"], declared=["pi5", "pi1"], profiles=allp)
+    v = est.breakdown["variants"]
+    assert "schema_change" not in v["pi5"]["profiles_s"] and "schema_change" in v["pi1"]["profiles_s"]
+    # 4 starts x 600 + pi5 9630 + pi1 10350 + teardown 900 (profile + 240 s overhead each)
+    assert est.breakdown["start_s"] == 2400 and v["pi5"]["total_s"] == 9630 and v["pi1"]["total_s"] == 10350
+    assert est.total_s == 23280 and est.hours == 6.47
+    over = _member("d3", run_estimate={"profiles_s": {"coldstart": 600}, "start_s": 0})
+    est2 = estimate_run(over, components=4, variants=["pi1"], declared=["pi5", "pi1"], profiles=["coldstart"])
+    assert est2.breakdown["variants"]["pi1"]["profiles_s"] == {"coldstart": 840.0} and est2.breakdown["start_s"] == 0
+
+
+def test_session_end_parsing_and_margin() -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from sqllb_bench.estimate import Estimate, SessionGuardRefused, check_session, parse_session_end
+
+    want = datetime(2026, 12, 24, 16, 0, tzinfo=UTC)
+    for text in ("2026-12-24T16:00Z", "2026-12-24 16:00:00", "2026-12-25T03:00:00+11:00"):
+        assert parse_session_end(text) == want, text
+    with pytest.raises(ValueError, match="ISO-8601"):
+        parse_session_end("tomorrow")
+    now = datetime(2026, 12, 24, 12, 0, tzinfo=UTC)
+    est = Estimate(total_s=3600)
+    with pytest.raises(SessionGuardRefused, match="leaves 29 min, and at least 30 min"):
+        check_session(est, now + timedelta(minutes=89), margin_s=1800, now=now, source="--aws-session-ends")
+    ok = check_session(est, now + timedelta(minutes=91), margin_s=1800, now=now, source="--aws-session-ends")
+    assert ok["verdict"] == "ok" and ok["spare_s"] == 1860
+    un = check_session(est, None, margin_s=1800, now=now)
+    assert un["verdict"] == "unchecked" and "1-hour access token" in un["warning"]
+
+
+def test_session_guard_refuses_before_anything_is_touched(state: tuple[Path, Path]) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from sqllb_bench.estimate import SessionGuardRefused
+
+    st, log = state
+    o = _orch(st, _cfg(), aws_session_ends=datetime.now(UTC) + timedelta(hours=2), aws_session_source="flag")
+    with pytest.raises(SessionGuardRefused, match="AWS SSO session ends"):
+        o.execute()
+    assert not log.exists()  # no control.sh stop/start
+    assert not RunMarker(st).path.exists()
+    assert not (st / "tools" / "cloudflare" / "calls").exists()  # refused before the Cloudflare preflight
+
+
+def test_session_guard_ok_or_warning(state: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    st, _log = state
+    monkeypatch.setattr(runmod.SubRun, "execute", lambda self: None)
+    o = _orch(st, _cfg(), aws_session_ends=datetime.now(UTC) + timedelta(hours=12), aws_session_source="flag")
+    assert o.execute() == 0 and o.aws_session["verdict"] == "ok"
+    o2 = _orch(st, _cfg())
+    o2.base_run_id = "r2"
+    o2.log.path = st / "logs" / "r2.log"
+    assert o2.execute() == 0 and o2.aws_session["verdict"] == "unchecked"
+    text = (st / "logs" / "r2.log").read_text()
+    assert "WARNING: estimated run duration" in text and "SQLLB_AWS_SESSION_ENDS" in text
+
+
+def test_cli_run_refuses_on_the_session_end_flag_or_env(tmp_path: Path) -> None:
+    import yaml
+    from click.testing import CliRunner
+
+    from sqllb_bench.cli import main
+
+    log = tmp_path / "calls.log"
+    _script(tmp_path / "archs" / "X2" / "control.sh", log)
+    cfg_p = tmp_path / "archs" / "X2" / "harness.yaml"
+    cfg_p.write_text(yaml.safe_dump({"arch": "x2", "capture": "cdc", "target": {"kind": "postgres", "host": "h"}}))
+    base = ["run", "--config", str(cfg_p), "--state-dir", str(tmp_path), "--env-file", str(tmp_path / "none.env")]
+    r = CliRunner().invoke(main, [*base, "--aws-session-ends", "2026-01-01T00:00Z"])
+    assert r.exit_code == 2 and "refusing to start" in r.output and "(--aws-session-ends)" in r.output
+    r = CliRunner().invoke(main, base, env={"SQLLB_AWS_SESSION_ENDS": "2026-01-01T00:00Z"})
+    assert r.exit_code == 2 and "(env SQLLB_AWS_SESSION_ENDS)" in r.output
+    r = CliRunner().invoke(main, [*base, "--aws-session-ends", "soon"])
+    assert r.exit_code == 2 and "ISO-8601" in r.output
+    assert not log.exists() and not RunMarker(tmp_path).path.exists()
