@@ -13,9 +13,6 @@ import uuid
 from typing import Any
 
 import psycopg
-from pyspark.sql import DataFrame, SparkSession
-from pyspark.sql import functions as F
-
 from d4_logic import (
     ORDERS_DELETE_SQL,
     ORDERS_UPSERT_SQL,
@@ -27,6 +24,9 @@ from d4_logic import (
     parse_event,
     probe_values,
 )
+from pg_connection import ConnectionHolder
+from pyspark.sql import DataFrame, SparkSession
+from pyspark.sql import functions as F
 
 CATALOG = "lakebase_sqlserver_catalog"
 SCHEMA = "sqllb_d4"
@@ -41,6 +41,7 @@ BRONZE_TXN_APP_ID = "sqllb-d4-bronze-v1"
 APPLY_STATE: dict[str, Any] = {"in_retry": False, "attempt": 0}
 LAST_BATCH_STATE: dict[str, Any] | None = None
 LAST_BATCH_LOCK = threading.Lock()
+PG_HOLDER: ConnectionHolder[psycopg.Connection] | None = None
 WARM = False
 
 
@@ -61,6 +62,7 @@ def secret_json(spark: SparkSession) -> dict[str, Any]:
 def ensure_uc(spark: SparkSession) -> None:
     spark.sql(f"CREATE SCHEMA IF NOT EXISTS {CATALOG}.{SCHEMA}")
     spark.sql(f"CREATE VOLUME IF NOT EXISTS {CATALOG}.{SCHEMA}.checkpoints")
+    spark.sql(f"CREATE VOLUME IF NOT EXISTS {CATALOG}.{SCHEMA}.cluster_logs")
     spark.sql(
         f"""
         CREATE TABLE IF NOT EXISTS {BRONZE_TABLE} (
@@ -74,6 +76,14 @@ def ensure_uc(spark: SparkSession) -> None:
           ingested_at TIMESTAMP
         )
         USING DELTA
+        """
+    )
+    spark.sql(
+        f"""
+        ALTER TABLE {BRONZE_TABLE} SET TBLPROPERTIES (
+          'delta.autoOptimize.autoCompact' = 'false',
+          'delta.autoOptimize.optimizeWrite' = 'false'
+        )
         """
     )
     STATUS_DIR.mkdir(parents=True, exist_ok=True)
@@ -93,45 +103,88 @@ def pg_connect(meta: dict[str, Any]) -> psycopg.Connection:
     )
 
 
+def pg_idle_close_s() -> float:
+    try:
+        return float(os.environ.get("D4_PG_IDLE_CLOSE_S", "45"))
+    except ValueError:
+        return 45.0
+
+
+def configure_pg_holder(meta: dict[str, Any]) -> None:
+    global PG_HOLDER
+    PG_HOLDER = ConnectionHolder(lambda: pg_connect(meta), idle_close_s=pg_idle_close_s())
+
+
+def pg_holder() -> ConnectionHolder[psycopg.Connection]:
+    if PG_HOLDER is None:
+        raise RuntimeError("PG connection holder is not configured")
+    return PG_HOLDER
+
+
+def close_idle_pg_connection() -> None:
+    if PG_HOLDER is not None:
+        PG_HOLDER.close_idle()
+
+
+def close_pg_connection_on_pause() -> None:
+    if PG_HOLDER is not None:
+        PG_HOLDER.request_close()
+
+
 def apply_events(conn: psycopg.Connection, events) -> dict[str, int]:
     counts = {"probe_upserts": 0, "probe_deletes": 0, "orders_upserts": 0, "orders_deletes": 0}
     probe_upserts = [probe_values(e.after or {}) for e in events if e.table == "probe" and e.op != "d"]
     order_upserts = [order_values(e.after or {}) for e in events if e.table == "orders" and e.op != "d"]
     probe_deletes = [(e.pk,) for e in events if e.table == "probe" and e.op == "d"]
     order_deletes = [(e.pk,) for e in events if e.table == "orders" and e.op == "d"]
-    with conn.transaction():
-        with conn.cursor() as cur:
-            if probe_upserts:
-                cur.executemany(PROBE_UPSERT_SQL, probe_upserts)
-                counts["probe_upserts"] = len(probe_upserts)
-            if order_upserts:
-                cur.executemany(ORDERS_UPSERT_SQL, order_upserts)
-                counts["orders_upserts"] = len(order_upserts)
-            if probe_deletes:
-                cur.executemany(PROBE_DELETE_SQL, probe_deletes)
-                counts["probe_deletes"] = len(probe_deletes)
-            if order_deletes:
-                cur.executemany(ORDERS_DELETE_SQL, order_deletes)
-                counts["orders_deletes"] = len(order_deletes)
+    with conn.transaction(), conn.cursor() as cur:
+        if probe_upserts:
+            cur.executemany(PROBE_UPSERT_SQL, probe_upserts)
+            counts["probe_upserts"] = len(probe_upserts)
+        if order_upserts:
+            cur.executemany(ORDERS_UPSERT_SQL, order_upserts)
+            counts["orders_upserts"] = len(order_upserts)
+        if probe_deletes:
+            cur.executemany(PROBE_DELETE_SQL, probe_deletes)
+            counts["probe_deletes"] = len(probe_deletes)
+        if order_deletes:
+            cur.executemany(ORDERS_DELETE_SQL, order_deletes)
+            counts["orders_deletes"] = len(order_deletes)
     return counts
 
 
 def apply_with_retry(meta: dict[str, Any], events, attempts: int = 6) -> dict[str, int]:
     delay = 2.0
+    immediate_fresh_retry = False
+    attempt = 1
     APPLY_STATE.update({"in_retry": False, "attempt": 0})
-    for attempt in range(1, attempts + 1):
+    if PG_HOLDER is None:
+        configure_pg_holder(meta)
+    if not events:
+        close_idle_pg_connection()
+        return {"probe_upserts": 0, "probe_deletes": 0, "orders_upserts": 0, "orders_deletes": 0}
+    while attempt <= attempts:
+        lease = None
         try:
             APPLY_STATE.update({"in_retry": attempt > 1, "attempt": attempt})
-            with pg_connect(meta) as conn:
-                result = apply_events(conn, events)
+            lease = pg_holder().checkout()
+            result = apply_events(lease.conn, events)
+            pg_holder().release(lease)
             APPLY_STATE.update({"in_retry": False, "attempt": 0})
             return result
         except Exception:
+            reused = bool(lease and lease.reused)
+            if lease is not None:
+                pg_holder().discard(lease)
             APPLY_STATE.update({"in_retry": True, "attempt": attempt})
+            if reused and not immediate_fresh_retry:
+                immediate_fresh_retry = True
+                continue
             if attempt == attempts:
                 raise
             time.sleep(delay)
             delay = min(delay * 2, 30)
+            attempt += 1
     raise RuntimeError("unreachable")
 
 
@@ -140,7 +193,7 @@ def write_json(path: pathlib.Path, payload: dict[str, Any]) -> None:
         tmp = path.with_name(f"{path.name}.{uuid.uuid4().hex}.tmp")
         tmp.write_text(json.dumps(payload, sort_keys=True), encoding="utf-8")
         tmp.replace(path)
-    except Exception:
+    except Exception:  # noqa: BLE001, S110 - status files must not kill the stream.
         # Status files are observability/control hints; FUSE hiccups must not kill the stream.
         pass
 
@@ -200,10 +253,9 @@ def kafka_auth_options(bootstrap: str) -> dict[str, str]:
 
 
 def warm_up_once(spark: SparkSession, meta: dict[str, Any], bootstrap: str, topics: str) -> None:
-    with pg_connect(meta) as conn:
-        with conn.cursor() as cur:
-            cur.execute("SELECT 1")
-            cur.fetchone()
+    with pg_connect(meta) as conn, conn.cursor() as cur:
+        cur.execute("SELECT 1")
+        cur.fetchone()
     spark.table(BRONZE_TABLE).limit(1).count()
     reader = spark.read.format("kafka").option("subscribe", topics).option("startingOffsets", "earliest").option("endingOffsets", "latest")
     for key, value in kafka_auth_options(bootstrap).items():
@@ -292,6 +344,7 @@ def main() -> None:
     spark = SparkSession.builder.appName("sqllb-d4-microbatch").getOrCreate()
     ensure_uc(spark)
     meta = secret_json(spark)
+    configure_pg_holder(meta)
     bootstrap = args.bootstrap or env("D4_BOOTSTRAP_SERVERS")
     topics = args.topics or env("D4_TOPICS")
 
@@ -321,12 +374,14 @@ def main() -> None:
             finally:
                 query = None
         if query is None:
+            close_pg_connection_on_pause()
             flush_last_batch()
             write_json(HEARTBEAT_FILE, {"arch": "d4", "isActive": False, "paused": True, "warm": WARM, "heartbeat_epoch_ms": int(time.time() * 1000), "trigger": args.trigger})
             time.sleep(5)
             continue
         try:
             if query.isActive:
+                close_idle_pg_connection()
                 flush_last_batch()
                 write_heartbeat(query, args.trigger)
                 if last_failure and time.time() - last_failure > 600:
@@ -341,7 +396,7 @@ def main() -> None:
         except Exception:
             try:
                 query.stop()
-            except Exception:
+            except Exception:  # noqa: BLE001, S110 - stopping a failed query is best effort.
                 pass
             query = None
             now = time.time()
