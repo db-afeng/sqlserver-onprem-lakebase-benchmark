@@ -17,6 +17,34 @@ locals {
   cluster_log_dir = "${local.volume_root}/${databricks_volume.ops.name}/cluster-logs"
   expected_tasks  = local.capture.topics.probe.partitions + local.capture.topics.orders.partitions
 
+  # Driver JVM, contract §10 "D3/D4 compute" (D4 uses the identical string). In G1 run 20261224T002407Z the
+  # m6i.large driver (ParallelGC, ergonomic 240 MB code cache) had 9 full GCs of 27-59 s: 7 "CodeCache GC
+  # Threshold", 2 System.gc(). Hence the executors' code-cache flags (CONF_EXECUTOR_JAVA_OPTS) plus G1, with
+  # System.gc() run as a concurrent cycle: under ParallelGC every full GC is stop-the-world and grows with
+  # the heap, which the 4x bigger driver would make worse.
+  # Databricks builds the driver command itself (first line of driver/stdout, CONF_DRIVER_JAVA_OPTS:
+  # -Xlog:gc...:stdout, -XX:+PrintFlagsFinal, --add-opens, -XX:+UseParallelGC, -Xmx), and this value should be
+  # added to it, not replace it. So the list holds only the additions; put any other driver flag here too.
+  # -XX:-UseParallelGC: JDK 21 refuses to start with two collectors selected ("Multiple garbage collectors
+  # selected"; checked on Temurin 21.0.10 and Red Hat 21.0.13.1). Turning off Databricks' default
+  # -XX:+UseParallelGC before selecting G1 works whether or not Databricks drops its own flag, as long as its
+  # flag comes BEFORE these options on the final command line (the live proof checks the order).
+  # The cluster policy pins the same value.
+  driver_java_options = join(" ", [
+    "-XX:ReservedCodeCacheSize=512m",
+    "-XX:+UseCodeCacheFlushing",
+    "-XX:-UseParallelGC",
+    "-XX:+UseG1GC",
+    "-XX:+ExplicitGCInvokesConcurrent",
+  ])
+
+  spark_conf = {
+    "spark.databricks.streaming.realTimeMode.enabled" = "true"
+    "spark.sql.execution.arrow.maxRecordsPerBatch"    = "1" # RTM low-latency setting for Python UDFs (DBR <= 18); no Python here
+    "spark.sql.session.timeZone"                      = "UTC"
+    "spark.driver.extraJavaOptions"                   = local.driver_java_options
+  }
+
   job_parameters = {
     sink_mode            = "foreach"
     bootstrap_servers    = local.capture.bootstrap_brokers_iam
@@ -140,6 +168,7 @@ resource "databricks_cluster_policy" "d3" {
     "aws_attributes.availability"                                = { type = "fixed", value = "ON_DEMAND" }
     "aws_attributes.instance_profile_arn"                        = { type = "fixed", value = local.access.instance_profile_arn }
     "spark_conf.spark.databricks.streaming.realTimeMode.enabled" = { type = "fixed", value = "true" }
+    "spark_conf.spark.driver.extraJavaOptions"                   = { type = "fixed", value = local.driver_java_options }
     "custom_tags.project"                                        = { type = "fixed", value = local.tags.project }
     "custom_tags.architecture"                                   = { type = "fixed", value = local.tags.architecture }
   })
@@ -189,12 +218,11 @@ resource "databricks_job" "d3" {
         zone_id              = "auto"
         instance_profile_arn = local.access.instance_profile_arn
       }
-      spark_conf = {
-        "spark.databricks.streaming.realTimeMode.enabled" = "true"
-        "spark.sql.execution.arrow.maxRecordsPerBatch"    = "1" # RTM low-latency setting for Python UDFs (DBR <= 18); no Python here
-        "spark.sql.session.timeZone"                      = "UTC"
-      }
+      spark_conf  = local.spark_conf
       custom_tags = local.tags
+      # Delivered every ~5 min to <cluster_log_dir>/<cluster_id>/{driver,eventlog}/. The driver's GC log
+      # (Databricks default -Xlog:gc,gc+heap,gc+metaspace to stdout) is in driver/stdout and the hourly
+      # driver/stdout--<date>--<hh>-00 files; the JVM command and -XX:+PrintFlagsFinal are at the top.
       cluster_log_conf {
         volumes {
           destination = local.cluster_log_dir

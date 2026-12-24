@@ -43,8 +43,9 @@ variable "worker_node_type" {
 }
 
 variable "driver_node_type" {
-  type    = string
-  default = "m6i.large"
+  description = "4 vCPU / 16 GiB (same driver as D4). In G1 run 20261224T002407Z the m6i.large driver (2 vCPU, -Xmx1493m, ParallelGC) logged 9 full GCs of 27.6-59.5 s in 6 h; the 53 s one overlapped a 5-minute RTM batch boundary and gave D3's pi5 steady p99 37 s / max 49 s. The driver JVM options (G1 + code cache) are in main.tf, local.driver_java_options."
+  type        = string
+  default     = "m6i.xlarge"
 }
 
 variable "num_workers" {

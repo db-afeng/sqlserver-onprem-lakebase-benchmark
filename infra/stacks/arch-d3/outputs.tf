@@ -40,6 +40,8 @@ output "cluster" {
     spark_version        = var.spark_version
     worker_node_type     = var.worker_node_type
     driver_node_type     = var.driver_node_type
+    driver_java_options  = local.driver_java_options
+    driver_gc_log        = "${local.cluster_log_dir}/<cluster_id>/driver/stdout (+ hourly stdout--<date>--<hh>-00)"
     num_workers          = var.num_workers
     access_mode          = "dedicated (SINGLE_USER = run-as SP)"
     photon               = false
